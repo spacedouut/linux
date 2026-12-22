@@ -1,0 +1,33 @@
+Quest 1 Samsung PVT, temporary Linux 7.2 USB tests
+SHA-256 of the image loaded by fastboot boot
+b28c8c1c818274034715457199610514ee7c4a070d57b86b8412ad5f59bc79a0
+
+The operator unplugged USB, selected Power off, waited at least ten seconds
+and held Volume Down and Power to get back to the menu before reconnecting.
+Each run used the built-in return-to-fastboot command. The installed system
+was not started as part of these checks. Times are UTC.
+
+Cold start 1 at 2026-12-22T23:55:53Z after power off from the boot menu
+Sending 'boot.img' (4685 KB)                       OKAY [  0.110s]
+Booting                                            OKAY [ 10.048s]
+Finished. Total time: 10.161s
+MONTEREY-7.2.0-monterey-test1+-SHELL
+Oculus Quest (PVT, Samsung)
+CPUs online 0-7
+MemTotal:        3821500 kB
+No disks listed. Clock source arch_sys_counter.
+[Firmware Bug]: Kernel image misaligned at boot, please fix your bootloader!
+psci: [Firmware Bug]: failed to set PC mode: -3
+arch_timer: cp15 timer running at 19.20MHz (virt).
+SMP: Total of 8 processors activated.
+Warning: unable to open an initial console.
+20 temperature readings from 32.5 to 34.7 C
+KEY_POWER press and release, 129 ms apart.
+Uptime in seconds at the first and last USB checks were 2.56 and 17.29
+Same headset back in fastboot. These values stayed the same.
+model-revision: Monterey (pvt-SDC)
+current-slot: b
+slot-retry-count:a: 7
+slot-retry-count:b: 7
+slot-successful:a: no
+slot-successful:b: no
