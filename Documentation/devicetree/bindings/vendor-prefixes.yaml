@@ -1213,6 +1213,8 @@ patternProperties:
     description: Orient Chip Technology Co., Ltd.
   "^oct,.*":
     description: Octavo Systems LLC
+  "^oculus,.*":
+    description: Oculus VR, LLC
   "^okaya,.*":
     description: Okaya Electric America, Inc.
   "^oki,.*":
