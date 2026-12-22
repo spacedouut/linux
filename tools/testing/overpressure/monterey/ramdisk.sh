@@ -1,0 +1,35 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Write an initramfs to stdout. No device or root privileges are needed.
+set -euo pipefail
+
+if [[ $# -lt 2 || $# -gt 3 || ( $# == 3 && $3 != --qemu ) ]]; then
+	echo "Usage: $0 kernel-output static-arm64-busybox [--qemu]" >&2
+	exit 2
+fi
+
+out=$(realpath "$1")
+busybox=$(realpath "$2")
+here=$(dirname "$(realpath "$0")")
+if ! file -Lb "$busybox" | grep -q 'ARM aarch64.*statically linked'; then
+	echo "Expected a statically linked arm64 BusyBox" >&2
+	exit 1
+fi
+
+{
+	cat <<EOF_LIST
+dir /bin 0755 0 0
+dir /dev 0755 0 0
+dir /proc 0755 0 0
+dir /sys 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+file /bin/busybox $busybox 0755 0 0
+slink /bin/sh busybox 0777 0 0
+file /init $here/init 0755 0 0
+EOF_LIST
+	if [[ ${3-} == --qemu ]]; then
+		echo "file /test-usb $here/test-usb 0755 0 0"
+		echo "file /dummy_hcd.ko $out/drivers/usb/gadget/udc/dummy_hcd.ko 0644 0 0"
+		echo "file /cdc-acm.ko $out/drivers/usb/class/cdc-acm.ko 0644 0 0"
+	fi
+} | "$out/usr/gen_init_cpio" -t 0 - | gzip -n

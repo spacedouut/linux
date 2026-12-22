@@ -1,0 +1,17 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Exercise the USB serial shell without attaching any host devices.
+set -euo pipefail
+if [[ $# != 2 ]]; then
+	echo "Usage: $0 kernel-output static-arm64-busybox" >&2
+	exit 2
+fi
+here=$(dirname "$(realpath "$0")")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+"$here/ramdisk.sh" "$1" "$2" --qemu > "$work/test.cpio.gz"
+timeout 60 qemu-system-aarch64 -machine virt,gic-version=3 -cpu cortex-a72 \
+	-m 512 -smp 2 -nodefaults -display none -serial stdio -no-reboot \
+	-kernel "$1/arch/arm64/boot/Image" -initrd "$work/test.cpio.gz" \
+	-append "console=ttyAMA0 panic=1" | tee "$work/console.log"
+grep -q '^Monterey USB loopback passed' "$work/console.log"
