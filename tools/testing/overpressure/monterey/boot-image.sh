@@ -1,0 +1,38 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Build the temporary Android v0 image for a Samsung Quest 1. No device I/O.
+set -euo pipefail
+if [[ $# != 3 ]]; then
+	echo "Usage: $0 kernel-output pvt-sdc|pvt-b-sdc output.img" >&2
+	exit 2
+fi
+here=$(dirname "$(realpath "$0")")
+boot="$1/arch/arm64/boot"
+dtb="$boot/dts/qcom/msm8998-oculus-monterey"
+case "$2" in
+	pvt-sdc) dtb="$dtb-pvt-sdc.dtb"; args=(--pvt-sdc) ;;
+	pvt-b-sdc) dtb="$dtb.dtb"; args=() ;;
+	*) echo "Unknown board revision" >&2; exit 2 ;;
+esac
+"$here/check-board.py" "${args[@]}" "$dtb"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+gzip -dc "$boot/Image.gz" | cmp - "$boot/Image"
+gzip -t "$1/monterey.cpio.gz"
+cat "$boot/Image.gz" "$dtb" > "$work/kernel"
+mkbootimg --header_version 0 --base 0 --pagesize 4096 \
+	--kernel_offset 0x8000 --ramdisk_offset 0x1000000 \
+	--second_offset 0xf00000 --tags_offset 0x100 \
+	--os_version 10.0.0 --os_patch_level 2024-07 \
+	--cmdline 'androidboot.hardware=monterey rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused loglevel=7' \
+	--kernel "$work/kernel" --ramdisk "$1/monterey.cpio.gz" \
+	--output "$work/boot.img"
+unpack_bootimg --boot_img "$work/boot.img" --out "$work/check"
+cmp "$work/kernel" "$work/check/kernel"
+cmp "$1/monterey.cpio.gz" "$work/check/ramdisk"
+if [[ -e "$3" ]]; then
+	echo "Output already exists" >&2
+	exit 1
+fi
+cp "$work/boot.img" "$3"
+cmp "$work/boot.img" "$3"

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 """Compare a built RAM-test DTB with the sanitized 4.4 reference."""
+import argparse
 import struct
 import subprocess
 import sys
@@ -51,14 +52,20 @@ def check_memory(reference, board):
 
 
 def main():
-    if len(sys.argv) != 2:
-        sys.exit(f"Usage: {sys.argv[0]} path-to-monterey.dtb")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("dtb", type=Path)
+    parser.add_argument("--pvt-sdc", action="store_true",
+                        help="expect Samsung PVT instead of PVT B")
+    args = parser.parse_args()
     reference = libfdt.Fdt(subprocess.check_output(
         ["dtc", "-q", "-I", "dts", "-O", "dtb", str(REFERENCE)]))
-    board = libfdt.Fdt(Path(sys.argv[1]).read_bytes())
+    board = libfdt.Fdt(args.dtb.read_bytes())
+    if args.pvt_sdc:
+        # vs1-pvt-sdc.dts uses the same reservations as vs1-pvt-b-sdc.dts.
+        reference.setprop(0, "qcom,board-id", struct.pack(">II", 8, 0xe))
     for key in ("qcom,msm-id", "qcom,board-id"):
         if reference.getprop(0, key) != board.getprop(0, key):
-            sys.exit(f"{key} differs from the reference headset")
+            sys.exit(f"{key} differs from the selected board")
     check_memory(reference, board)
     soc = "/soc@0/"
     for path in ("ufshc@1da4000", "phy@1da7000"):
