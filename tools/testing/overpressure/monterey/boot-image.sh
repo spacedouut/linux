@@ -20,13 +20,20 @@ trap 'rm -rf "$work"' EXIT
 gzip -dc "$boot/Image.gz" | cmp - "$boot/Image"
 gzip -t "$1/monterey.cpio.gz"
 cat "$boot/Image.gz" "$dtb" > "$work/kernel"
+# Keep the Android boot metadata used by the working Quest 1 build.
+cmdline="androidboot.configfs=true androidboot.hardware=monterey"
+cmdline+=" bootver=1596585601 cursysver=1596585601 minsysver=1 buildvariant=user"
+cmdline+=" rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused loglevel=7"
 mkbootimg --header_version 0 --base 0 --pagesize 4096 \
 	--kernel_offset 0x8000 --ramdisk_offset 0x1000000 \
 	--second_offset 0xf00000 --tags_offset 0x100 \
 	--os_version 10.0.0 --os_patch_level 2024-07 \
-	--cmdline 'androidboot.hardware=monterey rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused loglevel=7' \
+	--cmdline "$cmdline" \
 	--kernel "$work/kernel" --ramdisk "$1/monterey.cpio.gz" \
 	--output "$work/boot.img"
+# Use the same AVB 1.0 development signature as the tested 4.4 builder.
+magiskboot sign "$work/boot.img"
+magiskboot verify "$work/boot.img"
 unpack_bootimg --boot_img "$work/boot.img" --out "$work/check"
 cmp "$work/kernel" "$work/check/kernel"
 cmp "$1/monterey.cpio.gz" "$work/check/ramdisk"
