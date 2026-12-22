@@ -18,16 +18,17 @@ device tree and 7.2 configuration.
 ## First 7.2 test
 
 The test runs from memory and starts a command prompt over a USB cable.
-The display stays off and the board description leaves internal storage disabled.
+It leaves the display driver and internal storage disabled.
 Use a trusted test computer. Anyone connected to this USB console has a root
 shell without a password. The test system does not start a network service.
 
-The [board file](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey.dts)
-describes the **PVT B Samsung** variant. The working headset reported
-`qcom,msm-id = <319 0x20001>` and `qcom,board-id = <8 0xc>`. In the working
-boot image, this is the seventh of 14 hardware descriptions. Check both IDs
-on a different headset before choosing its board file. A matching product
-name alone does not identify the screen or board revision.
+Two Samsung variants share the same [memory and USB setup](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey.dtsi).
+Both use processor ID `<319 0x20001>`. Choose the board using the revision, not the boot slot.
+
+| Revision | Board ID | File | Evidence |
+|---|---|---|---|
+| Samsung PVT | `<8 0xe>` | [PVT](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-sdc.dts) | Two 7.2 tests on the second headset |
+| Samsung PVT B | `<8 0xc>` | [PVT B](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey.dts) | 4.4 snapshot and offline checks only |
 
 The firmware leaves gaps in the RAM available to Linux. The board file reserves
 those ranges, including the 36 MiB splash screen at the address observed after
@@ -40,7 +41,8 @@ The modem, other remote processors and display remain disabled.
 
 Run these commands from the kernel repository. Set `busybox` to a static
 arm64 BusyBox executable with the ash shell, installer, setsid, stty and
-module tools. The test uses a cross compiler, dtc, Python with libfdt,
+module tools. The test uses an arm64 GCC cross compiler with Linux userspace
+headers, dtc, Python with libfdt,
 dtschema, gzip and QEMU's arm64 system emulator. Use a separate output
 directory for this small configuration. It starts from Linux defaults and
 selects the drivers needed for this test. The full Steam Frame configuration
@@ -50,12 +52,12 @@ is for later userspace testing.
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
 export KBUILD_OUTPUT="$PWD/../out/kernel"
 testdir=tools/testing/overpressure/monterey
-dtb="$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/msm8998-oculus-monterey.dtb"
+dtb="$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-sdc.dtb"
 
 make KCONFIG_ALLCONFIG="$PWD/arch/arm64/configs/monterey.config" alldefconfig
 make -j4 Image.gz modules
-make CHECK_DTBS=y qcom/msm8998-oculus-monterey.dtb
-"$testdir/check-board.py" "$dtb"
+make CHECK_DTBS=y qcom/msm8998-oculus-monterey-pvt-sdc.dtb
+"$testdir/check-board.py" --pvt-sdc "$dtb"
 "$testdir/ramdisk.sh" "$KBUILD_OUTPUT" "$busybox" > "$KBUILD_OUTPUT/monterey.cpio.gz"
 "$testdir/run.sh" "$KBUILD_OUTPUT" "$busybox"
 ```
@@ -71,6 +73,31 @@ A pass proves the shell and USB serial software work together in the emulator.
 Only a headset can test the real power supplies, memory layout, USB port and
 bootloader.
 
-These commands produce separate build components. Before preparing a boot
-image, check the target unit's board, boot format and way back to its
-previous system. Keep the working 4.4 headset unchanged.
+### What worked on the second Quest
+
+On 22 December 2026, fastboot reported `Monterey (pvt-SDC)` and an unlocked
+bootloader. [Both USB tests](pvt-sdc-boot.txt) returned the Linux version
+and all eight cores. The first run used a separate restart helper in RAM.
+The second included the same helper as `return-to-fastboot`. Both returned
+to the bootloader on slot B with unchanged retry counts. No slot was
+flashed or switched. These were warm starts. Starting from full power-off,
+booting Horizon again and recovering from a frozen kernel remain untested.
+
+For this PVT unit, the computer used Android's mkbootimg and unpack_bootimg
+34.0.5 plus magiskboot 28.1 on PATH to build and verify the temporary image.
+This command only produces a file on the computer.
+
+```sh
+"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc "$KBUILD_OUTPUT/monterey-pvt-sdc.img"
+```
+
+The first three transfers ended in fastboot error `00000050`. After
+restarting directly into the bootloader, the same signed image that failed
+on the third attempt started successfully with `fastboot boot`. The cause
+of the earlier rejection is unknown. Check the board and recovery path
+before attempting another test. Never use the test image as an installed OS.
+
+The kernel warned about image alignment, a refused processor power mode
+and the lack of an initial console. The USB shell starts later and worked
+in both tests. There was no previous console log in persistent RAM on the
+second run. Long-term cooling, sleep and crash recovery still need testing.

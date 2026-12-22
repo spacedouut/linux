@@ -1,0 +1,51 @@
+USB boot 1 on the Samsung PVT test headset, 2026-12-22
+Sending 'boot.img' (4681 KB)                       OKAY [  0.109s]
+Booting                                            OKAY [ 10.097s]
+Finished. Total time: 10.210s
+MONTEREY-7.2.0-monterey-test1+-SHELL
+Oculus Quest (PVT, Samsung)
+Online CPU range 0-7
+MemTotal:        3821500 kB
+Machine model: Oculus Quest (PVT, Samsung)
+[Firmware Bug]: Kernel image misaligned at boot, please fix your bootloader!
+psci: [Firmware Bug]: failed to set PC mode: -3
+arch_timer: cp15 timer running at 19.20MHz (virt).
+SMP: Total of 8 processors activated.
+pstore: Registered ramoops as persistent store backend
+Warning: unable to open an initial console.
+Monterey RAM test: 7.2.0-monterey-test1+
+20 temperature readings from 31.9 to 34.4 C
+USB speed reported as high-speed
+No block devices listed
+Same device back in fastboot
+(bootloader) current-slot:b
+(bootloader) slot-retry-count:b:7
+(bootloader) slot-retry-count:a:7
+(bootloader) product:monterey
+(bootloader) model-revision:Monterey (pvt-SDC)
+
+USB boot 2 on the Samsung PVT test headset, 2026-12-22
+Sending 'boot.img' (4685 KB)                       OKAY [  0.110s]
+Booting                                            OKAY [ 10.051s]
+Finished. Total time: 10.165s
+MONTEREY-7.2.0-monterey-test1+-SHELL
+Oculus Quest (PVT, Samsung)
+Online CPU range 0-7
+MemTotal:        3821500 kB
+Machine model: Oculus Quest (PVT, Samsung)
+[Firmware Bug]: Kernel image misaligned at boot, please fix your bootloader!
+psci: [Firmware Bug]: failed to set PC mode: -3
+arch_timer: cp15 timer running at 19.20MHz (virt).
+SMP: Total of 8 processors activated.
+pstore: Registered ramoops as persistent store backend
+Warning: unable to open an initial console.
+Monterey RAM test: 7.2.0-monterey-test1+
+20 temperature readings from 32.2 to 34.4 C
+USB speed reported as high-speed
+No block devices listed
+Same device back in fastboot
+(bootloader) current-slot:b
+(bootloader) slot-retry-count:b:7
+(bootloader) slot-retry-count:a:7
+(bootloader) product:monterey
+(bootloader) model-revision:Monterey (pvt-SDC)
