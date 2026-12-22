@@ -16,6 +16,14 @@ if ! file -Lb "$busybox" | grep -q 'ARM aarch64.*statically linked'; then
 	exit 1
 fi
 
+# BusyBox reboot on the test image cannot pass a bootloader restart reason.
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" -Os -static -nostdlib -no-pie -s \
+	-fno-asynchronous-unwind-tables -fno-stack-protector \
+	-I"$here/../../../include/nolibc" "$here/return-to-fastboot.c" \
+	-o "$work/return-to-fastboot"
+
 {
 	cat <<EOF_LIST
 dir /bin 0755 0 0
@@ -26,6 +34,7 @@ nod /dev/console 0600 0 0 c 5 1
 file /bin/busybox $busybox 0755 0 0
 slink /bin/sh busybox 0777 0 0
 file /init $here/init 0755 0 0
+file /bin/return-to-fastboot $work/return-to-fastboot 0755 0 0
 EOF_LIST
 	if [[ ${3-} == --qemu ]]; then
 		echo "file /test-usb $here/test-usb 0755 0 0"
