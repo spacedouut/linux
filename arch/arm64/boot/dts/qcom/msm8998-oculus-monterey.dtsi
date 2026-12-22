@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "msm8998.dtsi"
+#include "pm8005.dtsi"
+#include "pm8998.dtsi"
+#include "pmi8998.dtsi"
+
+/ {
+	/* APQ8998 v2.1 */
+	qcom,msm-id = <319 0x20001>;
+
+	reserved-memory {
+		/* The vendor firmware uses a more compact layout than the MTP. */
+		/delete-node/ memory@8ab00000;
+		/delete-node/ memory@8b200000;
+		/delete-node/ memory@93c00000;
+		/delete-node/ memory@94100000;
+		/delete-node/ memory@95200000;
+		/delete-node/ memory@95210000;
+		/delete-node/ memory@95600000;
+
+		/* The full interval from 0x85800000 to 0x88f00000 is reserved. */
+		memory@85f00000 {
+			reg = <0 0x85f00000 0 0x100000>;
+			no-map;
+		};
+
+		spss_mem: memory@89300000 {
+			reg = <0 0x89300000 0 0x700000>;
+			no-map;
+		};
+
+		adsp_mem: memory@89a00000 {
+			reg = <0 0x89a00000 0 0x1a00000>;
+			no-map;
+		};
+
+		venus_mem: memory@8b400000 {
+			reg = <0 0x8b400000 0 0x500000>;
+			no-map;
+		};
+
+		mba_mem: memory@8b900000 {
+			reg = <0 0x8b900000 0 0x200000>;
+			no-map;
+		};
+
+		/* Combined IPA and GPU firmware reservation. */
+		memory@8ca00000 {
+			reg = <0 0x8ca00000 0 0x100000>;
+			no-map;
+		};
+
+		ramoops@9d300000 {
+			compatible = "ramoops";
+			reg = <0 0x9d300000 0 0x100000>;
+			record-size = <0x20000>;
+			console-size = <0x20000>;
+			ftrace-size = <0x20000>;
+			pmsg-size = <0x20000>;
+		};
+
+		/* Framebuffer address after the bootloader updates the tree. */
+		memory@9d400000 {
+			reg = <0 0x9d400000 0 0x2400000>;
+			no-map;
+		};
+	};
+
+	vph_pwr: regulator-vph-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "vph_pwr";
+		regulator-always-on;
+		regulator-boot-on;
+	};
+};
+
+&mpss_mem {
+	reg = <0 0x8cc00000 0 0x3000000>;
+};
+
+&qusb2phy {
+	vdd-supply = <&vreg_l1a_0p875>;
+	vdda-pll-supply = <&vreg_l12a_1p8>;
+	vdda-phy-dpdm-supply = <&vreg_l24a_3p075>;
+	status = "okay";
+};
+
+&rpm_requests {
+	regulators-0 {
+		compatible = "qcom,rpm-pm8998-regulators";
+
+		vdd_s3-supply = <&vph_pwr>;
+		vdd_s4-supply = <&vph_pwr>;
+		vdd_s5-supply = <&vph_pwr>;
+		vdd_s7-supply = <&vph_pwr>;
+		vdd_l1_l27-supply = <&vreg_s7a>;
+		vdd_l2_l8_l17-supply = <&vreg_s3a>;
+		vdd_l7_l12_l14_l15-supply = <&vreg_s5a>;
+		vdd_l20_l24-supply = <&vreg_bob>;
+		vdd_lvs1_lvs2-supply = <&vreg_s4a>;
+
+		vreg_s3a: s3 {
+			regulator-min-microvolt = <1352000>;
+			regulator-max-microvolt = <1352000>;
+		};
+
+		vreg_s4a: s4 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		vreg_s5a: s5 {
+			regulator-min-microvolt = <1904000>;
+			regulator-max-microvolt = <2040000>;
+		};
+
+		vreg_s7a: s7 {
+			regulator-min-microvolt = <900000>;
+			regulator-max-microvolt = <1028000>;
+		};
+
+		vreg_l1a_0p875: l1 {
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <880000>;
+		};
+
+		vreg_l2a_1p2: l2 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+		};
+
+		vreg_l12a_1p8: l12 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		vreg_l24a_3p075: l24 {
+			regulator-min-microvolt = <3088000>;
+			regulator-max-microvolt = <3088000>;
+		};
+
+		vreg_lvs2a_1p8: lvs2 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+	};
+
+	regulators-1 {
+		compatible = "qcom,rpm-pmi8998-regulators";
+		vdd_bob-supply = <&vph_pwr>;
+
+		vreg_bob: bob {
+			regulator-min-microvolt = <3312000>;
+			regulator-max-microvolt = <3600000>;
+		};
+	};
+};
+
+&slpi_mem {
+	status = "disabled";
+};
+
+&tlmm {
+	gpio-reserved-ranges = <0 4>, <81 4>;
+};
+
+&usb3 {
+	status = "okay";
+};
+
+&usb3_dwc3 {
+	dr_mode = "peripheral";
+};
+
+&usb3phy {
+	vdda-phy-supply = <&vreg_l1a_0p875>;
+	vdda-pll-supply = <&vreg_l2a_1p2>;
+	status = "okay";
+};
