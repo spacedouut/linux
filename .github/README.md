@@ -15,6 +15,8 @@ tag by commit and file hashes.
 | `sm8250/7.2` | the Snapdragon XR2's (SM8250) blocks |
 | `phoenix/7.2` | the PICO 4 ([overpressure/phoenix](https://github.com/overpressure/phoenix)): its drivers, device tree, `arch/arm64/configs/pico4.config` and driver tests; the default branch |
 | `hollywood/7.2` | the Meta Quest 2 ([overpressure/hollywood](https://github.com/overpressure/hollywood)): its drivers, device tree and configuration, on `sm8250/7.2`; built once overpressure/hollywood has its `kernel/build-tree.sh`, until then its pushes and pull requests build nothing and pass |
+| `msm8998/7.2` | Snapdragon 835 (MSM8998 and APQ8998) support shared across headsets |
+| `monterey/7.2` | Meta Quest 1 board support on `msm8998/7.2` |
 
 [`.github/layers`](layers) lists each branch and the branch it takes its changes from. A headset's branch is named
 after its repository, `overpressure/<headset>`, whose `kernel/build-tree.sh` builds it; the PICO 4's layers are

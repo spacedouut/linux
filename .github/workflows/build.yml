@@ -5,7 +5,7 @@
 # after the headset's own tests (.github/scripts/headsets.sh says which):
 #
 # - a pull request into a headset's branch builds its merge;
-# - a pull request into a layer without a headset (common/, sm8250/) builds every headset's branch built
+# - a pull request into a layer without a headset (common/, sm8250/, msm8998/) builds every headset's branch built
 #   on that layer (.github/layers) with the pull request's merge merged in, in the runner, not pushed;
 # - a layer's pull requests, which the Layers workflow opens with the workflow's own token (one that starts
 #   no workflow), are built by one run the Layers workflow starts with `head` (the branch that moves up), on
@@ -40,7 +40,7 @@ name: Build
 on:
   push:
     # The headsets' branches; the layers without a headset build in their pull requests (see above).
-    branches: ["*/[0-9]*", "!valve/*", "!common/*", "!sm8250/*"]
+    branches: ["*/[0-9]*", "!valve/*", "!common/*", "!sm8250/*", "!msm8998/*"]
     tags: ["*/*-*"]
   pull_request:
   workflow_dispatch:
