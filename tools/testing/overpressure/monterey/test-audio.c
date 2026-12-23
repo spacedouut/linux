@@ -129,7 +129,7 @@ static int playback(int ctl, int hp, int audible)
 	int pcm, ret = 1;
 
 	if (jack_state(ctl) != hp) {
-		fprintf(stderr, "Check the plug before starting playback\n");
+		fprintf(stderr, "Check the plug before starting the stream\n");
 		return 1;
 	}
 	if (control(ctl, "Speaker Switch", 0) || control(ctl, "Headphone Switch", 0) ||
@@ -169,7 +169,8 @@ static int levels(int pcm)
 				return 1;
 			}
 			if (x.result != PERIOD) {
-				fprintf(stderr, "Incomplete capture period (%ld frames)\n", x.result);
+				fprintf(stderr, "Incomplete capture period (%ld frames)\n",
+						x.result);
 				return 1;
 			}
 			for (i = 0; i < PERIOD; i++) {
@@ -236,6 +237,7 @@ int main(int argc, char **argv)
 	close(ctl);
 	return ret;
 usage:
-	fprintf(stderr, "Usage: test-audio jack | mic muted|levels | speakers|headphones silent|tones\n");
+	fprintf(stderr, "Usage: test-audio jack | mic muted|levels\n"
+		"       test-audio speakers|headphones silent|tones\n");
 	return 2;
 }
