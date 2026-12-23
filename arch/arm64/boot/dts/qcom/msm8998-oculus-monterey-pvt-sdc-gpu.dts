@@ -32,6 +32,11 @@
 	/delete-node/ opp-596000097;
 	/delete-node/ opp-670000048;
 	/delete-node/ opp-710000097;
+
+	/* GPU PLL at 1028000097 Hz divided by four, as read by devfreq. */
+	opp-257000000 {
+		opp-hz = /bits/ 64 <257000024>;
+	};
 };
 
 &pm8005_regulators {

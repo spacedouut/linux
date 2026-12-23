@@ -65,7 +65,7 @@ def check_gpu(board, enabled):
         sys.exit("Unexpected A540 firmware location")
     table = board.node_offset_by_phandle(board.getprop(gpu, "operating-points-v2").as_uint32())
     opp = board.first_subnode(table)
-    if (board.getprop(opp, "opp-hz").as_uint64() != 257000000
+    if (board.getprop(opp, "opp-hz").as_uint64() != 257000024
             or board.next_subnode(opp, quiet=(libfdt.NOTFOUND,)) != -libfdt.NOTFOUND):
         sys.exit("Expected only the first GPU speed")
     cc = board.path_offset("/soc@0/clock-controller@5065000")
