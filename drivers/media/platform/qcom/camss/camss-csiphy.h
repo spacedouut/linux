@@ -112,6 +112,7 @@ struct csiphy_device {
 	int num_supplies;
 	struct csiphy_config cfg;
 	struct csiphy_config cfg2;
+	struct v4l2_subdev *second_sensor;
 	struct v4l2_mbus_framefmt fmt[MSM_CSIPHY_PADS_NUM];
 	const struct csiphy_subdev_resources *res;
 	struct csiphy_device_regs *regs;
