@@ -27,11 +27,13 @@ for file in modem_fs1 modem_fs2 modem_fsg modem_fsc; do
 	[ "$file" != modem_fsc ] || count=1
 	dd if=/dev/zero of="/tmp/efs/$file" bs=4096 count="$count" 2>/dev/null
 done
+# Start the QRTR diagnostics service before the modem watchdog starts.
+diag-router >/tmp/diag.log 2>&1 &
 tqftpserv >/tmp/tftp.log 2>&1 &
 rmtfs -r -o /tmp/efs >/tmp/efs.log 2>&1 &
 sleep 1
 qrtr-lookup >/tmp/services
-for id in 14 4096; do
+for id in 14 4096 4097; do
 	grep -Eq "^[[:space:]]*${id}[[:space:]]" /tmp/services || fail "Missing modem service $id"
 done
 

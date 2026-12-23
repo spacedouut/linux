@@ -102,7 +102,7 @@ EOF_LIST
 				echo "file /bin/$tool $root/usr/sbin/$tool 0755 0 0"
 			done
 			echo "dir /tmp 1777 0 0"
-			for tool in qrtr-lookup tqftpserv rmtfs; do
+			for tool in qrtr-lookup tqftpserv rmtfs diag-router; do
 				echo "file /bin/$tool $root/usr/bin/$tool 0755 0 0"
 			done
 			for lib in ld-linux-aarch64.so.1 libc.so.6 libreadline.so.8 libtinfo.so.6 \
