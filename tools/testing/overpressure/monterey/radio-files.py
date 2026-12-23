@@ -53,6 +53,8 @@ def main():
     files = [root / "qca" / name for name in ("crbtfw21.tlv", "crnv21.bin")]
     if (root / "qcom/monterey").exists():
         files.extend(modem_files(root / "qcom/monterey"))
+        files.append(root / "qcom/monterey/wlanmdsp.mbn")
+        files.extend([root / "regulatory.db", root / "regulatory.db.p7s"])
         ath = root / "ath10k/WCN3990/hw1.0"
         files.extend([ath / "board.bin", ath / "firmware-5.bin"])
 

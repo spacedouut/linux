@@ -43,6 +43,7 @@ if [ -x /test-usb ]; then
 		if [ -x /bin/btmgmt ]; then
 			btmgmt --version || fail "btmgmt"
 			iw --version || fail "iw"
+			wpa_supplicant -v || fail "wpa_supplicant"
 		fi
 		echo "Monterey radio modules loaded"
 	fi

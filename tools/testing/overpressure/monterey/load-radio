@@ -26,7 +26,7 @@ case "${1-}" in
 			done
 			insmod /arm_smmu.ko
 		fi
-		load pwrseq_core qcom_pdr_msg qcom_pd_mapper qcom_pil_info mdt_loader \
+		load pwrseq_core rmtfs_mem qcom_pdr_msg qcom_pd_mapper qcom_pil_info mdt_loader \
 			qcom_common qcom_q6v5 qcom_q6v5_mss ath10k_snoc
 		;;
 	*)
