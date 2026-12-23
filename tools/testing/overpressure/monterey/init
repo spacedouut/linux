@@ -43,6 +43,10 @@ if [ -x /test-usb ]; then
 	if [ -f /oculus-syncboss.ko ]; then
 		insmod /oculus-syncboss.ko || fail "SyncBoss module"
 		echo "Monterey SyncBoss module loaded"
+		if [ -f /monterey-cameras.ko ]; then
+			insmod /monterey-cameras.ko || fail "camera module"
+			echo "Monterey camera module loaded"
+		fi
 		if [ -x /bin/test-motion ]; then
 			test-motion --simulate || fail "motion test"
 		fi

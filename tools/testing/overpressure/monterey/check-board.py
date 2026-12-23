@@ -110,6 +110,46 @@ def check_syncboss(board, enabled):
     print("SyncBoss SPI mode, pins and shared supply match Monterey")
 
 
+def check_cameras(reference, board, enabled):
+    path = "/soc@0/spi@c1ba000/sensor-hub@0/camera-array"
+    node = board.path_offset(path, quiet=(libfdt.NOTFOUND,))
+    if (node >= 0) != enabled:
+        sys.exit("Unexpected camera array state")
+    if not enabled:
+        return
+    mmcc = board.get_phandle(board.path_offset("/soc@0/clock-controller@c8c0000"))
+    pins = board.path_offset("/soc@0/pinctrl@3400000/tracking-camera-default-state")
+    if board.getprop(node, "pinctrl-0").as_uint32() != board.get_phandle(pins):
+        sys.exit("Missing camera pin configuration")
+    for name, pin_prop, mux in (("mclk", "gpios", "cam_mclk"), ("pwdn", "pwdn-gpios", "gpio")):
+        config = board.subnode_offset(pins, f"{name}-pins")
+        if board.getprop(config, "function").as_str() != mux:
+            sys.exit(f"Incorrect camera {name} mux")
+        if name == "pwdn" and prop(board, config, "input-enable") != b"":
+            sys.exit("Camera powerdown pins must remain inputs")
+        expected = []
+        for i in range(4):
+            old = reference.path_offset(f"/soc/qcom,cci@ca0c000/oculus,camera@{i}")
+            gpio = struct.unpack(">III", reference.getprop(old, pin_prop))[1]
+            expected.append(f"gpio{gpio}")
+        if board.getprop(config, "pins").as_stringlist() != expected:
+            sys.exit(f"Incorrect camera {name} pins")
+    clocks = b"".join(struct.pack(">II", mmcc, 106 + i) for i in range(4))
+    if prop(board, node, "clocks") != clocks:
+        sys.exit("Expected camera clocks 0 through 3")
+    for supply, rail, uv in (("dovdd", "s4", 1800000), ("avdd", "l22", 2864000),
+                             ("dvdd", "l14", 1880000)):
+        reg = board.path_offset("/remoteproc/glink-edge/rpm-requests/regulators-0/" + rail)
+        if board.getprop(node, f"{supply}-supply").as_uint32() != board.get_phandle(reg):
+            sys.exit(f"Incorrect {supply} supply")
+        for limit in ("min", "max"):
+            if board.getprop(reg, f"regulator-{limit}-microvolt").as_uint32() != uv:
+                sys.exit(f"Incorrect {rail} voltage")
+        if rail == "l14" and prop(board, reg, "regulator-always-on") != b"":
+            sys.exit("Keep the boot display supply on")
+    print("All four camera clocks, input pins and supplies match Monterey")
+
+
 def check_radios(reference, board, enabled):
     soc = "/soc@0/"
     uart = board.path_offset(soc + "serial@c171000")
@@ -393,7 +433,10 @@ def main():
     parser.add_argument("--audio", action="store_true", help="expect Samsung PVT audio")
     parser.add_argument("--sensors", action="store_true", help="expect SyncBoss on the audio board")
     parser.add_argument("--reader", action="store_true", help="standalone read-only system test")
+    parser.add_argument("--cameras", action="store_true", help="expect SyncBoss tracking cameras")
     args = parser.parse_args()
+    if args.cameras and not args.sensors:
+        parser.error("Cameras require SyncBoss")
     if args.reader and (not args.pvt_sdc or args.panels or args.radios or args.audio):
         parser.error("The system reader needs the standalone PVT board")
     if args.sensors and not args.audio:
@@ -418,6 +461,7 @@ def main():
     check_memory(reference, board)
     check_audio(board, args.audio)
     check_syncboss(board, args.sensors)
+    check_cameras(reference, board, args.cameras)
     check_radios(reference, board, args.radios)
     check_gpu(reference, board, args.gpu)
     check_display(board, args.panels)

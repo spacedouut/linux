@@ -138,6 +138,10 @@ EOF_LIST
 			echo "file /bin/motion-view $work/motion-view 0755 0 0"
 			echo "file /bin/test-motion $here/test-motion 0755 0 0"
 		fi
+		if grep -qx CONFIG_VIDEO_MONTEREY_CAMERAS=m "$out/.config"; then
+			mod=$out/drivers/media/platform/oculus/monterey-cameras.ko
+			echo "file /monterey-cameras.ko $mod 0644 0 0"
+		fi
 		module=$out/drivers/iio/imu/oculus-syncboss.ko
 		echo "file /oculus-syncboss.ko $module 0644 0 0"
 		if [[ ${3-} != --qemu ]]; then
