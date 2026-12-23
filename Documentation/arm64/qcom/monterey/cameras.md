@@ -164,11 +164,99 @@ All four camera clocks stopped afterward. Five short restarts passed.
 Delaying the last two receivers by 45 ms previously left them silent.
 All four delayed starts passed with group start enabled.
 
+## Camera timing and exposure
+
+Each camera produces two pictures per SyncBoss pulse, one for each
+frame tag. Tag 0 normally has a very short exposure. Tag 1 is the view
+whose brightness we can change. The first frame can still have the
+startup settings. Each camera delivers 60 pictures per second, including
+30 with tag 1.
+
+On each `monterey-ov7251-N` V4L2 sensor, `V4L2_CID_EXPOSURE_ABSOLUTE`
+accepts 1 to 80 in steps of 100 µs. `V4L2_CID_ANALOGUE_GAIN` accepts
+16 to 64 in sixteenths of unity gain. Defaults are 40 and 32, giving
+4 ms and 2× gain. These limits cover the range checked on the headset.
+Set both together with `VIDIOC_S_EXT_CTRLS` to send one update. Each
+sensor keeps its own settings across stops. Changes while idle take
+effect on the next start. While running, command 54 sends all four
+pairs with tag 1. Updates to separate cameras can land on different
+frames. Read the frame header to see which settings actually took effect.
+
+The following check keeps images in RAM and prints only measurements.
+Run it on the camera image after `load-cameras`. Keep the headset still
+during the motion check.
+
+```sh
+test-exposure low
+test-camera-timing 20 &
+capture=$!
+sleep 2
+test-motion --still &
+motion=$!
+sleep 2
+test-exposure default
+sleep 3
+test-exposure limits
+sleep 4
+test-exposure low
+sleep 3
+test-exposure default
+wait "$motion"
+wait "$capture"
+```
+
+The [exposure test](../../../../tools/testing/overpressure/monterey/test-exposure.c)
+checks every sensor after each control change. The
+[timing test](../../../../tools/testing/overpressure/monterey/test-camera-timing.sh)
+compares the actual frame headers with the hub pulses. Check for these
+tag 1 values in sensor order. One exposure tick is about 19 µs.
+
+| Setting | Exposure ticks | Gain in sixteenths |
+| --- | --- | --- |
+| low | 53, 79, 105, 132 | 16, 20, 24, 28 |
+| default | 211 on all four | 32 on all four |
+| limits | 5, 53, 211, 421 | 16, 32, 48, 64 |
+
+On the Samsung PVT headset this run matched 1,197 four-camera sets,
+599 with tag 0 and 598 with tag 1. There were no missing frames or
+unmatched pictures. All four sensors reported the requested changes,
+then returned to their defaults. The motion sensor delivered 6,959
+samples in seven seconds with no gaps. All four camera clocks stopped.
+
+### Matching pictures to motion
+
+The `syncboss-frame-sync` IIO buffer carries the 32-bit pulse counter
+in `in_count0`, the four-bit sync ID in `in_count1` and a timestamp.
+A full scan is two native 32-bit unsigned integers followed by a signed
+64-bit timestamp in nanoseconds. In the 14-byte payload of hub message
+224, bytes 1–8 carry the hub time in microseconds, bytes 9–12 carry the
+counter and the bottom four bits of byte 13 carry the ID. Both numbers
+are little-endian.
+
+The motion and pulse buffers default to the same monotonic clock as
+video. The driver aligns the newest sample in the first batch with its
+arrival in Linux. It keeps that offset while either buffer is active.
+The two buffers must use the same clock when running together. Both
+startup orders worked. In a separate sample of 461 motion readings,
+all 14 pulses fell between consecutive readings. The nearest reading
+was at most 479 µs away.
+
+In row zero of an eight-bit frame, the high four bits of byte 82 hold
+the sync ID. The low four bits give the tag unless bit 1 of byte 80
+is set, which means tag 0. Bytes 6 and 7 hold exposure ticks, high byte
+first. Byte 3 gives gain in sixteenths. These fields agree with
+[qcam's metadata notes](https://github.com/nicolas-riera/Quest1-SteamOS/blob/main/src/qcam/qcam.c#L123-L151).
+
+The ID repeats every 16 pulses. The test finds the first matching ID
+within 50 ms before delivery, then follows successive pulses and tags
+in order. It checks that the four cameras agree. The V4L2 timestamps
+still tell us when Linux received each picture.
+
 ## What remains
 
-The timestamps measure delivery to Linux. We still need to line up exposure
-times with motion samples and verify the factory lens model against a known
-scene before using the pictures to track position.
+The pulse identifies a pair of pictures. We still need to measure when
+each exposure begins relative to that pulse. The factory lens model
+also needs a check against a known scene before use for position tracking.
 
 ## Read the camera libraries from RAM
 
