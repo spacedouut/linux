@@ -392,7 +392,10 @@ def main():
     parser.add_argument("--radios", action="store_true", help="expect the Samsung PVT WCN3990 test")
     parser.add_argument("--audio", action="store_true", help="expect Samsung PVT audio")
     parser.add_argument("--sensors", action="store_true", help="expect SyncBoss on the audio board")
+    parser.add_argument("--reader", action="store_true", help="standalone read-only system test")
     args = parser.parse_args()
+    if args.reader and (not args.pvt_sdc or args.panels or args.radios or args.audio):
+        parser.error("The system reader needs the standalone PVT board")
     if args.sensors and not args.audio:
         parser.error("SyncBoss requires the audio test board")
     if args.audio and (not args.pvt_sdc or args.radios or args.panels):
@@ -423,9 +426,10 @@ def main():
     check_fan(board)
     check_cpu_speeds(reference, board)
     soc = "/soc@0/"
+    expected = b"okay\0" if args.reader else b"disabled\0"
     for path in ("ufshc@1da4000", "phy@1da7000"):
-        if prop(board, board.path_offset(soc + path), "status") != b"disabled\0":
-            sys.exit(f"Internal storage enabled at {path}")
+        if prop(board, board.path_offset(soc + path), "status") != expected:
+            sys.exit(f"Unexpected internal storage state at {path}")
     for path in ("usb@a8f8800", "usb@a8f8800/usb@a800000",
                  "phy@c010000", "phy@c012000"):
         node = board.path_offset(soc + path)
@@ -434,7 +438,8 @@ def main():
     dwc3 = board.path_offset(soc + "usb@a8f8800/usb@a800000")
     if board.getprop(dwc3, "dr_mode").as_str() != "peripheral":
         sys.exit("USB must be in peripheral mode")
-    print("Board IDs match, storage disabled, USB in peripheral mode")
+    storage = "system reader" if args.reader else "storage disabled"
+    print(f"Board IDs match, {storage}, USB in peripheral mode")
 
 
 if __name__ == "__main__":

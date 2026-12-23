@@ -87,6 +87,10 @@ file /bin/stress-common $here/stress-common 0644 0 0
 file /bin/check-cooling $here/check-cooling 0755 0 0
 file /bin/check-battery $here/check-battery 0755 0 0
 EOF_LIST
+	if [[ ${MONTEREY_READER:-0} == 1 ]]; then
+		echo "file /bin/read-system $here/read-system 0755 0 0"
+		echo "file /bin/reader-usb $here/reader-usb 0755 0 0"
+	fi
 	if [[ -f $work/gpu.list ]]; then
 		echo "dir /tmp 1777 0 0"
 		echo "file /bin/stress-gpu $here/stress-gpu 0755 0 0"

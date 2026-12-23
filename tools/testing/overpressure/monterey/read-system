@@ -1,0 +1,52 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Standalone RAM image. Extract only the public camera libraries for inspection.
+set -eu
+umask 077
+case "$1" in
+system_a|system_b) label=$1 ;;
+*) exit 1 ;;
+esac
+
+tries=0
+while :; do
+	part=
+	for path in /sys/class/block/sd* /sys/class/block/vd*; do
+		[ -e "$path/partition" ] || continue
+		grep -qx "PARTNAME=$label" "$path/uevent" || continue
+		[ -z "$part" ] || exit 1
+		part=$path
+	done
+	[ -z "$part" ] || break
+	tries=$((tries + 1))
+	[ "$tries" -lt 20 ] || { echo "Missing $label"; exit 1; }
+	sleep 1
+done
+
+for disk in /sys/block/sd* /sys/block/vd*; do
+	[ -e "$disk" ] || continue
+	blockdev --setro "/dev/${disk##*/}"
+	[ "$(cat "$disk/ro")" = 1 ]
+done
+dev=/dev/${part##*/}
+[ "$(blockdev --getro "$dev")" = 1 ]
+echo "$label is read-only"
+mkdir /system-ro /camera-libs
+mount -t ext4 -o ro,noload,nodev,nosuid,noexec "$dev" /system-ro
+trap 'umount /system-ro' EXIT
+grep -q ' /system-ro ext4 ro,' /proc/mounts
+for lib in libsyncboss.so libqcameraoculushal.so libqcameradriver.so libqcamerahal.so; do
+	for root in /system-ro/system/vendor /system-ro/vendor; do
+		src=$root/lib64/$lib
+		[ -f "$src" ] || continue
+		[ "$(readlink -f "$src")" = "$src" ] || continue
+		[ "$(stat -c %s "$src")" -le 16777216 ] || exit 1
+		cp "$src" "/camera-libs/$lib"
+		echo "Copied $lib to RAM"
+		break
+	done
+done
+[ -s /camera-libs/libsyncboss.so ]
+umount /system-ro
+trap - EXIT
+echo "System unmounted"

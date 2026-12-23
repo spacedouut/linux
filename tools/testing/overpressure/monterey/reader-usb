@@ -1,0 +1,26 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# No interactive shell, arbitrary paths or access to the block devices over USB.
+stty raw -echo
+while IFS= read -r request; do
+	case "$request" in
+	status)
+		echo "Reader $(uname -r)"
+		cat /reader.log
+		echo END
+		;;
+	fetch)
+		if [ -e /reader-ok ]; then
+			for file in /camera-libs/*.so; do
+				echo "FILE ${file##*/}"
+				sha256sum "$file"
+				base64 "$file"
+				echo DONE
+			done
+		fi
+		echo END
+		;;
+	back) return-to-fastboot ;;
+	*) echo END ;;
+	esac
+done

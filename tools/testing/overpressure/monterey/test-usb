@@ -6,6 +6,29 @@ while [ ! -c /dev/ttyACM0 ]; do sleep 1; done
 exec 3<>/dev/ttyACM0
 stty raw -echo <&3
 touch /host-ready
+if [ -x /bin/reader-usb ]; then
+	sleep 1
+	printf 'status\n' >&3
+	while IFS= read -r line <&3; do
+		[ "$line" != END ] || break
+		[ "$line" != "System unmounted" ] || ready=yes
+	done
+	[ "${ready:-}" = yes ]
+	printf 'fetch\n' >&3
+	IFS= read -r file <&3
+	[ "$file" = "FILE libsyncboss.so" ]
+	IFS= read -r digest <&3
+	[ "$digest" = "$(sha256sum /camera-libs/libsyncboss.so)" ]
+	IFS= read -r encoded <&3
+	[ "$(echo "$encoded" | base64 -d)" = fixture ]
+	IFS= read -r done_marker <&3
+	[ "$done_marker" = DONE ]
+	IFS= read -r end_marker <&3
+	[ "$end_marker" = END ]
+	echo "Monterey USB loopback passed"
+	poweroff -f
+	exit 0
+fi
 expected="MONTEREY_$(uname -r)_OK"
 while IFS= read -r line <&3; do
 	echo "USB received: $line"

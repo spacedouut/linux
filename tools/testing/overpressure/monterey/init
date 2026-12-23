@@ -74,6 +74,25 @@ elif [ ! -x /bin/cycle-panels ]; then
 	show-eyes --black >/dev/kmsg 2>&1 || echo "Boot picture may still be visible" >/dev/kmsg
 fi
 
+if [ -x /bin/read-system ]; then
+	label=
+	read -r cmdline </proc/cmdline
+	set -f
+	for arg in $cmdline; do
+		case "$arg" in
+		monterey.system=*) label=${arg#*=} ;;
+		esac
+	done
+	set +f
+	if read-system "$label" >/reader.log 2>&1; then
+		touch /reader-ok
+	fi
+	if [ -x /test-usb ]; then
+		cat /reader.log
+		[ -e /reader-ok ] || fail "read-only system test"
+	fi
+fi
+
 tries=0
 while :; do
 	set -- /sys/class/udc/*
@@ -105,6 +124,13 @@ if [ -x /test-usb ]; then
 	/test-usb &
 	# Wait until the simulated host has disabled terminal echo.
 	while [ ! -e /host-ready ]; do sleep 1; done
+fi
+
+if [ -x /bin/reader-usb ]; then
+	while :; do
+		setsid -c reader-usb </dev/ttyGS0 >/dev/ttyGS0 2>&1
+		sleep 1
+	done
 fi
 
 # Reopen the terminal after a disconnect or an explicit exit.
