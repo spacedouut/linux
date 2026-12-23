@@ -83,9 +83,8 @@ sensor checks from idle through cooldown.
 
 The fan averaged 2,084 RPM and stayed at 120 out of 255. The battery
 supplied an average of 403 mA with USB connected. This measures only
-the battery’s contribution. The test left enough headroom below the
-75 °C slowdown point that we saw no thermal throttling. A longer run
-with the CPU cores working hard at the same time is still untested.
+the battery’s contribution. The GPU stayed below the 75 °C
+slowdown point. We also tested [all eight CPU cores alongside the GPU](#combined-cpu-and-gpu-test).
 
 The heavy drawing test delivered **2,880 new picture pairs in 240.070
 seconds**, about 12 per second. Both displays refreshed at 72 Hz,
@@ -99,6 +98,42 @@ or speed change warnings. Both screens and the GPU supply switched off.
 The hottest chip reading was 36.3 °C at the end of cooldown. We checked
 the display counters electronically. We didn’t check the temperature
 digits through the lenses. The RAM boot returned to fastboot with the
+same boot slots and retry counts.
+
+### Combined CPU and GPU test
+
+On test35 all eight CPU workers covered the [full four-minute draw](pvt-sdc-combined-stress.txt).
+The GPU stayed at 710 MHz in all 237 active samples. The four fast CPU
+cores slowed down together after about 90 seconds. The smaller cores
+held steady. The following averages use the first and last ten complete
+seconds of CPU work inside the draw.
+
+| Cores | Start | End | [Short repeat after cooldown](pvt-sdc-combined-retest.txt) |
+| --- | ---: | ---: | ---: |
+| 0–3 | 1.90 GHz | 1.90 GHz | 1.90 GHz |
+| 4–7 | 2.21 GHz | 1.83 GHz | 2.21 GHz |
+
+The fast cores completed about 17% fewer blocks of calculations per
+second at the end. Each CPU worker spent at least 238 of the 239
+complete seconds running. All arithmetic checks passed.
+
+Linux still requested 2.21 GHz for the fast cores. At 198 seconds the
+CPU cooling controls both showed zero and both speed limits remained at
+their maximums. The [CPU driver](../../../../drivers/cpufreq/qcom-cpufreq-osm.c)
+reads back the requested speed. The cycle counters measure how fast
+the cores actually ran. We haven’t established what caused the slowdown.
+
+CPU7 peaked at 70.2 °C, the GPU at 67.6 °C and the battery at 31.1 °C.
+The hottest reading fell to 41.8 °C by the end of cooldown. The fan
+averaged 2,114 RPM. With USB connected, the battery supplied an average
+of 1.07 A during drawing, up from 0.40 A in the graphics-only run.
+
+The renderer completed 2,880 picture pairs in 240.060 seconds. Independent
+hardware counts over 212.32 seconds gave 72.000 and 71.995 Hz. Linux
+counted 14,400 events per eye. In the short repeat Linux counted 863 and
+720 events. We did not independently measure refresh rates in that repeat.
+Both screens switched off and the GPU went to sleep. There were no GPU
+faults or display underruns. The headset returned to fastboot with the
 same boot slots and retry counts.
 
 ### Running the test
@@ -118,7 +153,21 @@ The [supervisor](../../../../tools/testing/overpressure/monterey/stress-gpu)
 samples for five seconds at rest, then starts the renderer. The short
 trial draws for 12 seconds and the full run draws for four minutes.
 After each run, both screens turn off and sampling continues for
-30 seconds. The screen test leaves the CPU cores free for normal work.
+30 seconds. By default the screen test leaves the CPU cores free for
+normal work. To load all eight cores too, use the following commands
+in place of the two `stress-gpu` commands above.
+
+```sh
+stress-gpu --with-cpu --short
+stress-gpu --with-cpu
+```
+
+The same supervisor watches both workloads and stops them together if
+a check fails. Each [CPU worker](../../../../tools/testing/overpressure/monterey/check-speed.c)
+runs five seconds longer than the drawing time to cover screen startup.
+It checks the arithmetic in every block and records how many cycles
+it used each second. The workers and renderer use the same clock so
+we can verify that each worker covered the entire draw.
 
 The [renderer](../../../../tools/testing/overpressure/monterey/display/gpu-eyes.c)
 draws teal and orange waves across both 1440 × 1600 panels. Each pixel
@@ -144,6 +193,17 @@ after transfer. Run the checker on the host. Add `--short` for a trial.
 ```sh
 tools/testing/overpressure/monterey/check-gpu-stress.py \
     Documentation/arm64/qcom/monterey/pvt-sdc-gpu-stress.txt
+```
+
+For a combined run, also save `CPU`, `CPU_TIME`, `DRAW_TIME` and `LOAD`
+lines. The final line is `Monterey combined stress passed`. The checker
+uses only complete one-second CPU samples inside the draw to calculate
+average speeds. It checks that each worker was active for at least
+95% of those seconds, just as in the CPU-only test.
+
+```sh
+tools/testing/overpressure/monterey/check-gpu-stress.py --with-cpu \
+    Documentation/arm64/qcom/monterey/pvt-sdc-combined-stress.txt
 ```
 
 Optional `DISPLAY` samples record the hardware counters directly.

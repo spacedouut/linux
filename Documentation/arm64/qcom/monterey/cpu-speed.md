@@ -60,6 +60,8 @@ The battery warmed from 29.1 to 29.4 °C. It supplied an average of
 the battery during cooldown. This measures the battery's share of the
 power draw. The [four-minute GPU test](gpu.md#gpu-and-screen-stress-test)
 ran with both screens on and the CPU cores free for normal work.
+In the [combined test](gpu.md#combined-cpu-and-gpu-test) the fast cores
+slowed from 2.21 to 1.83 GHz, then reached 2.21 GHz again after cooldown.
 
 Both boots returned to fastboot with the same boot slot and retry counts.
 
