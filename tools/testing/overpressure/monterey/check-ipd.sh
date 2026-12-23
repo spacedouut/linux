@@ -19,6 +19,7 @@ set --
 if [ -d "$cal" ]; then
 	for key in IPD_MIN IPD_MAX IAD_MIN IAD_MAX; do
 		value=$(cat "$cal/$key")
+		value=${value%"$(printf '\r')"}
 		set -- "$@" "$value"
 	done
 else
@@ -31,7 +32,7 @@ while [ "$count" -gt 0 ]; do
 	    -v near="${3-}" -v far="${4-}" '
 	# Interpolate resistance, not voltage. The fixed resistor cancels.
 	function ratio(mv) { return mv / (3300 - mv) }
-	function number(x) { return x ~ /^[0-9]+([.][0-9]+)?$/ }
+	function number(x) { return x ~ /^[+]?([0-9]+([.][0-9]*)?|[.][0-9]+)$/ }
 	BEGIN {
 		if (uv !~ /^[0-9]+$/ || uv <= 0 || uv > 1875000) {
 			print "Invalid IPD sensor voltage" > "/proc/self/fd/2"
@@ -42,7 +43,8 @@ while [ "$count" -gt 0 ]; do
 			exit
 		}
 		if (!number(lo) || !number(hi) || !number(near) || !number(far) ||
-		    lo + 0 >= hi + 0 || hi > 1875 || near + 0 >= far + 0 || far > 30) {
+		    lo + 0 <= 0 || lo + 0 >= hi + 0 || hi + 0 > 1875 ||
+		    near + 0 >= far + 0 || far + 0 > 25) {
 			print "Invalid IPD calibration" > "/proc/self/fd/2"
 			exit 1
 		}

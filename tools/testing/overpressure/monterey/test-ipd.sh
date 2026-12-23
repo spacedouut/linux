@@ -11,7 +11,7 @@ echo 1100000 >"$input"
 [ "$(check-ipd 2)" = "$(printf '1100000 uV\n1100000 uV')" ]
 mkdir "$IPD_CAL"
 echo 300 >"$IPD_CAL/IPD_MIN"
-echo 1650 >"$IPD_CAL/IPD_MAX"
+printf '+1650\r\n' >"$IPD_CAL/IPD_MAX"
 echo 4.4 >"$IPD_CAL/IAD_MIN"
 echo 17.4 >"$IPD_CAL/IAD_MAX"
 [ "$(check-ipd)" = '1100000 uV  64.78 mm' ]

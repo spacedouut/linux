@@ -102,7 +102,7 @@ EOF_LIST
 		echo "dir /etc/ipd 0700 0 0"
 		for key in IPD_MIN IPD_MAX IAD_MIN IAD_MAX; do
 			if [[ ! -f $cal/$key || -L $cal/$key || ! -s $cal/$key ||
-			      $(stat -c %s "$cal/$key") -gt 64 ]]; then
+			      $(stat -c %s "$cal/$key") -gt 32 ]]; then
 				echo "Missing or invalid IPD calibration file $key" >&2
 				exit 1
 			fi
