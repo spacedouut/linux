@@ -3,9 +3,39 @@
 Both Samsung board files in the 4.4 kernel describe the same screen wiring,
 startup commands and video mode. The working PVT B headset selected Samsung
 on both display links at startup. Its framebuffer reported 2880 × 1600 at
-72 Hz. We have only checked the second headset’s board revision so far.
-Linux 7.2 now drives two virtual screens. We have yet to light up the
-physical panels.
+72 Hz. The second headset, a Samsung PVT, also selected Lightman on
+both links. Linux 7.2 displayed a different test picture in each lens.
+
+## First picture on the headset
+
+The bootloader left both screens running. Linux drew into the memory
+they were already reading. Looking through each lens confirmed an upright
+teal L on the left and an upright orange R on the right. Both arrows
+pointed up. We needed no software flip or eye swap.
+
+In the [two RAM tests](pvt-sdc-display.txt), the CPU wrote and read back
+all 4,608,000 pixels, then restored and checked the original picture.
+Both display counters advanced by 360 frames in about five seconds,
+consistent with 72 Hz. This measures the display controller repeating
+a static picture. We haven't measured the speed of drawing new frames.
+
+Use the Samsung PVT `test10-eyes` RAM image. The earlier test10 image
+has the same kernel version but lacks this command. At the USB prompt,
+run `show-eyes` for 15 seconds or `show-eyes 5` for five seconds.
+The allowed range is 1 to 90 seconds. Nothing draws automatically.
+
+The [test program](../../../../tools/testing/overpressure/monterey/display/show-eyes.c)
+checks the board, reserved memory and both running display paths. It
+reads the display registers without writing them. It only writes pixel
+data in the reserved buffer starting at 0x9d400000. Each row contains
+2,880 four-byte pixels. The first half of each row reaches the left eye.
+The two hardware inputs read the halves in reverse order, so use the
+observed lens mapping when testing a new display setup.
+
+The Samsung panel driver and Snapdragon display driver stayed disabled.
+The next step is for Linux to start both screens itself, then put them
+to sleep and wake them. We still need to check graphics acceleration,
+brightness control and sharpness.
 
 ## Two screens in QEMU
 
@@ -35,8 +65,8 @@ QEMU has no Snapdragon 835 display controller. The guest reads the mode
 from each driver, checks that they agree and uses two virtual graphics
 cards to [draw the pictures](../../../../tools/testing/overpressure/monterey/display/scanout.c).
 The pixels bypass the actual compression hardware, panel flip and cables.
-We still need to check which panel is connected to each link, how the
-bootloader leaves the power pins, and how the two links start together.
+The physical test above checked the final picture. QEMU cannot verify
+the wiring or whether the two physical links start together.
 
 ### Repeat the test
 
@@ -106,8 +136,10 @@ The port uses the [new binding](../../../devicetree/bindings/regulator/oculus,mo
 The active-low flag on the PMI pin replaces the old driver's manual inversion.
 On first enable with `regulator-boot-on`, the driver waits for the input supply
 and requests the on levels without first driving the outputs off. It assumes
-the bootloader left the screens powered. We still need to check that on the
-second headset.
+the bootloader left the screens powered. On the PVT headset we saw
+both requests high, PMI GPIO 1 low and GPIO 25 high. GPIO 35 and 36
+were high, and both reset pins were high. These readings were taken
+after Linux booted. They don't show the transitions during handoff.
 
 Enabling the regulator lets the screens control the shared supply. Disabling
 it drives both outputs to their off levels and ignores requests. Re-enabling

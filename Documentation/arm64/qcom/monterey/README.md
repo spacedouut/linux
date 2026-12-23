@@ -25,10 +25,11 @@ in the USB shell to see the readings. The [CPU stress test](cpu-speed.md#cpu-str
 runs only when you start it.
 The separate [QEMU display test](samsung-display.md#two-screens-in-qemu)
 starts the Samsung panel driver and shows a different picture for each eye.
-Both headset builds still leave the screens and their shared supply disabled.
+On the Samsung PVT headset, [show-eyes](samsung-display.md#first-picture-on-the-headset)
+draws into the picture buffer the bootloader left running.
 
 The test runs from memory and starts a command prompt over a USB cable.
-It leaves the display driver and internal storage disabled.
+It leaves the native display driver and internal storage disabled.
 Use a trusted test computer. Anyone connected to this USB console has a root
 shell without a password. The test system does not start a network service.
 
