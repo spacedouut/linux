@@ -1,20 +1,45 @@
 # Quest 1 graphics
 
-Linux found the Adreno 540 on the Samsung PVT headset. **Hardware drawing
-still needs a test.** The CPU ran the first Mesa test in software. The
-two screens stayed off.
+The Adreno 540 on the Samsung PVT headset drew **71.6 new picture pairs
+per second** in an eight-second test. This is a simple moving ball at
+1440 × 1600 per eye. A game will have much more work to do.
 
-## What worked
+## Hardware rendering
+
+Test28 loaded the firmware, then crashed in `a7xx_reset_memstore()` when
+Mesa created a queue. The shared driver tried to clear a timestamp in
+memory only newer chips allocate. Test29 left that operation to the
+drivers that own the memory.
+
+With all seven files from the Quest, both offscreen test29 runs passed
+the pixel checks but each logged two GPU faults at address zero. The
+4.4 command firmware lacks the marker that the Linux A5xx driver uses
+to enable `WHERE_AM_I` and preemption. On the same kernel, replacing the
+two A530 files together with Ubuntu's copies cleared the faults. This
+comparison doesn't tell us which individual change was responsible.
+
+In test29-ubuntu, Mesa 26.0.3 reported `FD540`, OpenGL ES 3.1 and chip
+ID `0x05040001`. All four offscreen runs returned teal (17, 177, 172)
+and orange (215, 95, 26), with a one-second pause between draws.
+The GPU returned to sleep after each run.
+
+With both screens on, Linux completed 573 paired swaps in 8.000 seconds.
+The two display counters advanced by 576 and 577. The graphics supply
+was on at 716 mV. Both screens and both GPU power domains turned off
+afterward. There were no GPU memory faults or display underruns.
+These measurements don't verify the picture through the lenses.
+
+## First tests without firmware
 
 On three RAM boots with test26 and two versions of test27, the GPU, its
-clock controller and its memory controller all attached to their drivers. Linux created
+clock controller and its memory controller all attached to their drivers.
+Linux created
 `/dev/dri/card0` and `/dev/dri/renderD128`. The graphics power domains
 were off. All three runs returned to fastboot with the same boot slots.
 
 The [GPU board](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-sdc-gpu.dts)
 only allows 257 MHz, the lowest speed in the Linux table. The graphics
-supply on PM8005 S1 reported 716 mV. Neither reading tells us how the
-chip behaves under load. Test27 fixed a cooling registration error from
+supply on PM8005 S1 reported 716 mV. Test27 fixed a cooling registration error from
 test26. Linux now lists `devfreq-5000000.gpu` with one state. It can't
 slow the GPU further. Check voltage control before adding speeds.
 
@@ -30,8 +55,7 @@ On the third boot, test27-guard, we ran the software check first. The
 same samples passed. After loading the drivers, the program refused
 both a second software run and a hardware run without firmware. This
 time the kernel logged no failed firmware request. The driver still
-reported placeholder supplies for `vdd` and `vddcx`. Check the real power
-domains and PM8005 S1 under load on the first hardware run.
+reported placeholder supplies for `vdd` and `vddcx`. The board uses PM8005 S1 through the GPU power domain.
 
 ## Build the test
 
@@ -49,14 +73,14 @@ software test. The QEMU test always leaves out firmware.
 
 | File | Where to get it |
 |---|---|
-| `a530_pm4.fw`, `a530_pfp.fw` | `/vendor/firmware` on the 4.4 Quest. Its A540 uses these two A530 files. |
-| `a540_gpmu.fw2` | `/vendor/firmware` on the same Quest |
+| `a530_pm4.fw`, `a530_pfp.fw` | The matching pair from Linux firmware. We decompressed the two `.zst` files from Ubuntu 26.04’s `linux-firmware-qualcomm-graphics` package. |
+| `a540_gpmu.fw2` | `/vendor/firmware` on the 4.4 Quest |
 | `a540_zap.mdt`, `a540_zap.b00`, `a540_zap.b01`, `a540_zap.b02` | `/firmware/image` on the same Quest |
 
-Test28 uses the seven files from one 4.4 installation. We compared
-their SHA-256 sums after copying them and checked the files inside the
-RAM image. Both A530 files differ from the Ubuntu 26.04 copies. The
-MDT contains the first two parts. The third holds the 4,916-byte
+We checked SHA-256 sums after copying the Quest files, then compared
+the files in the RAM image with their sources. The build checks for
+the Linux PFP marker and rejects the version from the reference Quest.
+The MDT contains the first two parts. The third holds the 4,916-byte
 program. The build checks the parts fit together and fit in memory.
 
 The 4.4 log places the signed image at 0xfcc00000 and reserves 8 KiB.

@@ -57,6 +57,11 @@ if args.firmware and not args.simulate:
     fw = args.firmware
     for name in ("a530_pfp.fw", "a530_pm4.fw", "a540_gpmu.fw2"):
         install("lib/firmware/qcom/" + name, fw / name)
+    # Match a5xx_ucode_check_version() after the four-byte file prefix.
+    # The Quest PFP lacks WHERE_AM_I and faulted on each test draw.
+    pfp = (fw / "a530_pfp.fw").read_bytes()
+    if len(pfp) < 16 or (pfp[4] & 15) != 10 or not (pfp[12] & 15):
+        raise SystemExit("Use the a530_pfp.fw and a530_pm4.fw pair from linux-firmware")
     # Quest 1 ships a split image. The header and metadata are also
     # present in the MDT. The actual program is only in b02.
     for suffix in ("mdt", "b00", "b01", "b02"):
