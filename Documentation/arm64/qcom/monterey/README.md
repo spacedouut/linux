@@ -17,10 +17,10 @@ device tree and 7.2 configuration.
 
 ## Linux 7.2 RAM test
 
-The headset logs below are from `monterey-test1`. The current configuration
-builds `monterey-test2`, which includes the [shared OLED supply driver](samsung-display.md).
-The driver has passed simulated tests. Its device tree node stays disabled
-on both boards. This build has not been tested on a headset.
+The first USB and cold start logs are from `monterey-test1`. The current
+configuration builds `monterey-test3`. Its [fan controls](fan.md) worked on
+the Samsung PVT headset. The [shared OLED supply driver](samsung-display.md)
+has passed simulated tests. Its device tree node stays disabled on both boards.
 
 The test runs from memory and starts a command prompt over a USB cable.
 It leaves the display driver and internal storage disabled.
