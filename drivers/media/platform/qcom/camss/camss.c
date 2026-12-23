@@ -4611,21 +4611,35 @@ void camss_disable_clocks(int nclocks, struct camss_clock *clock)
  */
 struct media_pad *camss_find_sensor_pad(struct media_entity *entity)
 {
-	struct media_pad *pad;
+	struct media_pad *pad, *remote_pad = NULL;
+	unsigned int i;
 
 	while (1) {
-		pad = &entity->pads[0];
-		if (!(pad->flags & MEDIA_PAD_FL_SINK))
+		for (i = 0; i < entity->num_pads; i++) {
+			pad = &entity->pads[i];
+			if (!(pad->flags & MEDIA_PAD_FL_SINK))
+				continue;
+
+			if (remote_pad && entity->ops &&
+			    entity->ops->has_pad_interdep &&
+			    !entity->ops->has_pad_interdep(entity,
+						       remote_pad->index, i))
+				continue;
+
+			break;
+		}
+
+		if (i == entity->num_pads)
 			return NULL;
 
-		pad = media_pad_remote_pad_first(pad);
-		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
+		remote_pad = media_pad_remote_pad_first(pad);
+		if (!remote_pad || !is_media_entity_v4l2_subdev(remote_pad->entity))
 			return NULL;
 
-		entity = pad->entity;
+		entity = remote_pad->entity;
 
 		if (entity->function == MEDIA_ENT_F_CAM_SENSOR)
-			return pad;
+			return remote_pad;
 	}
 }
 
