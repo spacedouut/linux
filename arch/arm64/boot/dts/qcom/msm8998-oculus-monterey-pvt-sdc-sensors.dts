@@ -20,6 +20,9 @@
 };
 
 &tlmm {
+	/* Monterey routes GPIOs 81-84 to SyncBoss on BLSP SPI 12. */
+	gpio-reserved-ranges = <0 4>;
+
 	syncboss_default: syncboss-default-state {
 		reset-pins {
 			pins = "gpio126";

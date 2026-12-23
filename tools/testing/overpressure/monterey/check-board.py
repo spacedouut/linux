@@ -92,6 +92,9 @@ def check_syncboss(board, enabled):
     if not enabled:
         return
     hub = board.subnode_offset(spi, "sensor-hub@0")
+    pins = board.path_offset("/soc@0/pinctrl@3400000")
+    if prop(board, pins, "gpio-reserved-ranges") != struct.pack(">II", 0, 4):
+        sys.exit("SyncBoss needs GPIOs 81-84 available to SPI 12")
     codec = board.path_offset("/soc@0/spi@c179000/audio-codec@0")
     if (board.getprop(hub, "compatible").as_str() != "oculus,monterey-syncboss"
             or board.getprop(hub, "reg").as_uint32() != 0
