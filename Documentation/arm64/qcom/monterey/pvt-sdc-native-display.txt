@@ -15,11 +15,13 @@ Regulator settings in mV, before loading either module
 oled-vddio 1800   oled-vci 3300   oled-avdd control 1800   l14 1880
 These are configured values, not voltage measurements.
 Deferred the other three IOMMUs and loaded arm_smmu.ko for cd00000.iommu.
-The USB console disconnected. The wearer saw Horizon starting.
+USB disconnected. The wearer reported a restart toward Horizon.
 No log survived from the module load. The MSM display module was never loaded.
 02:43:03  test11 recovery attempt
 Fastboot accepted the image. No USB console appeared within 50 seconds.
 The next fastboot model query stalled before test14 could be sent.
+The wearer reported a stationary Meta logo. The last image sent was test11.
+There was no confirmation of a working Horizon session.
 
 Computer tests
 The test14 device tree passed validation and the board checks.

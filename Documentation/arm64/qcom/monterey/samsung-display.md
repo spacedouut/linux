@@ -42,8 +42,10 @@ brightness control and sharpness.
 **Still under test.** The [first two attempts](pvt-sdc-native-display.txt)
 didn't reach a picture drawn through the Linux display driver. On test13,
 USB worked until we loaded the driver that handles memory access for
-the display. The headset then started Horizon. We lost the last log
-lines, so we can't tell whether the kernel crashed or the hardware reset.
+the display. We lost the last log lines, so we can't tell whether the
+kernel crashed or the hardware reset. After a recovery attempt, the
+wearer saw a stationary Meta logo. This doesn't prove Horizon finished
+starting or identify which system was running.
 Neither Samsung panel had received a command from Linux at that point.
 
 The separate Samsung PVT board file gives the display controller access
