@@ -1,0 +1,38 @@
+Quest 1 Samsung PVT, Linux 7.2 without CPU frequency control
+1a3eb422030340a8bf45796e4d14f069969eb8425a7c5aeee19a1b3b204b5b07  monterey-pvt-sdc-test6.img
+
+2026-12-23T00:51:38Z
+CPU features: detected: PMUv3
+hw perfevents: enabled with armv8_pmuv3 PMU driver, 7 (0,8000003f) counters available
+CPU0: 1555 MHz (31110987 cycles in 20005000 ns)
+CPU1: 1555 MHz (31107746 cycles in 20002396 ns)
+CPU2: 1555 MHz (31108052 cycles in 20002604 ns)
+CPU3: 1555 MHz (31108023 cycles in 20002605 ns)
+CPU4: 300 MHz (6002810 cycles in 20009948 ns)
+CPU5: 300 MHz (6003032 cycles in 20010313 ns)
+CPU6: 300 MHz (6002051 cycles in 20008542 ns)
+CPU7: 300 MHz (6002687 cycles in 20009218 ns)
+CPU0: 1555 MHz (31108167 cycles in 20002708 ns)
+CPU1: 1555 MHz (31108117 cycles in 20002656 ns)
+CPU2: 1555 MHz (31107521 cycles in 20002344 ns)
+CPU3: 1555 MHz (31107960 cycles in 20002605 ns)
+CPU4: 300 MHz (6002672 cycles in 20008958 ns)
+CPU5: 300 MHz (6002298 cycles in 20007969 ns)
+CPU6: 300 MHz (6002301 cycles in 20007865 ns)
+CPU7: 300 MHz (6003018 cycles in 20010208 ns)
+CPU0: 1555 MHz (31107917 cycles in 20002656 ns)
+CPU1: 1555 MHz (31107651 cycles in 20002344 ns)
+CPU2: 1555 MHz (31107425 cycles in 20002240 ns)
+CPU3: 1555 MHz (31108388 cycles in 20002813 ns)
+CPU4: 300 MHz (5992176 cycles in 19980416 ns)
+CPU5: 300 MHz (6002169 cycles in 20007500 ns)
+CPU6: 300 MHz (6001973 cycles in 20008073 ns)
+CPU7: 300 MHz (6002832 cycles in 20009480 ns)
+Sample 1, 2111 RPM, fan setting 120/255
+21 sensors, hottest cpu0-thermal at 35.4 C
+Sample 2, 2052 RPM, fan setting 120/255
+21 sensors, hottest cpu3-thermal at 35.1 C
+Sample 3, 2052 RPM, fan setting 120/255
+21 sensors, hottest cpu3-thermal at 35.4 C
+Battery 100%, 4.275 V, 28.9 C
+Back in fastboot, same slot and retry counts.
