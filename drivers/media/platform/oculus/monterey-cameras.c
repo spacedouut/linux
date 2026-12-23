@@ -18,7 +18,7 @@
 #define SB_SET_DATA		3
 #define SB_CAMERA_PROBE		40
 #define SB_CAMERA_RELEASE	41
-#define SB_CAMERA_EXPOSURE	42
+#define SB_CAMERA_EXPOSURE	54
 #define SB_CAMERA_START		44
 #define SB_CAMERA_STOP		45
 #define SB_CAMERA_INIT		46
@@ -164,7 +164,7 @@ static int monterey_start(struct monterey_cameras *cams)
 	const u8 bpp[] = { SB_CAMERA_BPP, 8 };
 	const u8 tags[] = { SB_CAMERA_TAG, 1 };
 	u8 period[5] = { SB_CAMERA_PERIOD };
-	__le16 settings[MONTEREY_CAMERAS * 2];
+	u8 settings[MONTEREY_CAMERAS * 5 + 1] = {};
 	u8 count = MONTEREY_CAMERAS;
 	int i, ret;
 
@@ -193,8 +193,9 @@ static int monterey_start(struct monterey_cameras *cams)
 
 	/* Exposure in microseconds, followed by gains in sixteenths. */
 	for (i = 0; i < MONTEREY_CAMERAS; i++) {
-		settings[i] = cpu_to_le16(4000);
-		settings[i + MONTEREY_CAMERAS] = cpu_to_le16(32);
+		put_unaligned_le16(4000, settings + i * 2);
+		put_unaligned_le16(32, settings + 2 * (MONTEREY_CAMERAS + i));
+		settings[4 * MONTEREY_CAMERAS + i] = 1;
 	}
 	ret = oculus_syncboss_command(hub, SB_CAMERA_EXPOSURE, settings,
 				      sizeof(settings), 0, NULL, 0);
