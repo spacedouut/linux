@@ -40,6 +40,31 @@ esac
 "$here/check-board.py" "${args[@]}" "$dtb"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# The factory address belongs only in this headset's private RAM image.
+if [[ $2 == pvt-sdc-radios && -n ${RADIO_BT_ADDRESS:-} ]]; then
+	umask 077
+	python3 - "$dtb" "$work/radios.dtb" "$RADIO_BT_ADDRESS" <<'PY_ADDR'
+from pathlib import Path
+import re
+import sys
+
+import libfdt
+
+address = Path(sys.argv[3]).read_text().strip()
+if not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", address):
+    sys.exit("Expected the test headset's Bluetooth address")
+raw = bytes.fromhex(address.replace(":", ""))
+if len(set(raw)) == 1 or raw == bytes.fromhex("020000000000"):
+    sys.exit("Refusing a placeholder Bluetooth address")
+tree = libfdt.Fdt(Path(sys.argv[1]).read_bytes())
+tree.resize(tree.totalsize() + 256)
+node = tree.path_offset("/soc@0/serial@c171000/bluetooth")
+tree.setprop(node, "local-bd-address", raw[::-1])
+tree.pack()
+Path(sys.argv[2]).write_bytes(tree.as_bytearray())
+PY_ADDR
+	dtb="$work/radios.dtb"
+fi
 gzip -dc "$boot/Image.gz" | cmp - "$boot/Image"
 gzip -t "$1/monterey.cpio.gz"
 cat "$boot/Image.gz" "$dtb" > "$work/kernel"
