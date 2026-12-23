@@ -79,6 +79,8 @@ def describe(tree, log):
     width, height = timing("panel-width"), timing("panel-height")
     hz = timing("panel-framerate")
     commands = packets(tree.getprop(panel, "qcom,mdss-dsi-on-command"))
+    if (timing("bl-min-level"), timing("bl-max-level")) != (1, 255):
+        sys.exit("Unexpected Samsung brightness range")
     pps = [cmd[1:] for _, cmd, _ in commands if cmd[0] == 0xe4]
     if len(pps) != 1 or len(pps[0]) < 16:
         sys.exit("Expected one Samsung DSC parameter block")
@@ -119,7 +121,16 @@ def check_transfers(tree, panel, lines, eye):
         for kind, data, delay in packets(tree.getprop(panel, name)):
             expected.append((f"tx {kind:02x} {link} {data.hex()}", delay))
         expected.append(("state " + phase, 0))
-    expected *= 2
+    # mdss_dsi_panel_bklt_dcs() sends one byte in LP mode on Lightman.
+    # On the second startup the saved level replaces 255 before display-on.
+    saved = 128 if eye == "left" else 64
+    restart = list(expected)
+    pos = restart.index(("tx 15 LP 51ff", 0))
+    restart[pos] = (f"tx 15 LP 51{saved:02x}", 0)
+    pos = expected.index(("state on", 0)) + 1
+    levels = [1, 0, 255] if eye == "left" else [64]
+    expected[pos:pos] = [(f"tx 15 LP 51{level:02x}", 0) for level in levels]
+    expected.extend(restart)
     if eye == "right":
         cut = next(i for i, (row, _) in enumerate(expected) if row.startswith("tx 39 LP e4"))
         expected = expected[:cut] + [("reject PPS", 0)] + expected

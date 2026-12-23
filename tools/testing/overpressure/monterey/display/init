@@ -16,6 +16,8 @@ set -- gpio-sim/gpiochip*
 pins=$1
 left=dsi-left
 right=dsi-right
+bl_left=/sys/class/backlight/dsi-left.0
+bl_right=/sys/class/backlight/dsi-right.0
 timing=$(cat "$left/timing")
 test "$timing" = "$(cat "$right/timing")"
 echo "Panel timing $timing"
@@ -35,6 +37,14 @@ expect()
 }
 
 expect 10000000 "cold state"
+for bl in "$bl_left" "$bl_right"; do
+	test "$(cat "$bl/max_brightness")" = 255
+	test "$(cat "$bl/brightness")" = 255
+	if echo 256 > "$bl/brightness" 2>/dev/null; then
+		echo "Accepted brightness above maximum"
+		exit 1
+	fi
+done
 echo pull-up > "$pins/sim_gpio0/pull"
 echo pull-up > "$pins/sim_gpio1/pull"
 echo on > "$left/state"
@@ -46,6 +56,12 @@ fi
 expect 01111011 "right startup failed without disturbing left"
 echo on > "$right/state"
 expect 01111111 "both on after retry"
+echo 1 > "$bl_left/brightness"
+test "$(cat "$bl_right/brightness")" = 255
+echo 64 > "$bl_right/brightness"
+echo 0 > "$bl_left/brightness"
+echo 255 > "$bl_left/brightness"
+expect 01111111 "brightness keeps both screens powered"
 
 # QEMU virtio-mmio buses 0 and 1, regardless of card probe order.
 for card in /sys/class/drm/card[0-9]; do
@@ -62,9 +78,13 @@ echo off > "$left/state"
 expect 01110111 "right stays on"
 echo off > "$right/state"
 expect 10000000 "last panel off"
+echo 128 > "$bl_left/brightness"
+expect 10000000 "brightness while off leaves power off"
 echo on > "$right/state"
 echo on > "$left/state"
 expect 01111111 "reverse startup"
+test "$(cat "$bl_left/brightness")" = 128
+test "$(cat "$bl_right/brightness")" = 64
 echo off > "$right/state"
 echo off > "$left/state"
 expect 10000000 "reverse shutdown"
