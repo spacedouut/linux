@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "msm8998-oculus-monterey-pvt-sdc-panels.dts"
+#include "msm8998-gfx-cpr.dtsi"
 
 / {
 	reserved-memory {
@@ -12,6 +13,7 @@
 };
 
 &adreno_gpu {
+	#cooling-cells = <2>;
 	status = "okay";
 
 	zap-shader {
@@ -24,19 +26,8 @@
 	vdd-gfx-supply = <&pm8005_s1>;
 };
 
-/* Stay at the lowest upstream rate until GPU voltage scaling is available. */
-&gpu_opp_table {
-	/delete-node/ opp-342000000;
-	/delete-node/ opp-414000000;
-	/delete-node/ opp-515000097;
-	/delete-node/ opp-596000097;
-	/delete-node/ opp-670000048;
-	/delete-node/ opp-710000097;
-
-	/* GPU PLL at 1028000097 Hz divided by four, as read by devfreq. */
-	opp-257000000 {
-		opp-hz = /bits/ 64 <257000024>;
-	};
+&gfx_cpr {
+	vdd-supply = <&pm8005_s1>;
 };
 
 &pm8005_regulators {
@@ -44,8 +35,46 @@
 
 	pm8005_s1: s1 {
 		regulator-name = "vdd_gfx";
-		regulator-min-microvolt = <716000>;
-		regulator-max-microvolt = <716000>;
+		regulator-min-microvolt = <524000>;
+		regulator-max-microvolt = <1052000>;
 		regulator-enable-ramp-delay = <500>;
+	};
+};
+
+/ {
+	thermal-zones {
+		gpu-bottom-thermal {
+			trips {
+				gpu_bottom_slow: throttle-trip {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&gpu_bottom_slow>;
+					cooling-device = <&adreno_gpu 0 THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		gpu-top-thermal {
+			trips {
+				gpu_top_slow: throttle-trip {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&gpu_top_slow>;
+					cooling-device = <&adreno_gpu 0 THERMAL_NO_LIMIT>;
+				};
+			};
+		};
 	};
 };
