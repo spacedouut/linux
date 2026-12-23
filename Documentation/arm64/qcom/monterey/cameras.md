@@ -158,3 +158,38 @@ The QEMU test compares the whole temporary disk before and after the
 transfer. It also checks that an unrelated file and a symbolic link
 are skipped. On the headset, test48 read all four libraries from slot B.
 Fastboot reported the same slot and retry counters after the test.
+
+## Get the headset's factory camera calibration
+
+Use the reader build above. The camera test image keeps storage disabled.
+[Nicolas Riera's tracking notes](https://github.com/nicolas-riera/Quest1-SteamOS/blob/main/docs/tracking-6dof.md)
+explain why the partition name is surprising. Horizon mounts the partition
+called `private` at `/persist`. We confirmed the factory file on the Samsung
+PVT Quest 1. The calibration mode copies only
+`calibration/camera_calibration_v2.json` from that partition. It ignores
+the separate directory of online adjustments. No Android boot is needed.
+
+Use a private working directory outside Git for the serial and calibration.
+Connect only the intended headset in fastboot. Set `port` to the USB serial
+device that appears after the temporary boot.
+
+```sh
+umask 077
+"$testdir/test-reader.sh" "$KBUILD_OUTPUT" "$busybox" calibration
+python3 "$testdir/test-camera-calibration.py"
+"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-reader-calibration "$KBUILD_OUTPUT/factory.img"
+private=$(mktemp -d "$KBUILD_OUTPUT/factory.XXXXXXXX")
+fastboot devices | awk '$2 == "fastboot" {print $1}' > "$private/serial"
+test "$(wc -l < "$private/serial")" -eq 1 &&
+    fastboot -s "$(cat "$private/serial")" boot "$KBUILD_OUTPUT/factory.img"
+python3 "$testdir/fetch-camera-libs.py" "$port" calibration "$private/files" \
+    --serial-file "$private/serial"
+```
+
+The transfer tool checks the checksum, factory source and headset serial.
+It expects camera IDs 0 through 3, each with an OV7251, a 640 × 480 image,
+a symmetric pinhole projection, eight Fisheye62 coefficients and a valid
+rotation in the 4 × 4 `DeviceFromCamera` transform. The extra frame header
+is outside those image coordinates. The test unit passed these checks.
+Keep the file with this headset only. It belongs in the tracking application.
+The kernel does not need to interpret the lens model.
