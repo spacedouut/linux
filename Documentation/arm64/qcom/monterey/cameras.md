@@ -1,8 +1,8 @@
 # Quest 1 tracking cameras
 
-Linux can identify all four cameras on the Samsung PVT Quest 1.
-In a separate RAM test, all four switched into streaming mode together
-and returned to standby. We have not received pixels yet.
+Linux captured a separate 640 × 480 grayscale photo from each of the four
+tracking cameras on a Samsung PVT Quest 1. All four sensors start together.
+The test reads one at a time, so the pictures show different moments.
 
 ## How the parts fit together
 
@@ -30,10 +30,11 @@ Two details matter when repeating this work.
   lower requests, starting the cameras made even the chip IDs read as zero.
   A fresh RAM boot restored detection.
 
-## Repeat detection
+## Take a photo
 
 Follow the [sensor test setup](peripherals.md#sensor-ram-test), including
 the target headset's own calibration. Use a separate output directory.
+Build with the MSM8998 camera receiver and clock changes included.
 This image keeps internal storage disabled.
 
 ```sh
@@ -47,16 +48,43 @@ make -j4 Image.gz modules qcom/msm8998-oculus-monterey-pvt-sdc-cameras.dtb
 "$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-cameras "$KBUILD_OUTPUT/cameras.img"
 ```
 
-Temporarily boot the image with fastboot. Run these commands at the
-headset's USB prompt with the headset still.
+Use `fastboot boot` with the resulting image. At the USB prompt on a
+fresh boot, run the following commands. Loading the drivers and checking
+the format without a filename will leave the cameras idle.
 
 ```sh
-insmod /oculus-syncboss.ko
-insmod /monterey-cameras.ko
+load-cameras
 dmesg | grep monterey-cameras
-test-motion --still
-return-to-fastboot
+still 0
 ```
+
+Point the headset at a well-lit scene. Run one command for each view you
+want. The test refuses to overwrite a file. It lets the sensor settle,
+then saves the brightest of eight frames because SyncBoss alternates
+short and long exposures.
+
+```sh
+still 0 /cam0.pgm
+still 1 /cam1.pgm
+still 2 /cam2.pgm
+still 3 /cam3.pgm
+test-motion --still
+```
+
+The images are private and exist only in RAM. Copy any you want to keep
+before running `return-to-fastboot`. For example, run `base64 /cam0.pgm`
+at the USB prompt, save just the encoded lines on the host and decode them
+with `base64 -d < cam0.b64 > cam0.pgm` on Linux. Compare `sha256sum` on
+both ends. Each file should be 307,215 bytes including its PGM header.
+
+## What passed on the headset
+
+The receiver needs **640 × 481** bytes at a stride of 640. Row zero
+contains frame information. The [still test](../../../../tools/testing/overpressure/monterey/still.c)
+leaves it out of the photo. Allocating only 480 rows caused a memory fault
+on the first test. After including the extra row, all four captures passed
+without a fault. All four camera clocks stopped afterward. The next motion
+test recorded 6,959 samples in seven seconds with no gaps.
 
 Look for `Found four OV7251 tracking sensors`. Loading the module alone
 does not confirm success. On test47 all 30 repeated checks passed, including
@@ -85,11 +113,12 @@ Commands 46 and 44 are one-way. Commands 3, 45, 47 and 41 return a
 four-byte status in message 125. The control test also passed during a
 second seven-second motion run with 6,959 samples and no gaps.
 
-The next step is the Qualcomm camera receiver. Sensors 0 and 1 each have
-their own input. Sensors 2 and 3 share input 2 and use separate decoders.
-Start by receiving a frame from one sensor. Verify all four feeds and match
-their timestamps to motion readings before using the headset's own camera
-calibration for position tracking.
+## What remains
+
+Sensors 0 and 1 each have their own input. Sensors 2 and 3 share input 2
+and use separate decoders. The receiver uses the MSM8998 v2 D-PHY 5.01
+settings on this headset. Next, receive all four views at once, match the
+frame times to motion readings and apply the headset's own calibration.
 
 ## Read the camera libraries from RAM
 
