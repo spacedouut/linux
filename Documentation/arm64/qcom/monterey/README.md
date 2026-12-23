@@ -18,8 +18,8 @@ device tree and 7.2 configuration.
 ## Linux 7.2 RAM test
 
 The first USB and cold start logs are from `monterey-test1`. The current
-configuration builds `monterey-test4`. Its [battery monitor](#battery-monitor)
-and [fan controls](fan.md) worked on the Samsung PVT headset.
+configuration builds `monterey-test5`. Its [battery monitor](#battery-monitor)
+and [automatic fan control](fan.md) worked on the Samsung PVT headset.
 The [shared OLED supply driver](samsung-display.md)
 has passed simulated tests. Its device tree node stays disabled on both boards.
 
@@ -105,7 +105,8 @@ The board check compares the compiled description with the 4.4 snapshot.
 It checks memory coverage and overlaps, board IDs, storage and USB mode.
 
 The emulator boots the same kernel on a virtual ARM computer with its own
-hardware description. It adds a simulated USB cable and a test client to
+hardware description. It tests the fan with simulated temperatures and RPM.
+It adds a simulated USB cable and a test client to
 a separate copy of the temporary filesystem. The client asks the shell
 for the running Linux version and checks the reply before shutting down.
 A pass proves the shell and USB serial software work together in the emulator.

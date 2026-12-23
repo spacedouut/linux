@@ -1,5 +1,52 @@
 # Quest 1 fan and temperature checks
 
+The RAM image now adjusts the fan once a second, even with the screens
+off and the USB shell disconnected. Run `check-cooling` to see the speed
+and hottest sensor. Run `dmesg | grep "Monterey fan"` for the reasons
+behind speed changes.
+
+## Automatic control
+
+On the [first test5 boot](pvt-sdc-auto-fan.txt) the fan started at
+3,870 RPM and settled near 2,080 RPM. On the second boot we stopped
+the control process. Its supervisor immediately requested full speed.
+The fan reached 3,900 RPM and settled at 2,082 RPM after the restart.
+Both tests ran at idle with USB power and returned to fastboot.
+
+The [controller](../../../../tools/testing/overpressure/monterey/fan-control)
+runs in the temporary filesystem. It uses the six sensors and two running
+speeds from the [4.4 hardware description](live-fdt.dts). The old driver
+stopped the fan with the screens off. Our screens stay dark throughout
+these tests, so we keep the fan running.
+
+| 4.4 sensor | Linux 7.2 temperature name | Full speed at | Can slow down at |
+|---|---|---:|---:|
+| 1 | `cpu0-thermal` | 85 °C | 84 °C |
+| 7 | `cpu4-thermal` | 85 °C | 84 °C |
+| 12 | `gpu-bottom-thermal` | 85 °C | 84 °C |
+| 13 | `gpu-top-thermal` | 85 °C | 84 °C |
+| 21 | `mem-thermal` | 85 °C | 84 °C |
+| battery | `pmi8998-bms` | 48 °C | 46 °C |
+
+Match the old client IDs to the sensor IDs on each controller. The first
+four use the same numbers on the first controller. Client 21 is input 2
+on the second controller. The [battery](README.md#battery-monitor)
+temperature uses the same units as the other five in the thermal interface.
+
+Any one high reading requests 255. Missing, invalid or duplicate readings
+and speeds under 1,000 RPM also request 255. We chose that cutoff to catch
+the earlier 350 RPM fault. At startup and after any of these triggers,
+all six readings must stay at or below the lower limits with good RPM
+for five samples before the fan drops to 120. The gap between limits
+keeps the fan from changing speed repeatedly near a threshold.
+
+The [emulator test](../../../../tools/testing/overpressure/monterey/test-fan)
+checks 119 samples and a controller restart using files in RAM. It covers
+each temperature boundary, bad sensor data, a missing or repeated sensor,
+low RPM, a stopped fan and recovery. No headset was deliberately heated.
+
+## Earlier manual tests
+
 The second headset ran Linux 7.2 from RAM and changed fan speed on command.
 Both tests started in fastboot, ran at idle and returned to fastboot. Neither
 test changed a boot slot. The Samsung PVT B headset stayed on its 4.4 kernel.
@@ -52,8 +99,7 @@ failure on this headset. It does not establish a safe operating temperature.
 
 ## Still to test
 
-There is no automatic temperature-based speed adjustment in this build.
-The old system used processor and battery readings. The [battery zone](README.md#battery-monitor)
-is available in test4. Verify the processor sensor mapping before enabling
-a fan curve. We also need to check overheating protection, fan failure,
-sleep and resume before long sessions.
+The high temperatures and stopped fan were simulated. Full power cannot
+fix a physically stuck fan. Verify processor throttling and shutdown,
+sustained heat, sleep and resume before long sessions. A permanent system
+will also need to start the controller or provide equivalent cooling.
