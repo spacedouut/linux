@@ -1,7 +1,7 @@
 # Quest 1 graphics
 
-The Adreno 540 on the Samsung PVT headset drew **71.6 new picture pairs
-per second** in an eight-second test. This is a simple moving ball at
+The Adreno 540 on the Samsung PVT headset drew **71.5 to 71.6 new picture pairs
+per second** in two eight-second tests. This is a simple moving ball at
 1440 × 1600 per eye. A game will have much more work to do.
 
 ## Hardware rendering
@@ -27,15 +27,27 @@ With both screens on, Linux completed 573 paired swaps in 8.000 seconds.
 The two display counters advanced by 576 and 577. The graphics supply
 was on at 716 mV. Both screens and both GPU power domains turned off
 afterward. There were no GPU memory faults or display underruns.
-These measurements don't verify the picture through the lenses.
+The driver also reported two warnings while tracking speed changes.
+The clock ran at 257,000,024 Hz. Linux expected exactly 257,000,000 Hz
+when looking up the previous speed on wake. Test30 uses the measured
+rate for this board. It ran at the same clock and voltage with no
+frequency warnings.
+
+The [test30 console log](pvt-sdc-gpu.txt) shows 573 paired swaps in
+8.014 seconds and 577 refreshes per screen. We also sampled the GPU's
+power state during the pause between two offscreen draws. It was
+suspended, woke to draw the second color correctly, then suspended
+again. No GPU faults or display underruns appeared. Both screens
+switched off. All four firmware test boots returned to fastboot with
+the same slots. We still need a person to confirm the motion and eye
+assignment through the lenses.
 
 ## First tests without firmware
 
 On three RAM boots with test26 and two versions of test27, the GPU, its
 clock controller and its memory controller all attached to their drivers.
-Linux created
-`/dev/dri/card0` and `/dev/dri/renderD128`. The graphics power domains
-were off. All three runs returned to fastboot with the same boot slots.
+Linux created `/dev/dri/card0` and `/dev/dri/renderD128`. The graphics
+power domains were off. All three runs returned to fastboot with the same boot slots.
 
 The [GPU board](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-sdc-gpu.dts)
 only allows 257 MHz, the lowest speed in the Linux table. The graphics
@@ -55,7 +67,8 @@ On the third boot, test27-guard, we ran the software check first. The
 same samples passed. After loading the drivers, the program refused
 both a second software run and a hardware run without firmware. This
 time the kernel logged no failed firmware request. The driver still
-reported placeholder supplies for `vdd` and `vddcx`. The board uses PM8005 S1 through the GPU power domain.
+reported placeholder supplies for `vdd` and `vddcx`. The board uses
+PM8005 S1 through the GPU power domain.
 
 ## Build the test
 
