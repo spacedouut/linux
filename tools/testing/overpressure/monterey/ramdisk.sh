@@ -112,6 +112,16 @@ EOF_LIST
 		done
 		echo "file /lib/firmware/CM710X.bin $fw/CM710X.bin 0400 0 0"
 	fi
+	if grep -qx CONFIG_OCULUS_SYNCBOSS=m "$out/.config"; then
+		echo "file /oculus-syncboss.ko $out/drivers/iio/proximity/oculus-syncboss.ko 0644 0 0"
+		if [[ ${3-} != --qemu ]]; then
+			cal=$(realpath "${PROX_CAL:?Set PROX_CAL to the private target calibration directory}")
+			for key in CAL_VERSION THDH THDL CANC; do
+				file=PROX_PS_$key
+				echo "file /lib/firmware/$file $cal/$file 0400 0 0"
+			done
+		fi
+	fi
 	if grep -qx CONFIG_ATH10K_SNOC=m "$out/.config"; then
 		echo "dir /radio 0755 0 0"
 		echo "file /bin/load-radio $here/load-radio.sh 0755 0 0"

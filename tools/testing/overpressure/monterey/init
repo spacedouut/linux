@@ -37,6 +37,10 @@ if [ -x /test-usb ]; then
 	if [ -f /arm_smmu.ko ]; then
 		insmod /arm_smmu.ko || fail "SMMU module"
 	fi
+	if [ -f /oculus-syncboss.ko ]; then
+		insmod /oculus-syncboss.ko || fail "SyncBoss module"
+		echo "Monterey SyncBoss module loaded"
+	fi
 	if [ -x /bin/load-radio ]; then
 		load-radio bt || fail "Bluetooth modules"
 		load-radio wifi || fail "Wi-Fi modules"
