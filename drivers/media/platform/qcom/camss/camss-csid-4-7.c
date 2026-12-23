@@ -96,11 +96,15 @@ static void csid_configure_stream(struct csid_device *csid, u8 enable)
 
 			val = phy->lane_cnt - 1;
 			val |= phy->lane_assign << 4;
+			/* Give the unused inputs distinct lane numbers as well. */
+			if (csid->camss->res->version == CAMSS_8998 &&
+			    phy->lane_cnt == 1 && !phy->lane_assign)
+				val |= 0x3210 << 4;
 
 			writel_relaxed(val, csid->base + CAMSS_CSID_CORE_CTRL_0);
 
 			val = phy->csiphy_id << 17;
-			val |= 0x9;
+			val |= csid->camss->res->version == CAMSS_8998 ? 0xf : 0x9;
 
 			writel_relaxed(val, csid->base + CAMSS_CSID_CORE_CTRL_1);
 		}

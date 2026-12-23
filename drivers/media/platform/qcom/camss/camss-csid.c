@@ -323,6 +323,13 @@ static const struct csid_format_info formats_4_7[] = {
 		10,
 		1,
 	},
+	{
+		MEDIA_BUS_FMT_Y8_1X8,
+		MIPI_CSI2_DT_RAW8,
+		DECODE_FORMAT_UNCOMPRESSED_8_BIT,
+		8,
+		1,
+	},
 };
 
 static const struct csid_format_info formats_gen2[] = {
