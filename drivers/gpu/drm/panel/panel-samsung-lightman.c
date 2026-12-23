@@ -169,18 +169,25 @@ power_off:
 	return ret;
 }
 
-static int lightman_unprepare(struct drm_panel *panel)
+static int lightman_disable(struct drm_panel *panel)
 {
-	struct lightman *ctx = container_of(panel, struct lightman, panel);
 	struct mipi_dsi_multi_context dsi = { .dsi = to_mipi_dsi_device(panel->dev) };
 
+	/* High-speed sleep commands need the video link still running. */
 	mipi_dsi_dcs_set_display_off_multi(&dsi);
 	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi);
 	usleep_range(120000, 121000);
-	lightman_power_off(ctx, ARRAY_SIZE(ctx->supplies));
 	if (dsi.accum_err)
 		dev_warn(panel->dev, "Sleep commands failed: %d\n", dsi.accum_err);
 
+	return 0;
+}
+
+static int lightman_unprepare(struct drm_panel *panel)
+{
+	struct lightman *ctx = container_of(panel, struct lightman, panel);
+
+	lightman_power_off(ctx, ARRAY_SIZE(ctx->supplies));
 	return 0;
 }
 
@@ -191,6 +198,7 @@ static int lightman_get_modes(struct drm_panel *panel, struct drm_connector *con
 
 static const struct drm_panel_funcs lightman_funcs = {
 	.prepare = lightman_prepare,
+	.disable = lightman_disable,
 	.unprepare = lightman_unprepare,
 	.get_modes = lightman_get_modes,
 };
@@ -223,7 +231,7 @@ static int lightman_probe(struct mipi_dsi_device *dsi)
 
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
-	dsi->mode_flags = MIPI_DSI_MODE_VIDEO;
+	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_CLOCK_NON_CONTINUOUS;
 	dsi->dsc = &ctx->dsc;
 	dsi->dsc_slice_per_pkt = 1;
 	ctx->panel.prepare_prev_first = true;

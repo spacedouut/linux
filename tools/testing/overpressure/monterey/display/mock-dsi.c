@@ -28,7 +28,8 @@ static int mock_attach(struct mipi_dsi_host *host, struct mipi_dsi_device *dsi)
 	struct drm_panel *panel;
 
 	if (dsi->channel || dsi->lanes != 4 || dsi->format != MIPI_DSI_FMT_RGB888 ||
-	    dsi->mode_flags != MIPI_DSI_MODE_VIDEO || !dsc || dsi->dsc_slice_per_pkt != 1 ||
+	    dsi->mode_flags != (MIPI_DSI_MODE_VIDEO | MIPI_DSI_CLOCK_NON_CONTINUOUS) ||
+	    !dsc || dsi->dsc_slice_per_pkt != 1 ||
 	    dsc->slice_count != 1 || dsc->slice_width != dsc->pic_width)
 		return -EINVAL;
 
