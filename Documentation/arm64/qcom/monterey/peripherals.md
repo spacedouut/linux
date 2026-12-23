@@ -401,7 +401,7 @@ selection in the ALSA profiles and session manager.
 
 [Meta disables the direct CM36687 connection](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-dvt.dtsi#L65)
 and [enables proximity on SyncBoss](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-dvt.dtsi#L254).
-The [Linux driver](../../../../drivers/iio/proximity/oculus-syncboss.c)
+The [Linux driver](../../../../drivers/iio/imu/oculus-syncboss.c)
 reads this one sensor and reports changes through the Industrial I/O
 (IIO) interface. A value of 1 means covered and 0 means clear. The
 driver waits for a real reading before reporting either. The decision

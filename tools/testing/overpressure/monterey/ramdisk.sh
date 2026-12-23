@@ -123,7 +123,7 @@ EOF_LIST
 		echo "file /lib/firmware/CM710X.bin $fw/CM710X.bin 0400 0 0"
 	fi
 	if grep -qx CONFIG_OCULUS_SYNCBOSS=m "$out/.config"; then
-		module=$out/drivers/iio/proximity/oculus-syncboss.ko
+		module=$out/drivers/iio/imu/oculus-syncboss.ko
 		echo "file /oculus-syncboss.ko $module 0644 0 0"
 		if [[ ${3-} != --qemu ]]; then
 			echo "file /bin/iio_event_monitor $work/iio_event_monitor 0755 0 0"

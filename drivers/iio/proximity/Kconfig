@@ -106,15 +106,6 @@ config MB1232
 	  To compile this driver as a module, choose M here: the
 	  module will be called mb1232.
 
-config OCULUS_SYNCBOSS
-	tristate "Oculus Quest 1 SyncBoss proximity sensor"
-	depends on SPI && GPIOLIB
-	select FW_LOADER
-	help
-	  Read the wear sensor through the SyncBoss controller on Monterey.
-	  This needs the headset's own proximity calibration files.
-	  To build as a module choose M here. The module is oculus-syncboss.
-
 config PING
 	tristate "Parallax GPIO bitbanged ranger sensors"
 	depends on GPIOLIB
