@@ -6,10 +6,10 @@ two screens stayed off.
 
 ## What worked
 
-On two RAM boots, test26 and test27, the GPU, its clock controller and
-its memory controller all attached to their drivers. Linux created
+On three RAM boots with test26 and two versions of test27, the GPU, its
+clock controller and its memory controller all attached to their drivers. Linux created
 `/dev/dri/card0` and `/dev/dri/renderD128`. The graphics power domains
-were off. Both runs returned to fastboot with the same boot slots.
+were off. All three runs returned to fastboot with the same boot slots.
 
 The [GPU board](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-sdc-gpu.dts)
 only allows 257 MHz, the lowest speed in the Linux table. The graphics
@@ -24,7 +24,14 @@ position. The two samples were RGB (17, 177, 173) and (216, 95, 26),
 matching the ARM64 QEMU run. The old position went dark. The original
 test27 image let Mesa look for a GPU during this check. That triggered
 a request for the missing `a530_pm4.fw`. Both GPU power domains stayed
-off. The current test runs the software check before loading the driver.
+off.
+
+On the third boot, test27-guard, we ran the software check first. The
+same samples passed. After loading the drivers, the program refused
+both a second software run and a hardware run without firmware. This
+time the kernel logged no failed firmware request. The driver still
+reported placeholder supplies for `vdd` and `vddcx`. Check the real power
+domains and PM8005 S1 under load on the first hardware run.
 
 ## Build the test
 
