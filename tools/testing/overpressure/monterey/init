@@ -27,6 +27,10 @@ if [ -x /test-usb ]; then
 	check-speed || fail "CPU cycle counters"
 	# The load worker exits when orphaned to PID 1. Give it a parent.
 	sh -c 'check-speed --load 0 1; exit $?' || fail "CPU load test"
+	if [ -x /bin/gpu-eyes ]; then
+		GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=true \
+			gpu-eyes --simulate || fail "Mesa simulation"
+	fi
 	if [ -x /bin/load-panels ] && load-panels; then
 		fail "headset panel setup ran on a virtual machine"
 	fi
@@ -38,10 +42,6 @@ if [ -x /test-usb ]; then
 			insmod "/display/$module.ko" || fail "$module module"
 		done
 		echo "Monterey display modules loaded"
-	fi
-	if [ -x /bin/gpu-eyes ]; then
-		LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=true \
-			gpu-eyes --simulate || fail "Mesa simulation"
 	fi
 	insmod /cdc-acm.ko || fail "USB serial test driver"
 	insmod /dummy_hcd.ko || fail "USB loopback controller"

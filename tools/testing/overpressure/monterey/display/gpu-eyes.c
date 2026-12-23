@@ -77,10 +77,15 @@ static void start_gl(int simulated)
 	GLint ok;
 
 	if (simulated) {
+		/* Even software EGL may open a render node during discovery. */
+		require(access("/sys/module/msm", F_OK) != 0, "run simulation before load-panels");
+		setenv("LIBGL_ALWAYS_SOFTWARE", "1", 1);
 		display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, NULL, NULL);
 	} else {
 		struct drm_msm_param id = { .pipe = MSM_PIPE_3D0, .param = MSM_PARAM_CHIP_ID };
 
+		require(!access("/lib/firmware/qcom/monterey/a540_zap.mdt", R_OK),
+			"missing headset GPU firmware");
 		card = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
 		require(card >= 0, "open DRM");
 		request(MSM_GET_PARAM, id);
