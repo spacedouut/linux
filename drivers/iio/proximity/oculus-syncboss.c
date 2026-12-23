@@ -32,6 +32,7 @@ struct syncboss {
 	u8 *tx;
 	u8 *rx;
 	int proximity;
+	unsigned int bad_frames;
 	bool events;
 	bool streaming;
 };
@@ -157,17 +158,29 @@ static void syncboss_poll(struct work_struct *work)
 	struct iio_dev *indio_dev = spi_get_drvdata(sb->spi);
 	int state = syncboss_transfer(sb, NULL, 0);
 
+	if (state < 0 && state != -ENODATA) {
+		/* A disconnected hub must not leave an old reading available forever. */
+		if (++sb->bad_frames == 5) {
+			WRITE_ONCE(sb->proximity, -1);
+			dev_warn_ratelimited(&sb->spi->dev, "Lost sensor stream: %d\n", state);
+		}
+		goto requeue;
+	}
+
+	sb->bad_frames = 0;
 	if (state >= 0 && state != sb->proximity) {
 		WRITE_ONCE(sb->proximity, state);
 		if (READ_ONCE(sb->events)) {
-			enum iio_event_direction dir = state ? IIO_EV_DIR_RISING : IIO_EV_DIR_FALLING;
-			u64 code = IIO_UNMOD_EVENT_CODE(IIO_PROXIMITY, 0, IIO_EV_TYPE_THRESH, dir);
+			enum iio_event_direction dir;
+			u64 code;
 
+			dir = state ? IIO_EV_DIR_RISING : IIO_EV_DIR_FALLING;
+			code = IIO_UNMOD_EVENT_CODE(IIO_PROXIMITY, 0, IIO_EV_TYPE_THRESH, dir);
 			iio_push_event(indio_dev, code, iio_get_time_ns(indio_dev));
 		}
-	} else if (state < 0 && state != -ENODATA) {
-		dev_warn_ratelimited(&sb->spi->dev, "Invalid sensor transfer: %d\n", state);
 	}
+
+requeue:
 	schedule_delayed_work(&sb->poll, msecs_to_jiffies(10));
 }
 
