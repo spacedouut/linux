@@ -97,6 +97,23 @@ EOF_LIST
 		if [[ -n ${RADIO_SYSROOT:-} ]]; then
 			root=$(realpath "$RADIO_SYSROOT")
 			echo "file /bin/btmgmt $root/usr/bin/btmgmt 0755 0 0"
+			if [[ -x $root/usr/bin/dbus-daemon ]]; then
+				echo "dir /etc 0755 0 0"
+				echo "file /etc/monterey-bus.conf $here/monterey-bus.conf 0644 0 0"
+				echo "file /bin/start-bluetooth $here/start-bluetooth.sh 0755 0 0"
+				for tool in bluetoothctl dbus-daemon dbus-send dbus-uuidgen; do
+					echo "file /bin/$tool $root/usr/bin/$tool 0755 0 0"
+				done
+				daemon=$root/usr/libexec/bluetooth/bluetoothd
+				echo "file /bin/bluetoothd $daemon 0755 0 0"
+				libdir=$root/usr/lib/aarch64-linux-gnu
+				for lib in libglib-2.0.so.0 libpcre2-8.so.0 libatomic.so.1 \
+					libdw.so.1 libelf.so.1 libasound.so.2 liblzma.so.5 \
+					libbz2.so.1.0 libexpat.so.1 libapparmor.so.1 \
+					libselinux.so.1 libaudit.so.1 libcap-ng.so.0; do
+					echo "file /lib/$lib $libdir/$lib 0755 0 0"
+				done
+			fi
 			echo "file /bin/start-wifi $here/start-wifi.sh 0755 0 0"
 			for tool in iw wpa_supplicant wpa_cli; do
 				echo "file /bin/$tool $root/usr/sbin/$tool 0755 0 0"
