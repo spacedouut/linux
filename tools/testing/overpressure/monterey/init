@@ -43,6 +43,10 @@ if [ -x /test-usb ]; then
 	if [ -f /oculus-syncboss.ko ]; then
 		insmod /oculus-syncboss.ko || fail "SyncBoss module"
 		echo "Monterey SyncBoss module loaded"
+		if [ -f /monterey-cameras.ko ]; then
+			insmod /monterey-cameras.ko || fail "camera module"
+			echo "Monterey camera module loaded"
+		fi
 		if [ -x /bin/test-motion ]; then
 			test-motion --simulate || fail "motion test"
 		fi
@@ -72,6 +76,31 @@ if [ -x /test-usb ]; then
 elif [ ! -x /bin/cycle-panels ]; then
 	# Keep the boot logo off the OLEDs during long USB tests.
 	show-eyes --black >/dev/kmsg 2>&1 || echo "Boot picture may still be visible" >/dev/kmsg
+fi
+
+# Bind the camera IOMMU before the kernel gives up waiting for its driver.
+# Leave sensors off and the console available even if memory setup fails.
+if [ -x /bin/load-cameras ] && [ ! -x /test-usb ]; then
+	load-cameras --memory-only >/dev/kmsg 2>&1 || echo "Camera memory setup failed" >/dev/kmsg
+fi
+
+if [ -x /bin/read-system ]; then
+	label=
+	read -r cmdline </proc/cmdline
+	set -f
+	for arg in $cmdline; do
+		case "$arg" in
+		monterey.system=*) label=${arg#*=} ;;
+		esac
+	done
+	set +f
+	if read-system "$label" >/reader.log 2>&1; then
+		touch /reader-ok
+	fi
+	if [ -x /test-usb ]; then
+		cat /reader.log
+		[ -e /reader-ok ] || fail "read-only system test"
+	fi
 fi
 
 tries=0
@@ -105,6 +134,13 @@ if [ -x /test-usb ]; then
 	/test-usb &
 	# Wait until the simulated host has disabled terminal echo.
 	while [ ! -e /host-ready ]; do sleep 1; done
+fi
+
+if [ -x /bin/reader-usb ]; then
+	while :; do
+		setsid -c reader-usb </dev/ttyGS0 >/dev/ttyGS0 2>&1
+		sleep 1
+	done
 fi
 
 # Reopen the terminal after a disconnect or an explicit exit.

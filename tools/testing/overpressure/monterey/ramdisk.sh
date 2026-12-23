@@ -27,6 +27,14 @@ if grep -qx CONFIG_SND_SOC_MONTEREY=m "$out/.config" && [[ ${3-} != --qemu ]]; t
 		-I"$root/usr/include/aarch64-linux-gnu" -I"$root/usr/include" \
 		-Os -Wall -Wextra -Werror -s -static \
 		"$here/test-audio.c" -lm -o "$work/test-audio"
+	if grep -qx CONFIG_VIDEO_MONTEREY_CAMERAS=m "$out/.config"; then
+		for tool in still quad-stream test-exposure; do
+			"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" --sysroot="$root" -B"$lib/" \
+				-I"$root/usr/include/aarch64-linux-gnu" -I"$root/usr/include" \
+				-Os -Wall -Wextra -Werror -s -static \
+				"$here/$tool.c" -o "$work/$tool"
+		done
+	fi
 	if grep -qx CONFIG_OCULUS_SYNCBOSS=m "$out/.config"; then
 		kernel=$(realpath "$here/../../../..")
 		mkdir -p "$work/include/linux/iio"
@@ -87,6 +95,10 @@ file /bin/stress-common $here/stress-common 0644 0 0
 file /bin/check-cooling $here/check-cooling 0755 0 0
 file /bin/check-battery $here/check-battery 0755 0 0
 EOF_LIST
+	if [[ ${MONTEREY_READER:-0} == 1 ]]; then
+		echo "file /bin/read-system $here/read-system 0755 0 0"
+		echo "file /bin/reader-usb $here/reader-usb 0755 0 0"
+	fi
 	if [[ -f $work/gpu.list ]]; then
 		echo "dir /tmp 1777 0 0"
 		echo "file /bin/stress-gpu $here/stress-gpu 0755 0 0"
@@ -133,6 +145,18 @@ EOF_LIST
 		if [[ -x $work/motion-view ]]; then
 			echo "file /bin/motion-view $work/motion-view 0755 0 0"
 			echo "file /bin/test-motion $here/test-motion 0755 0 0"
+		fi
+		if grep -qx CONFIG_VIDEO_MONTEREY_CAMERAS=m "$out/.config"; then
+			if [[ -x $work/still ]]; then
+				for tool in still quad-stream test-exposure; do
+					echo "file /bin/$tool $work/$tool 0755 0 0"
+				done
+				for tool in test-camera-timing load-cameras; do
+					echo "file /bin/$tool $here/$tool.sh 0755 0 0"
+				done
+			fi
+			mod=$out/drivers/media/platform/oculus/monterey-cameras.ko
+			echo "file /monterey-cameras.ko $mod 0644 0 0"
 		fi
 		module=$out/drivers/iio/imu/oculus-syncboss.ko
 		echo "file /oculus-syncboss.ko $module 0644 0 0"

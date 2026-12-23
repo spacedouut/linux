@@ -5,7 +5,8 @@ set -euo pipefail
 if [[ $# != 3 ]]; then
 	echo "Usage: $0 kernel-output board output.img" >&2
 	echo "Boards: pvt-sdc, pvt-b-sdc, pvt-sdc-panels, pvt-sdc-gpu," >&2
-	echo "        pvt-sdc-radios, pvt-sdc-audio, pvt-sdc-sensors" >&2
+	echo "        pvt-sdc-radios, pvt-sdc-audio, pvt-sdc-sensors," >&2
+	echo "        pvt-sdc-cameras, pvt-sdc-reader-{a,b,calibration}" >&2
 	exit 2
 fi
 here=$(dirname "$(realpath "$0")")
@@ -14,10 +15,31 @@ dtb="$boot/dts/qcom/msm8998-oculus-monterey"
 case "$2" in
 	pvt-sdc) dtb="$dtb-pvt-sdc.dtb"; args=(--pvt-sdc) ;;
 	pvt-b-sdc) dtb="$dtb.dtb"; args=() ;;
-	pvt-sdc-audio|pvt-sdc-sensors)
+	pvt-sdc-reader-a|pvt-sdc-reader-b|pvt-sdc-reader-calibration)
+		dtb="$dtb-pvt-sdc-reader.dtb"
+		args=(--pvt-sdc --reader)
+		for option in SCSI_UFS_QCOM PHY_QCOM_QMP_UFS BLK_DEV_SD EFI_PARTITION EXT4_FS; do
+			grep -qx "CONFIG_$option=y" "$1/.config" || exit 1
+		done
+		if gzip -dc "$1/monterey.cpio.gz" | cpio -it --quiet | grep -x test-usb; then
+			echo "Refusing QEMU archive on the headset" >&2
+			exit 1
+		fi
+		for tool in read-system reader-usb; do
+			gzip -dc "$1/monterey.cpio.gz" |
+				cpio -i --quiet --to-stdout "bin/$tool" | cmp - "$here/$tool"
+		done
+		gzip -dc "$1/monterey.cpio.gz" |
+			cpio -i --quiet --to-stdout init | cmp - "$here/init"
+		;;
+	pvt-sdc-audio|pvt-sdc-sensors|pvt-sdc-cameras)
 		dtb="$dtb-$2.dtb"
 		args=(--pvt-sdc --audio)
-		if [[ $2 == pvt-sdc-sensors ]]; then
+		if [[ $2 == pvt-sdc-cameras ]]; then
+			grep -qx CONFIG_VIDEO_MONTEREY_CAMERAS=m "$1/.config" || exit 1
+			args+=(--cameras)
+		fi
+		if [[ $2 != pvt-sdc-audio ]]; then
 			grep -qx CONFIG_OCULUS_SYNCBOSS=m "$1/.config" || exit 1
 			args+=(--sensors)
 		fi
@@ -98,6 +120,11 @@ cat "$boot/Image.gz" "$dtb" > "$work/kernel"
 cmdline="androidboot.configfs=true androidboot.hardware=monterey"
 cmdline+=" bootver=1596585601 cursysver=1596585601 minsysver=1 buildvariant=user"
 cmdline+=" rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused loglevel=7"
+if [[ $2 == pvt-sdc-reader-calibration ]]; then
+	cmdline+=" monterey.system=calibration"
+elif [[ $2 == pvt-sdc-reader-? ]]; then
+	cmdline+=" monterey.system=system_${2##*-}"
+fi
 mkbootimg --header_version 0 --base 0 --pagesize 4096 \
 	--kernel_offset 0x8000 --ramdisk_offset 0x1000000 \
 	--second_offset 0xf00000 --tags_offset 0x100 \

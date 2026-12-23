@@ -41,6 +41,7 @@ On the Samsung PVT headset, [show-eyes](samsung-display.md#first-picture-on-the-
 draws into the picture buffer the bootloader left running.
 The [head rotation test](peripherals.md#head-rotation) uses that same
 buffer to show distant dots while the wearer looks around.
+The [camera test](cameras.md) streams all four tracking cameras together.
 
 The standard test runs from memory and starts a command prompt over a USB cable.
 It leaves the native display driver and internal storage disabled.

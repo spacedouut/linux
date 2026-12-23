@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "msm8998-oculus-monterey-pvt-sdc-sensors.dts"
+
+&blsp2_spi6 {
+	sensor-hub@0 {
+		camera-array {
+			compatible = "oculus,monterey-cameras";
+			pinctrl-names = "default";
+			pinctrl-0 = <&tracking_camera_default>;
+			clocks = <&mmcc CAMSS_MCLK0_CLK>, <&mmcc CAMSS_MCLK1_CLK>,
+				 <&mmcc CAMSS_MCLK2_CLK>, <&mmcc CAMSS_MCLK3_CLK>;
+			clock-names = "mclk0", "mclk1", "mclk2", "mclk3";
+			dovdd-supply = <&vreg_s4a>;
+			avdd-supply = <&vreg_l22a>;
+			dvdd-supply = <&vreg_l14a_1p88>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					eye0: endpoint {
+						remote-endpoint = <&csi_eye0>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+					eye1: endpoint {
+						remote-endpoint = <&csi_eye1>;
+					};
+				};
+
+				port@2 {
+					reg = <2>;
+					eye2: endpoint {
+						remote-endpoint = <&csi_eye2>;
+					};
+				};
+
+				port@3 {
+					reg = <3>;
+					eye3: endpoint {
+						remote-endpoint = <&csi_eye3>;
+					};
+				};
+			};
+		};
+	};
+};
+
+&rpm_requests {
+	regulators-0 {
+		vreg_l14a_1p88: l14 {
+			regulator-min-microvolt = <1880000>;
+			regulator-max-microvolt = <1880000>;
+			/* The bootloader still drives both OLEDs from this rail. */
+			regulator-always-on;
+			regulator-allow-set-load;
+		};
+
+		vreg_l22a: l22 {
+			regulator-min-microvolt = <2864000>;
+			regulator-max-microvolt = <2864000>;
+			regulator-allow-set-load;
+		};
+	};
+};
+
+&tlmm {
+	tracking_camera_default: tracking-camera-default-state {
+		mclk-pins {
+			pins = "gpio13", "gpio14", "gpio15", "gpio16";
+			function = "cam_mclk";
+			drive-strength = <6>;
+			bias-disable;
+		};
+
+		/* SyncBoss controls powerdown. The AP only monitors these pins. */
+		pwdn-pins {
+			pins = "gpio137", "gpio138", "gpio139", "gpio140";
+			function = "gpio";
+			input-enable;
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+};
+
+&camss {
+	vdd-sec-supply = <&vreg_l1a_0p875>;
+	status = "okay";
+
+	ports {
+		port@0 {
+			reg = <0>;
+
+			csi_eye0: endpoint {
+				bus-type = <4>;
+				clock-lanes = <1>;
+				data-lanes = <0>;
+				remote-endpoint = <&eye0>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+
+			csi_eye1: endpoint {
+				bus-type = <4>;
+				clock-lanes = <1>;
+				data-lanes = <0>;
+				remote-endpoint = <&eye1>;
+			};
+		};
+
+		port@2 {
+			reg = <2>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			csi_eye2: endpoint@0 {
+				reg = <0>;
+				bus-type = <4>;
+				clock-lanes = <1>;
+				data-lanes = <0>;
+				remote-endpoint = <&eye2>;
+			};
+
+			csi_eye3: endpoint@1 {
+				reg = <1>;
+				bus-type = <4>;
+				clock-lanes = <3>;
+				data-lanes = <2>;
+				remote-endpoint = <&eye3>;
+			};
+		};
+	};
+};
