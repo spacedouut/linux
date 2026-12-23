@@ -32,6 +32,10 @@ if grep -qx CONFIG_SND_SOC_MONTEREY=m "$out/.config" && [[ ${3-} != --qemu ]]; t
 			-I"$root/usr/include/aarch64-linux-gnu" -I"$root/usr/include" \
 			-Os -Wall -Wextra -Werror -s -static \
 			"$here/still.c" -o "$work/still"
+		"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" --sysroot="$root" -B"$lib/" \
+			-I"$root/usr/include/aarch64-linux-gnu" -I"$root/usr/include" \
+			-Os -Wall -Wextra -Werror -s -static \
+			"$here/quad-stream.c" -o "$work/quad-stream"
 	fi
 	if grep -qx CONFIG_OCULUS_SYNCBOSS=m "$out/.config"; then
 		kernel=$(realpath "$here/../../../..")
@@ -147,6 +151,7 @@ EOF_LIST
 		if grep -qx CONFIG_VIDEO_MONTEREY_CAMERAS=m "$out/.config"; then
 			if [[ -x $work/still ]]; then
 				echo "file /bin/still $work/still 0755 0 0"
+				echo "file /bin/quad-stream $work/quad-stream 0755 0 0"
 				echo "file /bin/load-cameras $here/load-cameras.sh 0755 0 0"
 			fi
 			mod=$out/drivers/media/platform/oculus/monterey-cameras.ko
