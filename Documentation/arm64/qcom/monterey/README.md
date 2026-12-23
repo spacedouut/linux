@@ -82,13 +82,15 @@ The second included the same helper as `return-to-fastboot`. Both returned
 to the bootloader on slot B with unchanged retry counts. No slot was
 flashed or switched. These were warm starts.
 
-The [first cold start](pvt-sdc-cold-boot.txt) also worked. With USB unplugged,
+The [first two cold starts](pvt-sdc-cold-boot.txt) also worked. With USB unplugged,
 we selected Power off in the headset menu, waited ten seconds, then held
 Volume Down and Power until the menu appeared. We reconnected USB and loaded
 the same temporary image from the computer. Linux saw all eight CPU cores
 and recorded both the press and release of the power button. The USB shell
 returned the headset to fastboot with the same slot and retry counts.
-Booting Horizon again and recovering from a frozen kernel remain untested.
+We skipped the third run. Booting Horizon again and recovering from a frozen
+kernel remain untested. We also [compared the Samsung display settings](samsung-display.md)
+offline. The RAM test still leaves the screens alone.
 
 For this PVT unit, the computer used Android's mkbootimg and unpack_bootimg
 34.0.5 plus magiskboot 28.1 on PATH to build and verify the temporary image.
