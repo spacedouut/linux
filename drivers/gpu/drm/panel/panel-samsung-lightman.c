@@ -3,9 +3,11 @@
  * One Samsung Lightman OLED per DSI host on the original Oculus Quest.
  * Timing and commands from Oculus' dsi-panel-sdc-lightman-video.dtsi.
  */
+#include <linux/backlight.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
 
@@ -15,6 +17,7 @@
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
 #include <drm/drm_probe_helper.h>
+#include <video/mipi_display.h>
 
 static const struct drm_display_mode lightman_mode = {
 	.clock = (1870 * 1624 * 72 + 500) / 1000,
@@ -40,6 +43,10 @@ struct lightman {
 	struct gpio_desc *reset;
 	struct regulator_bulk_data supplies[ARRAY_SIZE(lightman_supplies)];
 	struct drm_dsc_config dsc;
+	/* Serialize brightness transfers with startup and sleep. */
+	struct mutex lock;
+	u8 brightness;
+	bool awake;
 };
 
 static int lightman_init_dsc(struct drm_dsc_config *dsc)
@@ -77,7 +84,31 @@ static void lightman_timing(struct mipi_dsi_multi_context *ctx)
 	mipi_dsi_dcs_write_seq_multi(ctx, 0xfc, 0xa5, 0xa5);
 }
 
-static int lightman_on(struct mipi_dsi_device *dsi)
+static int lightman_update_status(struct backlight_device *bl)
+{
+	struct lightman *ctx = bl_get_data(bl);
+	struct mipi_dsi_device *dsi = to_mipi_dsi_device(ctx->panel.dev);
+	ssize_t ret;
+
+	guard(mutex)(&ctx->lock);
+	ctx->brightness = backlight_get_brightness(bl);
+	if (!ctx->awake)
+		return 0;
+
+	/* Lightman takes one byte, unlike the 16-bit DCS helper. */
+	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	ret = mipi_dsi_dcs_write(dsi, MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
+				 &ctx->brightness, sizeof(ctx->brightness));
+	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+
+	return ret < 0 ? ret : 0;
+}
+
+static const struct backlight_ops lightman_bl_ops = {
+	.update_status = lightman_update_status,
+};
+
+static int lightman_on(struct mipi_dsi_device *dsi, u8 brightness)
 {
 	struct mipi_dsi_multi_context ctx = { .dsi = dsi };
 	struct drm_dsc_picture_parameter_set pps;
@@ -123,7 +154,7 @@ static int lightman_on(struct mipi_dsi_device *dsi)
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0xa5, 0xa5);
 
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0x53, 0x20);
-	mipi_dsi_dcs_write_seq_multi(&ctx, 0x51, 0xff);
+	mipi_dsi_dcs_write_var_seq_multi(&ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS, brightness);
 	mipi_dsi_dcs_set_tear_scanline_multi(&ctx, 0);
 	mipi_dsi_dcs_set_tear_on_multi(&ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
 	mipi_dsi_dcs_set_column_address_multi(&ctx, 0, lightman_mode.hdisplay - 1);
@@ -147,6 +178,7 @@ static int lightman_prepare(struct drm_panel *panel)
 	static const unsigned int delays_ms[] = { 10, 5, 5, 10 };
 	int i, ret;
 
+	guard(mutex)(&ctx->lock);
 	for (i = 0; i < ARRAY_SIZE(ctx->supplies); i++) {
 		ret = regulator_enable(ctx->supplies[i].consumer);
 		if (ret)
@@ -162,9 +194,11 @@ static int lightman_prepare(struct drm_panel *panel)
 	gpiod_set_value_cansleep(ctx->reset, 0);
 	usleep_range(10000, 11000);
 
-	ret = lightman_on(to_mipi_dsi_device(panel->dev));
-	if (!ret)
+	ret = lightman_on(to_mipi_dsi_device(panel->dev), ctx->brightness);
+	if (!ret) {
+		ctx->awake = true;
 		return 0;
+	}
 
 power_off:
 	lightman_power_off(ctx, i);
@@ -173,7 +207,11 @@ power_off:
 
 static int lightman_disable(struct drm_panel *panel)
 {
+	struct lightman *ctx = container_of(panel, struct lightman, panel);
 	struct mipi_dsi_multi_context dsi = { .dsi = to_mipi_dsi_device(panel->dev) };
+
+	guard(mutex)(&ctx->lock);
+	ctx->awake = false;
 
 	/* High-speed sleep commands need the video link still running. */
 	mipi_dsi_dcs_set_display_off_multi(&dsi);
@@ -189,6 +227,8 @@ static int lightman_unprepare(struct drm_panel *panel)
 {
 	struct lightman *ctx = container_of(panel, struct lightman, panel);
 
+	guard(mutex)(&ctx->lock);
+	ctx->awake = false;
 	lightman_power_off(ctx, ARRAY_SIZE(ctx->supplies));
 	return 0;
 }
@@ -215,7 +255,13 @@ static const struct drm_panel_funcs lightman_funcs = {
 
 static int lightman_probe(struct mipi_dsi_device *dsi)
 {
+	const struct backlight_properties props = {
+		.type = BACKLIGHT_RAW,
+		.max_brightness = 255,
+		.brightness = 255,
+	};
 	struct device *dev = &dsi->dev;
+	struct backlight_device *bl;
 	struct lightman *ctx;
 	int i, ret;
 
@@ -249,6 +295,13 @@ static int lightman_probe(struct mipi_dsi_device *dsi)
 	dsi->dsc = &ctx->dsc;
 	dsi->dsc_slice_per_pkt = 1;
 	ctx->panel.prepare_prev_first = true;
+	mutex_init(&ctx->lock);
+	ctx->brightness = props.brightness;
+	bl = devm_backlight_device_register(dev, dev_name(dev), dev, ctx,
+					    &lightman_bl_ops, &props);
+	if (IS_ERR(bl))
+		return dev_err_probe(dev, PTR_ERR(bl), "Failed to register backlight\n");
+
 	mipi_dsi_set_drvdata(dsi, ctx);
 	drm_panel_add(&ctx->panel);
 	ret = devm_mipi_dsi_attach(dev, dsi);

@@ -929,6 +929,7 @@ config DRM_PANEL_SAMSUNG_LD9040
 config DRM_PANEL_SAMSUNG_LIGHTMAN
 	tristate "Samsung Lightman OLED panel for Oculus Quest"
 	depends on OF && GPIOLIB && REGULATOR
+	depends on BACKLIGHT_CLASS_DEVICE
 	select DRM_KMS_HELPER
 	select DRM_MIPI_DSI
 	select DRM_DISPLAY_HELPER
