@@ -27,7 +27,9 @@
 #define IMAGE_ROWS (HEIGHT - 1)
 #define BUFS 4
 #define MAX_RUN_SECONDS 60
-#define MAX_TIMESTAMPS 16384
+#define MAX_TIMESTAMPS (MAX_RUN_SECONDS * 64 + BUFS)
+#define MAX_SPREAD_NS UINT64_C(8000000)
+#define FRAME_COUNTER 89
 #define TYPE V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE
 
 struct camera {
@@ -51,6 +53,8 @@ struct camera {
 	void *map[BUFS];
 	size_t map_size[BUFS];
 	uint64_t *timestamps;
+	uint8_t counters[MAX_TIMESTAMPS];
+	unsigned int counter_jumps;
 	size_t timestamp_count;
 	bool timestamp_overflow;
 	uint64_t dequeued;
@@ -375,13 +379,14 @@ static void record_payload(struct camera *cam, const unsigned char *data,
 	unsigned int y, x;
 
 	header_hash = hash_bytes(header_hash, data, WIDTH);
-	for (y = 1; y < HEIGHT; y++) {
+	/* Sample the image so a slow CPU can still recycle four queues. */
+	for (y = 1; y < HEIGHT; y += 8) {
 		const unsigned char *row = data + (size_t)y * cam->stride;
 
-		active_hash = hash_bytes(active_hash, row, WIDTH);
-		for (x = 0; x < WIDTH; x++) {
+		for (x = 0; x < WIDTH; x += 8) {
 			unsigned int pixel = row[x];
 
+			active_hash = (active_hash ^ pixel) * UINT64_C(1099511628211);
 			if (pixel < cam->min_pixel)
 				cam->min_pixel = pixel;
 			if (pixel > cam->max_pixel)
@@ -456,12 +461,15 @@ static int receive_one(struct camera *cam)
 			cam->duplicate_sequences++;
 	}
 	cam->last_sequence = buf.sequence;
-	if (buf.flags & V4L2_BUF_FLAG_ERROR)
+	if (buf.flags & V4L2_BUF_FLAG_ERROR) {
 		cam->error_frames++;
-	else if (plane.bytesused < cam->stride * HEIGHT)
+		return queue_buffer(cam, buf.index) ? -1 : 1;
+	}
+	if (plane.bytesused < cam->stride * HEIGHT) {
 		cam->short_frames++;
-	else
-		record_payload(cam, cam->map[buf.index], plane.bytesused);
+		return queue_buffer(cam, buf.index) ? -1 : 1;
+	}
+	record_payload(cam, cam->map[buf.index], plane.bytesused);
 
 	if ((buf.flags & V4L2_BUF_FLAG_TIMESTAMP_MASK) ==
 	    V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC) {
@@ -474,9 +482,15 @@ static int receive_one(struct camera *cam)
 				cam->have_timestamp = true;
 			}
 			cam->last_timestamp = timestamp;
-			if (cam->timestamp_count < MAX_TIMESTAMPS)
-				cam->timestamps[cam->timestamp_count++] = timestamp;
-			else
+			if (cam->timestamp_count < MAX_TIMESTAMPS) {
+				const uint8_t *header = cam->map[buf.index];
+				size_t n = cam->timestamp_count++;
+
+				cam->timestamps[n] = timestamp;
+				cam->counters[n] = header[FRAME_COUNTER];
+				if (n && (uint8_t)(cam->counters[n] - cam->counters[n - 1]) != 1)
+					cam->counter_jumps++;
+			} else
 				cam->timestamp_overflow = true;
 		}
 	} else {
@@ -500,8 +514,8 @@ static void report_camera(const struct camera *cam, double elapsed)
 	double mean_pixel = cam->pixel_count ?
 		(double)cam->pixel_sum / cam->pixel_count : 0;
 
-	if (cam->dequeued > 1 && cam->last_timestamp > cam->first_timestamp)
-		timestamp_rate = (double)(cam->dequeued - 1) * 1e9 /
+	if (cam->timestamp_count > 1 && cam->last_timestamp > cam->first_timestamp)
+		timestamp_rate = (double)(cam->timestamp_count - 1) * 1e9 /
 			(double)(cam->last_timestamp - cam->first_timestamp);
 	printf("sensor %u: frames=%" PRIu64 " rate=%.2f fps (wall), "
 	       "%.2f fps (V4L2 timestamps), sequence=",
@@ -517,14 +531,14 @@ static void report_camera(const struct camera *cam, double elapsed)
 	       cam->short_frames);
 	if (cam->valid_frames) {
 		printf("  payload=%zu..%zu bytes/frame, total=%" PRIu64
-		       " bytes; active Y8 FNV64=%016llx..%016llx "
+		       " bytes; sampled Y8 FNV64=%016llx..%016llx "
 		       "changed=%" PRIu64 "; header FNV64=%016llx..%016llx\n",
 		       cam->min_payload, cam->max_payload, cam->total_payload,
 		       (unsigned long long)cam->first_hash,
 		       (unsigned long long)cam->last_hash, cam->changed_hashes,
 		       (unsigned long long)cam->first_header_hash,
 		       (unsigned long long)cam->last_header_hash);
-		printf("  active pixels: min=%u max=%u mean=%.2f across %" PRIu64
+		printf("  sampled pixels: min=%u max=%u mean=%.2f across %" PRIu64
 		       " pixels; V4L2 timestamps: %u/%" PRIu64
 		       " monotonic, %u other clock flags, first=",
 		       cam->min_pixel, cam->max_pixel, mean_pixel, cam->pixel_count,
@@ -543,87 +557,68 @@ static void report_camera(const struct camera *cam, double elapsed)
 	}
 }
 
-static size_t lower_bound_timestamp(const uint64_t *values, size_t count,
-				    uint64_t target)
+/*
+ * In the tagged OV7251 mode, header byte 89 increments modulo 256.
+ * Match only complete sets within less than half a 60 Hz frame period.
+ * Consume each sample once, including across counter wraps.
+ */
+static size_t report_synchronization(void)
 {
-	size_t left = 0, right = count;
-
-	while (left < right) {
-		size_t mid = left + (right - left) / 2;
-
-		if (values[mid] < target)
-			left = mid + 1;
-		else
-			right = mid;
-	}
-	return left;
-}
-
-static uint64_t nearest_delta(const uint64_t *values, size_t count,
-			      uint64_t target)
-{
-	size_t index = lower_bound_timestamp(values, count, target);
-	uint64_t best = UINT64_MAX;
-
-	if (index < count)
-		best = values[index] > target ? values[index] - target :
-			target - values[index];
-	if (index > 0) {
-		uint64_t value = values[index - 1];
-		uint64_t delta = value > target ? value - target : target - value;
-
-		if (delta < best)
-			best = delta;
-	}
-	return best;
-}
-
-static void report_synchronization(void)
-{
+	size_t next[CAMERAS] = { 0 }, sets = 0, unmatched = 0;
+	uint64_t sum = 0, worst = 0;
 	unsigned int i;
 
-	if (!cameras[0].timestamp_count) {
-		printf("timestamp synchronization: unavailable (sensor 0 has no "
-		       "monotonic V4L2 timestamps)\n");
-		return;
-	}
-	for (i = 1; i < CAMERAS; i++) {
-		const struct camera *cam = &cameras[i];
-		uint64_t sum = 0, max = 0;
-		size_t j, pairs = 0;
+	for (;;) {
+		uint64_t earliest = UINT64_MAX, latest = 0;
+		unsigned int oldest = 0;
+		bool same_counter = true;
 
-		if (!cam->timestamp_count) {
-			printf("timestamp synchronization: sensor 0 vs sensor %u "
-			       "unavailable (no monotonic V4L2 timestamps)\n", i);
+		for (i = 0; i < CAMERAS; i++) {
+			const struct camera *cam = &cameras[i];
+			uint64_t t;
+
+			if (next[i] == cam->timestamp_count)
+				goto done;
+			t = cam->timestamps[next[i]];
+			if (t < earliest) {
+				earliest = t;
+				oldest = i;
+			}
+			if (t > latest)
+				latest = t;
+			if (cam->counters[next[i]] != cameras[0].counters[next[0]])
+				same_counter = false;
+		}
+		if (!same_counter || latest - earliest > MAX_SPREAD_NS) {
+			next[oldest]++;
 			continue;
 		}
-		for (j = 0; j < cameras[0].timestamp_count; j++) {
-			uint64_t delta = nearest_delta(cam->timestamps,
-						       cam->timestamp_count,
-						       cameras[0].timestamps[j]);
-
-			if (delta == UINT64_MAX)
-				continue;
-			sum += delta;
-			if (delta > max)
-				max = delta;
-			pairs++;
-		}
-		printf("timestamp synchronization: sensor 0 vs sensor %u "
-		       "nearest VFE-completion skew, pairs=%zu mean=%.1f us "
-		       "max=%.1f us%s\n",
-		       i, pairs, pairs ? (double)sum / pairs / 1000.0 : 0,
-		       (double)max / 1000.0,
-		       (cameras[0].timestamp_overflow || cam->timestamp_overflow) ?
-		       " (timestamp sample cap reached)" : "");
+		sum += latest - earliest;
+		if (latest - earliest > worst)
+			worst = latest - earliest;
+		sets++;
+		for (i = 0; i < CAMERAS; i++)
+			next[i]++;
 	}
-	puts("  Skew compares nearest kernel VFE completion timestamps; it is "
-	     "not a sensor exposure SOF measurement.");
+done:
+	for (i = 0; i < CAMERAS; i++) {
+		const struct camera *cam = &cameras[i];
+
+		unmatched += cam->timestamp_count - sets;
+		printf("sensor %u: counter jumps=%u, unmatched=%zu%s\n", i,
+		       cam->counter_jumps, cam->timestamp_count - sets,
+		       cam->timestamp_overflow ? " (timestamp cap reached)" : "");
+	}
+	printf("Matched sets=%zu unmatched frames=%zu, four-way completion spread "
+	       "mean=%.1f us max=%.1f us\n", sets, unmatched,
+	       sets ? (double)sum / sets / 1000.0 : 0, (double)worst / 1000.0);
+	puts("Completion timing measures kernel delivery. Exposure times are unknown.");
+	return sets;
 }
 
-static void cleanup(void)
+static int cleanup(void)
 {
-	int i;
+	int i, ret = 0;
 
 	for (i = CAMERAS - 1; i >= 0; i--) {
 		struct camera *cam = &cameras[i];
@@ -631,9 +626,11 @@ static void cleanup(void)
 		if (cam->streaming) {
 			enum v4l2_buf_type type = TYPE;
 
-			if (ioctl(cam->fd, VIDIOC_STREAMOFF, &type) < 0)
+			if (ioctl(cam->fd, VIDIOC_STREAMOFF, &type) < 0) {
+				ret = -1;
 				fprintf(stderr, "quad-stream: stop %s: %s\n",
 					cam->video.name, strerror(errno));
+			}
 			cam->streaming = false;
 		}
 	}
@@ -664,14 +661,17 @@ static void cleanup(void)
 		struct media_link_desc *link = &links[--link_count];
 
 		link->flags = 0;
-		if (media_fd >= 0 && ioctl(media_fd, MEDIA_IOC_SETUP_LINK, link) < 0)
+		if (media_fd >= 0 && ioctl(media_fd, MEDIA_IOC_SETUP_LINK, link) < 0) {
+			ret = -1;
 			fprintf(stderr, "quad-stream: disconnect link: %s\n",
 				strerror(errno));
+		}
 	}
 	if (media_fd >= 0) {
 		close(media_fd);
 		media_fd = -1;
 	}
+	return ret;
 }
 
 static int parse_duration(const char *arg, unsigned int *duration)
@@ -695,7 +695,7 @@ static void usage(FILE *out)
 		"Stream all four Quest tracking cameras concurrently for 5 seconds "
 		"by default (1..%d).\n"
 		"Frames stay in MMAP buffers; output includes payload hashes, "
-		"rates, sequence gaps, timestamps, and nearest timestamp skew.\n",
+		"rates, sequence gaps, timestamps, and matching header counters.\n",
 		MAX_RUN_SECONDS);
 }
 
@@ -804,14 +804,18 @@ int main(int argc, char **argv)
 	       stop_requested ? " (interrupted)" : "");
 	for (i = 0; i < CAMERAS; i++)
 		report_camera(&cameras[i], elapsed);
-	report_synchronization();
-	result = stop_requested ? 130 : EXIT_SUCCESS;
+	result = report_synchronization() ? EXIT_SUCCESS : EXIT_FAILURE;
+	if (stop_requested)
+		result = 130;
 	for (i = 0; i < CAMERAS; i++)
 		if (!cameras[i].valid_frames || cameras[i].error_frames ||
-		    cameras[i].short_frames)
+		    cameras[i].short_frames || cameras[i].timestamp_overflow ||
+		    cameras[i].duplicate_sequences || cameras[i].sequence_gaps ||
+		    cameras[i].counter_jumps || !cameras[i].changed_hashes)
 			result = EXIT_FAILURE;
 
 out:
-	cleanup();
+	if (cleanup())
+		result = EXIT_FAILURE;
 	return result;
 }
