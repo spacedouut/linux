@@ -45,6 +45,10 @@ if [ -x /test-usb ]; then
 			iw --version || fail "iw"
 			wpa_supplicant -v || fail "wpa_supplicant"
 		fi
+		if [ -x /bin/start-bluetooth ]; then
+			start-bluetooth || fail "BlueZ service"
+			bluetoothctl --version || fail "Bluetooth client"
+		fi
 		echo "Monterey radio modules loaded"
 	fi
 	if [ -f /display/msm.ko ]; then
