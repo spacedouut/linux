@@ -36,6 +36,7 @@ file /bin/busybox $busybox 0755 0 0
 slink /bin/sh busybox 0777 0 0
 file /init $here/init 0755 0 0
 file /fan-control $here/fan-control 0644 0 0
+file /start-scaling $here/start-scaling 0755 0 0
 file /bin/return-to-fastboot $work/return-to-fastboot 0755 0 0
 file /bin/check-speed $work/check-speed 0755 0 0
 file /bin/check-cooling $here/check-cooling 0755 0 0

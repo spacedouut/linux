@@ -88,6 +88,26 @@ expect 255
 echo unrelated > thermal/thermal_zone13/type
 recover
 
+# Exercise the same startup checks and speed ceilings as the RAM image.
+mkdir class
+ln -s ../hwmon class/hwmon
+for cpu in 0 4; do
+	dir=class/thermal/cooling_device$cpu
+	policy=devices/system/cpu/cpufreq/policy$cpu
+	mkdir -p "$dir" "$policy"
+	echo cpufreq-cpu$cpu > "$dir/type"
+	echo qcom-cpufreq-osm > "$policy/scaling_driver"
+	echo powersave > "$policy/scaling_governor"
+done
+/start-scaling
+for cpu in 0 4; do
+	policy=devices/system/cpu/cpufreq/policy$cpu
+	[ "$(cat "$policy/scaling_governor")" = schedutil ]
+done
+[ "$(cat devices/system/cpu/cpufreq/policy0/scaling_max_freq)" = 960000 ]
+[ "$(cat devices/system/cpu/cpufreq/policy4/scaling_max_freq)" = 979200 ]
+echo "Monterey CPU scaling setup passed"
+
 # Run the background loop too. Kill only the worker, then check the
 # supervisor restores full speed and starts a new worker.
 fan_supervise &
