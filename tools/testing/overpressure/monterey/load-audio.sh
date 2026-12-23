@@ -12,7 +12,7 @@ if [ ! -d /sys/module/arm_smmu ]; then
 	done
 	insmod /arm_smmu.ko
 fi
-for module in snd-soc-qcom-common apr snd-q6dsp-common q6core q6afe q6afe-dai \
+for module in snd-soc-qcom-common pdr_interface apr snd-q6dsp-common q6core q6afe q6afe-dai \
 	q6adm q6routing q6asm q6asm-dai cm7104 monterey; do
 	name=$(echo "$module" | tr - _)
 	[ -d "/sys/module/$name" ] || insmod "/$module.ko"

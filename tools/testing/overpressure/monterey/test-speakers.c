@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Standalone ALSA test for the PVT audio RAM image. Keep the headset off.
+// Standalone ALSA test for the PVT audio RAM image. Keep the headset off your head.
 #include <fcntl.h>
 #include <limits.h>
 #include <math.h>
@@ -43,8 +43,8 @@ static int configure(int fd)
 	struct snd_pcm_hw_params p = { .rmask = UINT_MAX };
 	unsigned int i;
 
-	for (i = 0; i < sizeof(p.intervals) / sizeof(p.intervals[0]); i++)
-		p.intervals[i].max = UINT_MAX;
+	for (i = SNDRV_PCM_HW_PARAM_FIRST_INTERVAL; i <= SNDRV_PCM_HW_PARAM_LAST_INTERVAL; i++)
+		p.intervals[i - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].max = UINT_MAX;
 	p.masks[SNDRV_PCM_HW_PARAM_ACCESS].bits[0] = 1U << SNDRV_PCM_ACCESS_RW_INTERLEAVED;
 	p.masks[SNDRV_PCM_HW_PARAM_FORMAT].bits[0] = 1U << SNDRV_PCM_FORMAT_S16_LE;
 	p.masks[SNDRV_PCM_HW_PARAM_SUBFORMAT].bits[0] = 1U << SNDRV_PCM_SUBFORMAT_STD;
@@ -112,7 +112,7 @@ int main(int argc, char **argv)
 	int ctl, pcm, ret = 1;
 
 	if (argc != 2 || (strcmp(argv[1], "silent") && strcmp(argv[1], "tones"))) {
-		fprintf(stderr, "Usage: test-speakers silent|tones (off head, unplug headphones)\n");
+		fprintf(stderr, "Usage: test-speakers silent|tones (off head, no headphones)\n");
 		return 2;
 	}
 	ctl = open("/dev/snd/controlC0", O_RDWR);

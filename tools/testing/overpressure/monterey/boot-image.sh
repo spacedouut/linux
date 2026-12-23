@@ -4,7 +4,8 @@
 set -euo pipefail
 if [[ $# != 3 ]]; then
 	echo "Usage: $0 kernel-output board output.img" >&2
-	echo "Boards: pvt-sdc, pvt-b-sdc, pvt-sdc-panels, pvt-sdc-gpu, pvt-sdc-radios, pvt-sdc-audio" >&2
+	echo "Boards: pvt-sdc, pvt-b-sdc, pvt-sdc-panels, pvt-sdc-gpu," >&2
+	echo "        pvt-sdc-radios, pvt-sdc-audio" >&2
 	exit 2
 fi
 here=$(dirname "$(realpath "$0")")

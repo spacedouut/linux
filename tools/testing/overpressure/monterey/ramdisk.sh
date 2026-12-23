@@ -25,7 +25,8 @@ if grep -qx CONFIG_SND_SOC_MONTEREY=m "$out/.config" && [[ ${3-} != --qemu ]]; t
 	lib=$root/usr/lib/aarch64-linux-gnu
 	"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" --sysroot="$root" -B"$lib/" \
 		-I"$root/usr/include/aarch64-linux-gnu" -I"$root/usr/include" \
-		-Os -Wall -Wextra -Werror -s -static "$here/test-speakers.c" -lm -o "$work/test-speakers"
+		-Os -Wall -Wextra -Werror -s -static \
+		"$here/test-speakers.c" -lm -o "$work/test-speakers"
 fi
 if grep -qx CONFIG_MSM_GPUCC_8998=y "$out/.config" && [[ -n ${GPU_SYSROOT:-} ]]; then
 	root=$(realpath "$GPU_SYSROOT")
@@ -91,11 +92,13 @@ EOF_LIST
 		echo "file /arm_smmu.ko $out/drivers/iommu/arm/arm-smmu/arm_smmu.ko 0644 0 0"
 	fi
 	if grep -qx CONFIG_SND_SOC_MONTEREY=m "$out/.config" && [[ ${3-} != --qemu ]]; then
-		fw=$(realpath "${AUDIO_FIRMWARE:?Set AUDIO_FIRMWARE to the private audio directory}")
+		fw=$(realpath "${AUDIO_FIRMWARE:?Set AUDIO_FIRMWARE to the private directory}")
 		echo "file /bin/test-speakers $work/test-speakers 0755 0 0"
 		echo "file /bin/load-audio $here/load-audio.sh 0755 0 0"
+		echo "file /pdr_interface.ko $out/drivers/soc/qcom/pdr_interface.ko 0644 0 0"
 		echo "file /apr.ko $out/drivers/soc/qcom/apr.ko 0644 0 0"
-		for module in snd-q6dsp-common q6core q6afe q6afe-dai q6adm q6routing q6asm q6asm-dai; do
+		for module in snd-q6dsp-common q6core q6afe q6afe-dai q6adm \
+			q6routing q6asm q6asm-dai; do
 			echo "file /$module.ko $out/sound/soc/qcom/qdsp6/$module.ko 0644 0 0"
 		done
 		for mod in qcom/snd-soc-qcom-common codecs/cm7104 qcom/monterey; do
