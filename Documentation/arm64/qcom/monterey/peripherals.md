@@ -48,6 +48,17 @@ Volume Down needs an explicit key code because its [driver](../../../../drivers/
 defaults to Power. The [long-press reset](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-misc.dtsi#L48)
 settings are unchanged.
 
+On the Samsung PVT headset, `monterey-test41` recorded all seven taps in
+order. Every tap produced exactly one press and one release on the expected
+device. Two successive Volume Down presses were only 222 ms apart. The
+headset returned to fastboot with the boot slot and retry counts unchanged.
+
+| Button | Time from press to release, rounded to milliseconds |
+| --- | --- |
+| Volume Up | 100, 116, 136 |
+| Volume Down | 87, 92, 164 |
+| Power | 13 |
+
 To repeat the test, find the input devices in `/proc/bus/input/devices`
 and record their `/dev/input/event*` streams together. The event numbers
 can change between boots. Tap Up three times, Down three times and Power
