@@ -282,8 +282,21 @@ int main(int argc, char **argv)
 
 		apply(&on, 0);
 		printf("Pass %d on\n", pass);
-		for (int i = 0; i < 2; i++)
+		/*
+		 * Keep vblank interrupts enabled for the entire measurement.
+		 * The DPU reports serviced interrupts, which stop when idle.
+		 * Disabling each CRTC completes its outstanding event.
+		 */
+		for (int i = 0; i < 2; i++) {
+			struct drm_crtc_queue_sequence event = {
+				.crtc_id = eyes[i].crtc,
+				.flags = DRM_CRTC_SEQUENCE_RELATIVE,
+				.sequence = 2 * 5 * 72,
+			};
+
+			request(CRTC_QUEUE_SEQUENCE, event);
 			start[i] = frames(&eyes[i], 1);
+		}
 		sleep(5);
 		for (int i = 0; i < 2; i++)
 			count[i] = frames(&eyes[i], 1) - start[i];
