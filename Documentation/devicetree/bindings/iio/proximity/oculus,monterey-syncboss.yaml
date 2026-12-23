@@ -65,6 +65,20 @@ properties:
         description: Camera analog supply.
       dvdd-supply:
         description: Digital supply shared with the OLED panels.
+      ports:
+        $ref: /schemas/graph.yaml#/properties/ports
+        description: One CSI-2 output per sensor in SyncBoss channel order.
+        properties:
+          port@0: true
+          port@1: true
+          port@2: true
+          port@3: true
+        required:
+          - port@0
+          - port@1
+          - port@2
+          - port@3
+        unevaluatedProperties: false
     required:
       - compatible
       - clocks

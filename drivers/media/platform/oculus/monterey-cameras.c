@@ -178,7 +178,7 @@ static int monterey_start(struct monterey_cameras *cams)
 	if (ret)
 		goto deinit;
 
-	/* The hub programs all four sensors without an acknowledgement. */
+	/* The hub programs all four sensors without a reply. */
 	msleep(120);
 	put_unaligned_le32(33333, period + 1);
 	ret = monterey_status(cams, SB_SET_DATA, period, sizeof(period));
