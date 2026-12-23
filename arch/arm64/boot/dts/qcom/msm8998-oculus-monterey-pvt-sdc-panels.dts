@@ -41,6 +41,7 @@
 	panel@0 {
 		compatible = "samsung,lightman";
 		reg = <0>;
+		rotation = <180>;
 		vdd-supply = <&vreg_l14a_1p88>;
 		avdd-supply = <&oled_avdd>;
 		vddio-supply = <&oled_vddio>;
@@ -73,6 +74,7 @@
 	panel@0 {
 		compatible = "samsung,lightman";
 		reg = <0>;
+		rotation = <180>;
 		vdd-supply = <&vreg_l14a_1p88>;
 		avdd-supply = <&oled_avdd>;
 		vddio-supply = <&oled_vddio>;
