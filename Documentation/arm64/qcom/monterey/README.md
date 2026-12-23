@@ -18,10 +18,11 @@ device tree and 7.2 configuration.
 ## Linux 7.2 RAM test
 
 The first USB and cold start logs are from `monterey-test1`. The current
-configuration builds `monterey-test9`. The Samsung PVT headset now adjusts
+configuration builds `monterey-test10`. The Samsung PVT headset now adjusts
 [CPU speed](cpu-speed.md) and [fan speed](fan.md) automatically.
 Run `check-speed`, `check-cooling` and [`check-battery`](#battery-monitor)
-in the USB shell to see the readings.
+in the USB shell to see the readings. The [CPU stress test](cpu-speed.md#cpu-stress-test)
+runs only when you start it.
 The [shared OLED supply driver](samsung-display.md)
 has passed simulated tests. Its device tree node stays disabled on both boards.
 

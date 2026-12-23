@@ -58,7 +58,8 @@ test changed a boot slot. The Samsung PVT B headset stayed on its 4.4 kernel.
 
 Each number is the median of three readings taken two seconds apart.
 The hottest reading across 20 sensors reached 35.7 °C during these short
-checks. We have no readings under sustained load yet.
+checks. The [longer CPU test](cpu-speed.md#cpu-stress-test) uses the
+automatic controller.
 
 ## What works
 
@@ -99,7 +100,10 @@ failure on this headset. It does not establish a safe operating temperature.
 
 ## Still to test
 
-The high temperatures and stopped fan were simulated. Full power cannot
-fix a physically stuck fan. The [CPU test](cpu-speed.md) used a temporarily lowered threshold. Verify
-sustained heat, shutdown, sleep and resume before long sessions. A permanent system
-will also need to start the controller or provide equivalent cooling.
+The [three-minute CPU test](cpu-speed.md#cpu-stress-test) peaked at
+63.1 °C. The fan stayed on its lower setting throughout. We have only
+tested the switch to full speed under high heat with simulated readings.
+We also simulated a stopped fan. Full power cannot fix a physically
+stuck fan. Check cooling with graphics and both screens running, shutdown,
+sleep and resume before long sessions. A permanent system will also
+need to start the controller or provide equivalent cooling.

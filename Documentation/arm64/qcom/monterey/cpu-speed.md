@@ -17,8 +17,8 @@ for cooling. It gives those checks up to 15 seconds. Once they pass, the
 scheduler chooses speeds based on demand. Check for
 `Monterey CPU speed follows load` in `dmesg`.
 
-Test9 removes the limits we set for the [first automatic tests](pvt-sdc-cpu-auto.txt).
-It leaves the maximum for each group to the chip's factory speed table
+Test9 removed the limits we set for the [first automatic tests](pvt-sdc-cpu-auto.txt).
+It left the maximum for each group to the chip's factory speed table
 and any active cooling request. The CPU can still slow down at idle.
 
 | Cores | Lowest speed | Old test8 limit | Test9 maximum on this unit |
@@ -33,8 +33,59 @@ raised each group's minimum to its maximum, one group at a time. All three
 20 ms samples on CPU3 rounded to 1,901 MHz and all three on CPU7 measured
 2,208 MHz. We restored both minimums to 300 MHz and returned to fastboot.
 
-These were brief checks on USB power. Sustained performance, heat and
-battery drain at full speed still need testing.
+## CPU stress test
+
+All eight cores held full speed for three minutes on two test10 RAM
+boots. We used the Samsung PVT headset with USB connected and the
+screens off. Both runs finished without a calculation error.
+
+The USB recording on the first run missed some temperature readings.
+We repeated the test and saved a [complete recording](pvt-sdc-cpu-stress.txt).
+The smaller cores averaged 1,900.6 MHz and the larger ones averaged
+2,208.0 MHz on both runs. We saw no thermal throttling.
+
+On the repeat, each core spent at least 179.75 of the 180 seconds
+doing work. Together they checked 10,027,393 blocks of calculations.
+The hottest reading rose from 37.0 °C at idle to 63.1 °C on CPU7.
+After 30 seconds of cooldown the hottest reading was 38.1 °C.
+The fan stayed on its lower setting and averaged 2,105 RPM under load.
+
+The battery warmed from 29.1 to 29.4 °C. It supplied an average of
+462 mA under load even with USB plugged in. Current flowed back into
+the battery during cooldown. This measures the battery's share of the
+power draw. Longer runs with graphics and both screens still need testing.
+
+Both boots returned to fastboot with the same boot slot and retry counts.
+
+### Running the test
+
+In test10, run `stress-cpu` at the USB prompt after the fan has settled
+and `dmesg` shows `Monterey CPU speed follows load`. Keep the headset
+off your face with the vents clear. Allow about four minutes.
+
+The [test](../../../../tools/testing/overpressure/monterey/stress-cpu) records
+five seconds at idle, loads cores 0 and 4 for 15 seconds, runs all eight
+cores for three minutes and watches the next 30 seconds of cooldown.
+It leaves the speed, fan and temperature settings alone.
+
+Each [worker](../../../../tools/testing/overpressure/monterey/check-speed.c)
+checks four integer calculations every 65,536 iterations. It counts
+cycles and active time in one-second intervals. A worker stops on a
+wrong result, loss of its parent process or expiry of its own timer.
+The headset also checks temperatures, battery voltage and RPM about
+once a second. The test stops at 82 °C on a chip sensor, 40 °C on the
+battery, below 3.5 V or below 1,000 RPM. These are test cutoffs.
+The CPU slowdown threshold remains 75 °C.
+
+To check a saved log, keep the lines starting with `SAMPLE` or `LOAD`
+and the final `Monterey CPU stress passed` line. The checker looks for
+missing samples, out-of-range readings and incomplete work. It requires
+at least 171 active seconds on every core during the three-minute run.
+
+```sh
+tools/testing/overpressure/monterey/check-stress-log.py \
+    Documentation/arm64/qcom/monterey/pvt-sdc-cpu-stress.txt
+```
 
 ## Checking heat limits
 
