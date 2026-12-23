@@ -58,9 +58,9 @@ echo on > "$right/state"
 expect 01111111 "both on after retry"
 echo 1 > "$bl_left/brightness"
 test "$(cat "$bl_right/brightness")" = 255
-echo 64 > "$bl_right/brightness"
 echo 0 > "$bl_left/brightness"
-echo 255 > "$bl_left/brightness"
+set-brightness 255
+echo 64 > "$bl_right/brightness"
 expect 01111111 "brightness keeps both screens powered"
 
 # QEMU virtio-mmio buses 0 and 1, regardless of card probe order.
@@ -78,6 +78,7 @@ echo off > "$left/state"
 expect 01110111 "right stays on"
 echo off > "$right/state"
 expect 10000000 "last panel off"
+if set-brightness 256 2>/dev/null; then exit 1; fi
 echo 128 > "$bl_left/brightness"
 expect 10000000 "brightness while off leaves power off"
 echo on > "$right/state"

@@ -38,6 +38,7 @@ dir /sys 0755 0 0
 dir /proc 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
 file /bin/busybox $(realpath "$2") 0755 0 0
+file /bin/set-brightness $here/set-brightness 0755 0 0
 slink /bin/sh busybox 0777 0 0
 file /init $here/display/init 0755 0 0
 file /scanout $work/scanout 0755 0 0

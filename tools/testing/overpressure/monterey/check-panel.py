@@ -128,7 +128,7 @@ def check_transfers(tree, panel, lines, eye):
     pos = restart.index(("tx 15 LP 51ff", 0))
     restart[pos] = (f"tx 15 LP 51{saved:02x}", 0)
     pos = expected.index(("state on", 0)) + 1
-    levels = [1, 0, 255] if eye == "left" else [64]
+    levels = [1, 0, 255] if eye == "left" else [255, 64]
     expected[pos:pos] = [(f"tx 15 LP 51{level:02x}", 0) for level in levels]
     expected.extend(restart)
     if eye == "right":

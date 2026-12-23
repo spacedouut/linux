@@ -1,0 +1,36 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Set both Lightman panels together, including while they are asleep.
+set -eu
+
+fail()
+{
+	echo "$*" >&2
+	exit 1
+}
+
+usage="Usage: set-brightness 0..255"
+[ "$#" = 1 ] || fail "$usage"
+case "$1" in
+	0|[1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;;
+	*) fail "$usage" ;;
+esac
+level=$1
+[ "$level" -le 255 ] || fail "$usage"
+
+set -- /sys/class/backlight/*
+[ "$#" = 2 ] || fail "Expected two screens. Run load-panels first."
+for bl do
+	[ "$(basename "$(readlink -f "$bl/device/driver")")" = panel-samsung-lightman ] &&
+		[ "$(cat "$bl/max_brightness")" = 255 ] || fail "Unexpected screen"
+done
+
+first=$(cat "$1/brightness")
+second=$(cat "$2/brightness")
+if ! echo "$level" > "$1/brightness" || ! echo "$level" > "$2/brightness"; then
+	# A failed transfer can still change the requested value in sysfs.
+	echo "$first" > "$1/brightness" || echo "First restore failed" >&2
+	echo "$second" > "$2/brightness" || echo "Second restore failed" >&2
+	fail "Could not set both screens"
+fi
+echo "Both screens set to $level/255"
