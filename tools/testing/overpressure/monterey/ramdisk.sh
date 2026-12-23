@@ -147,7 +147,7 @@ EOF_LIST
 		if grep -qx CONFIG_VIDEO_MONTEREY_CAMERAS=m "$out/.config"; then
 			if [[ -x $work/still ]]; then
 				echo "file /bin/still $work/still 0755 0 0"
-				echo "file /bin/load-cameras $here/load-cameras 0755 0 0"
+				echo "file /bin/load-cameras $here/load-cameras.sh 0755 0 0"
 			fi
 			mod=$out/drivers/media/platform/oculus/monterey-cameras.ko
 			echo "file /monterey-cameras.ko $mod 0644 0 0"
