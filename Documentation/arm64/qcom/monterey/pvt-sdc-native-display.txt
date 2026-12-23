@@ -118,3 +118,49 @@ the same compression packet control value, 0x05a00b01. Firmware ran a
 2880-pixel split picture, Linux ran two independent 1440-pixel pictures,
 yet the compression engines still had the split bit set under Linux.
 Returned to fastboot with the same slot and retry counts.
+
+03:27:51  test17, DSI selection and single-engine compression
+4a52675404d925774072149de9753ae1fbbec5605bb79cd08871ccdfe255e144
+Read back 0x00010100 for the two DSI routes and mode 4 for compression.
+Keeping vblank events active gave 360 frames for each eye on each pass.
+Both lenses remained dark. Both OLED requests and GPIO 25 stayed low.
+The shutdown commands timed out on both sides. Returned to fastboot
+with unchanged slot and retry counts.
+
+03:30:16  test18, allow clock lane idle and send sleep commands earlier
+d49c3368cb3ab186bc1925cbf9426f8dfd277fd960cd9fae5244c96816a6b5e2
+This diagnostic build also read the DCS power mode over each panel link.
+Both panels replied with 0x08 after reset and 0x1c after display-on,
+on both passes. The wearer saw both pictures upside down in the correct eyes.
+Pass 1 off, frames 360 360
+Pass 2 off, frames 360 360
+GPIO 5 and 133 (panel requests) and 25 (shared supply enable) were
+high during both pictures, low in the gap, and low at the end.
+Both reset pins and the 1.8 V and 3.3 V switches finished low.
+No sleep command timeout. One pclk1_clk_src update warning at startup.
+Returned to fastboot with unchanged slot and retry counts.
+
+03:35:10  test19, native panel rotation, no diagnostic power mode reads
+277aff3433a2bfe16f2a20d03bbb19cbdfd09b61fa987b354bbc406f8b944dd3
+Both connectors reported Upside Down. The test requested a 180-degree
+rotation on both primary planes. The wearer confirmed the corrected picture.
+Output 1 connector 36 CRTC 88 plane 40 clock 218655 kHz
+Output 2 connector 39 CRTC 90 plane 46 clock 218655 kHz
+Both panels passed the atomic check
+Pass 1 off, frames 360 360
+Pass 2 off, frames 360 360
+Both display cycles passed
+
+Sample           Both outputs     GPIO 5, 133 and 25
+Before           disabled         low
+First picture    enabled          high
+Gap              disabled         low
+Second picture   enabled          high
+After            disabled         low
+
+Both reset pins (8 and 9) and both supply switches (35 and 36) ended low.
+Both display engines were inactive. All four panel supplies had no users.
+No pixel clock update warning or sleep command timeout in this run.
+MSM logged a deprecated workqueue warning for vblank_ctrl_worker.
+The GPU was disabled. The CPU drew each test picture once.
+Returned to fastboot with unchanged slot and retry counts.

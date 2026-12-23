@@ -38,8 +38,8 @@ draws into the picture buffer the bootloader left running.
 The standard test runs from memory and starts a command prompt over a USB cable.
 It leaves the native display driver and internal storage disabled.
 The [experimental Samsung PVT image](samsung-display.md#linux-control-of-both-screens)
-tests whether Linux can take over both screens. Keep the standard image
-available for recovery.
+lets Linux start, stop and restart both screens from the USB prompt.
+Keep the standard image available for recovery.
 Use a trusted test computer. Anyone connected to this USB console has a root
 shell without a password. The test system does not start a network service.
 
@@ -147,9 +147,8 @@ Volume Down and Power until the menu appeared. We reconnected USB and loaded
 the same temporary image from the computer. Linux saw all eight CPU cores
 and recorded both the press and release of the power button. The USB shell
 returned the headset to fastboot with the same slot and retry counts.
-We skipped the third run. Booting Horizon again and recovering from a frozen
-kernel remain untested. We also [compared the Samsung display settings](samsung-display.md)
-offline. The RAM test still leaves the screens alone.
+We skipped the third run. We have since recovered the boot menu after a
+display test crashed. We still need to confirm Horizon reaches its home screen.
 
 For this PVT unit, the computer used Android's mkbootimg and unpack_bootimg
 34.0.5 plus magiskboot 28.1 on PATH to build and verify the temporary image.

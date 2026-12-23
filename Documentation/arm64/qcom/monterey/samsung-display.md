@@ -11,7 +11,7 @@ both links. Linux 7.2 displayed a different test picture in each lens.
 The bootloader left both screens running. Linux drew into the memory
 they were already reading. Looking through each lens confirmed an upright
 teal L on the left and an upright orange R on the right. Both arrows
-pointed up. We needed no software flip or eye swap.
+pointed up. The bootloader already rotated both pictures in hardware.
 
 In the [two RAM tests](pvt-sdc-display.txt), the CPU wrote and read back
 all 4,608,000 pixels, then restored and checked the original picture.
@@ -32,17 +32,35 @@ data in the reserved buffer starting at 0x9d400000. Each row contains
 The two hardware inputs read the halves in reverse order, so use the
 observed lens mapping when testing a new display setup.
 
-The Samsung panel driver and Snapdragon display driver stayed disabled.
-The next step is for Linux to start both screens itself, then put them
-to sleep and wake them. We still need to check graphics acceleration,
-brightness control and sharpness.
+The Samsung panel driver and Snapdragon display driver stayed disabled
+during this first test.
 
 ## Linux control of both screens
 
-Linux now finds two 1440 × 1600 screens on the Samsung PVT. It accepted
-both at 72 Hz together in a [check on the headset](pvt-sdc-native-display.txt).
-That check leaves both screens off. Linux reported both display engines
-inactive and both panel reset lines low.
+On the Samsung PVT, Linux can start both 1440 × 1600 displays at 72 Hz,
+turn them off and start them again. The [headset log](pvt-sdc-native-display.txt)
+records each attempt. The first visible pictures were upside down in the
+correct eyes. The bootloader set bits 13 and 14 in both display pipes
+(0x80006000), reversing both axes. The native test initially did neither.
+
+A running frame counter alone didn't mean the OLEDs lit up. In test17
+each controller counted 360 frames in five seconds while both lenses
+stayed dark. Neither panel had requested power. In test18 we let the DSI
+clock stop between transfers and sent the sleep commands before stopping
+video. Both panels requested power and the shared supply switched on,
+off and back on. The sleep commands completed on both sides.
+
+In test19 both connectors reported their mounting as `Upside Down`.
+The [test program](../../../../tools/testing/overpressure/monterey/display/cycle-panels.c)
+asked the display hardware to rotate each picture by 180 degrees.
+The wearer confirmed the upright L on the left and R on the right.
+Both eyes counted 360 refreshes in each five-second run. Power requests
+and the shared supply enable went low between runs and after the test.
+Both display engines ended inactive. This worked without the extra power
+status reads in test18.
+
+The CPU drew each picture once. Graphics acceleration, brightness control,
+sharpness and longer tests with both panels running are still ahead.
 
 ### Why the order matters
 
@@ -88,7 +106,7 @@ make -j4 Image.gz modules
 make CHECK_DTBS=y qcom/msm8998-oculus-monterey-pvt-sdc-panels.dtb
 "$testdir/ramdisk.sh" "$KBUILD_OUTPUT" "$busybox" > "$KBUILD_OUTPUT/monterey.cpio.gz"
 "$testdir/run.sh" "$KBUILD_OUTPUT" "$busybox"
-"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-panels "$KBUILD_OUTPUT/monterey-pvt-sdc-test14-panels.img"
+"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-panels "$KBUILD_OUTPUT/monterey-pvt-sdc-test19.img"
 ```
 
 On a fresh boot of this experimental image, run `load-panels` once
@@ -102,7 +120,8 @@ After a successful check, `cycle-panels` requests both pictures for
 five seconds and switches both outputs off for three seconds, twice.
 It checks the frame counters and that both outputs stop. A person still
 needs to check both lenses for the right picture and a dark interval.
-The pictures and times belong to the test program.
+The pictures and times belong to the test program. Run
+`return-to-fastboot` when done.
 
 ## Two screens in QEMU
 
@@ -188,8 +207,8 @@ panel that the running driver selected before using any startup commands.
 | Frame sync inputs | GPIO 10 and 11 |
 | Shared supplies | GPIO 35 for 1.8 V and GPIO 36 for 3.3 V |
 
-The panel commands also flip the image horizontally. Check left and right
-with distinct patterns before assuming which cable serves which eye.
+Keep the horizontal flip in the Samsung startup commands. The bootloader
+also rotates the image sent to each panel by 180 degrees.
 
 ## Shared screen power on Linux 7.2
 
