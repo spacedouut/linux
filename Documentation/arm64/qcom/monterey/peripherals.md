@@ -1,15 +1,15 @@
 # Quest 1 radios, sound and controls
 
-Start with **the volume buttons**. We can test them before we have sound
-or any more firmware. Then bring up Bluetooth and Wi-Fi one at a time.
+The [radio test](#radio-results) reached a Wi-Fi router while Bluetooth was scanning.
+The volume buttons can be tested independently of sound.
 For the wear sensor we need a way to talk to the headset’s sensor controller.
 For sound we need both Qualcomm’s audio processor and the C-Media chip.
 
-This is a plan for the Samsung [PVT](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-pvt-sdc.dts#L16) (0x0e).
+These notes cover the Samsung [PVT](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-pvt-sdc.dts#L16) (0x0e).
 The [4.4 capture](live-fdt.dts) came from a [PVT B](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-pvt-b-sdc.dts#L16)
 (0x0c). Both inherit [Meta’s DVT changes](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-dvt.dtsi#L14).
-The 4.4 driver bindings confirm which drivers attached on PVT B. None of
-these features has passed a 7.2 hardware test yet.
+The 4.4 driver bindings confirm which drivers attached on PVT B. The
+7.2 results below apply to Samsung PVT only.
 
 ## What to collect
 
@@ -51,8 +51,9 @@ turn the two volume events into mixer changes.
 
 ## Bluetooth and Wi-Fi
 
-Both use the **WCN3990**. Linux already has drivers for each half. The first
-job is to get the shared power supplies and firmware right.
+Both use the **WCN3990**. The [Samsung PVT radio board](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-sdc-radios.dts)
+enables the serial port, Wi-Fi and modem. Storage, the GPU and the display
+drivers stay off. The normal test boards are unchanged.
 
 Meta [warns that moving the modem memory breaks both](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-reserved-memory.dtsi#L41).
 [Monterey already reserves](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey.dtsi#L256)
@@ -64,27 +65,27 @@ with the [7.2 example](../../../../arch/arm64/boot/dts/qcom/msm8998-mtp.dts#L35)
 Both radios use L7, L17 and L25 and the RF clock. Wi-Fi also uses L5.
 Meta’s [Bluetooth power driver](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/bluetooth/bluetooth-power.c#L562)
 requests power from S3, S5 and the BOB regulator’s first control pin.
-The 7.2 example uses S4 for I/O. Check how those connections and voltages
-map to the Quest before enabling either radio.
-Test that turning one off leaves the other working.
+The test board uses Meta’s S3 vote. S5 feeds L7 and BOB feeds L25 through
+the regulator tree. Linux shares the RF clock vote between the two radios.
+The BOB control pin still needs checking.
 
 ### Bluetooth
 
-Bluetooth talks over a serial port. Use `blsp1_uart3` at `0xc171000`
-with flow control on GPIOs 45–48.
-[UART2 belongs to SyncBoss](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1.dtsi#L1086). Add the
-`qcom,wcn3990-bt` child and enable networking, Bluetooth, serial device
-support (`SERIAL_DEV_BUS`) and `BT_HCIUART_QCA`. The [Qualcomm driver](../../../../drivers/bluetooth/btqca.c#L818)
-selects `qca/crbtfw*.tlv` and `qca/crnv*.bin` by controller version.
+Bluetooth uses `blsp1_uart3` at `0xc171000` with flow control on GPIOs
+45–48. [UART2 belongs to SyncBoss](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1.dtsi#L1086).
+The 4.4 PVT B boot log records controller version `0x02140201`, a switch
+to 3,000,000 baud and downloads of `qca/crbtfw21.tlv` and `qca/crnv21.bin`.
+The [7.2 driver](../../../../drivers/bluetooth/btqca.c#L818) selects files
+by the version it actually sees.
 
-First check that Linux reads the controller version and a valid, stable
-address. Then use BlueZ to pair a known accessory and reconnect after a
-power cycle. That tests ordinary Bluetooth. Touch tracking is separate.
+Check for a stable, valid controller address before pairing. Keep addresses
+private. Pair a known accessory and reconnect after a power cycle to test
+ordinary Bluetooth. Touch tracking is separate.
 
 ### Wi-Fi
 
 Wi-Fi talks to firmware running on a separate processor inside the Snapdragon.
-We need that processor to answer before Linux can find a network.
+The modem processor must answer before Linux can find a network.
 
 The [4.4 tree](live-fdt.dts#L4294) disables its ath10k node. Meta uses
 [ICNSS](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/soc/qcom/icnss.c#L1502) and the
@@ -92,18 +93,141 @@ The [4.4 tree](live-fdt.dts#L4294) disables its ath10k node. Meta uses
 On 7.2 use [the integrated Wi-Fi node](../../../../arch/arm64/boot/dts/qcom/msm8998.dtsi#L4283)
 and `ATH10K_SNOC`.
 
-1. Bring up the [modem processor](../../../../drivers/remoteproc/qcom_q6v5_mss.c#L2376)
-   with `QCOM_Q6V5_MSS`, SMP2P, GLINK over shared memory and QRTR.
-   Check for `mba.mbn`, `modem.mdt` and the WLAN firmware service.
-   If that service never appears, fix processor startup and messaging first.
-2. Check the [chip and board IDs](../../../../drivers/net/wireless/ath/ath10k/qmi.c#L862)
-   and firmware requests. Linux looks in `ath10k/WCN3990/hw1.0/` for
-   matching `board-2.bin` data or `board.bin` and a supported
-   [firmware-N.bin](../../../../drivers/net/wireless/ath/ath10k/core.c#L2205).
-   Verify the board data matches the Quest antennas before transmitting.
-3. Check that the interface appears, then use NetworkManager to join a
-   known network, get an address and transfer data. Repeat with Bluetooth
-   active and check for disconnects or memory faults.
+The [startup script](../../../../tools/testing/overpressure/monterey/start-wifi.sh)
+checks three services before starting the [modem processor](../../../../drivers/remoteproc/qcom_q6v5_mss.c#L2376).
+`rmtfs -r` serves blank files in RAM (14), `tqftpserv` supplies the Wi-Fi
+firmware (4096) and `diag-router` handles diagnostics (4097). Without the
+last service the modem watchdog fired after 61 seconds and twice more at
+32-second intervals. Recovery also logged a memory access fault. The
+[MSM8998 Wi-Fi discussion](https://gitlab.com/msm8998-mainline/linux/-/issues/26)
+suggested checking diagnostics. The test now stops at a modem crash.
+
+### Radio results
+
+These tests used temporary boots with internal storage disabled.
+
+* **Wi-Fi** joined a 5 GHz WPA2 network on test38, got an address by DHCP
+  and reached the router. With diagnostics running, all 26 pings with
+  Bluetooth scanning arrived, then all 26 with Wi-Fi power saving on.
+  All 36 larger pings (1,400 bytes each) arrived while Bluetooth switched
+  off and on. Linux chose a random Wi-Fi address at startup.
+* **Factory Wi-Fi address** matched Horizon on two test40 RAM boots.
+  We checked the Wi-Fi service’s factory address against the headset’s
+  own MAC field in `dumpsys wifi` with randomization off. Linux reported
+  the same value for the radio and `wlan0` before and after passive scans
+  (33 and 35 access points). It also survived an interface restart on the
+  second boot. Both boots ended in fastboot with unchanged slot state.
+  These scans did not require joining a network.
+* **Reconnecting** failed on test38. Removing a key took three seconds
+  and the modem crashed. We tested test39 with the separate
+  [Snapdragon driver fix](https://github.com/spacedouut/linux/pull/6)
+  at `5d4f084a15fc`, based on [Michael Auer’s WCN3990 series](https://lore.kernel.org/linux-wireless/20261210205251.1753951-1-mick@yoxcu.de/).
+  The four disconnect commands returned in 0.16–0.22 seconds. All four
+  reconnects to the 5 GHz WPA2 network succeeded and all 20 router pings
+  returned. One round ran with Bluetooth scanning. We also cancelled a
+  scan and a connection during authentication and left Wi-Fi disconnected
+  for over a minute before the last retry. The modem stayed up through
+  shutdown of both radios. There were no key timeouts or memory faults.
+* **Bluetooth** used the test headset’s own address. Disabling the serial
+  sleep handshake on both ends kept the controller responsive after idle.
+  Check idle power use and pair a real accessory before calling it ready.
+  Touch controllers require separate tests.
+* **Both together** on test39 saw 38 Wi-Fi access points and 350 Bluetooth
+  Low Energy reports in the first scan. After three Bluetooth power cycles
+  and three Wi-Fi interface cycles, the next scan saw 36 and 295. Reports
+  can repeat. At 100 seconds the modem was still running, with no crash or
+  memory fault in the log.
+
+### Radio RAM test
+
+Use an ARM64 BusyBox and the [same host tools](README.md) as the other
+RAM tests. Run from the kernel root with a fresh output directory.
+
+```sh
+umask 077
+export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+export KBUILD_OUTPUT="$PWD/../out/radios"
+testdir=tools/testing/overpressure/monterey
+mkdir -p "$KBUILD_OUTPUT"
+grep -v '^CONFIG_LOCALVERSION=' arch/arm64/configs/monterey.config > "$KBUILD_OUTPUT/fragment"
+cat "$testdir/radios.config" >> "$KBUILD_OUTPUT/fragment"
+make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/fragment" alldefconfig
+make -j4 Image.gz modules
+make CHECK_DTBS=y qcom/msm8998-oculus-monterey-pvt-sdc-radios.dtb
+"$testdir/run.sh" "$KBUILD_OUTPUT" "$busybox"
+"$testdir/ramdisk.sh" "$KBUILD_OUTPUT" "$busybox" > "$KBUILD_OUTPUT/monterey.cpio.gz"
+"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-radios "$KBUILD_OUTPUT/radios.img"
+```
+
+Set these optional variables before running the scripts. Keep the inputs
+and the finished image private and outside Git.
+
+* `RADIO_SYSROOT` points to an extracted ARM64 Ubuntu 26.04 tree. Include
+  BlueZ’s `btmgmt`, `iw`, `wpa_supplicant`, `wpa_cli`, `qrtr-lookup`, `rmtfs`,
+  `tqftpserv` and the libraries listed in [ramdisk.sh](../../../../tools/testing/overpressure/monterey/ramdisk.sh).
+  Build [diag-router](https://github.com/linux-msm/diag/tree/23c12c167e93215853af4e59c021551767f6fec8)
+  for ARM64 with libqrtr and `make HAVE_LIBUDEV=0 diag-router`. Put it in
+  `usr/bin/`. QEMU checks module loading, tool startup and USB loopback.
+  It omits the firmware and cannot exercise the physical radios.
+* `RADIO_FIRMWARE` points to an uncompressed firmware directory. For
+  Bluetooth supply `qca/crbtfw21.tlv` and `qca/crnv21.bin`. For Wi-Fi add
+  `regulatory.db` and `regulatory.db.p7s` at the root. Put `mba.mbn`,
+  `modem.mdt`, its matching `modem.bNN` segments and `wlanmdsp.mbn` in
+  `qcom/monterey/`. Put Ubuntu’s `firmware-5.bin` and the Quest’s
+  `bdwlan.bin` (as `board.bin`) in `ath10k/WCN3990/hw1.0/`. The 4.4 log
+  confirms the board file name. The [packer](../../../../tools/testing/overpressure/monterey/radio-files.py)
+  checks segment sizes and reserved memory. Verify board data separately.
+* `RADIO_BT_ADDRESS` points to a text file with the **target** headset’s
+  own Bluetooth address in colon-separated hexadecimal. The packer adds
+  it to a temporary copy of the device tree. Never use another unit’s address.
+* `RADIO_WIFI_ADDRESS` points to a separate file in the same format with
+  the **target** headset’s factory Wi-Fi address. Use the device MAC from
+  Horizon. Avoid the access point’s BSSID and randomized network addresses.
+  Keep the files and image readable only by their owner. The packer writes
+  Wi-Fi bytes in the order shown and Bluetooth bytes in reverse order.
+  Without the Wi-Fi file, this headset gets a random address at startup.
+
+The [driver](../../../../drivers/net/wireless/ath/ath10k/core.c#L3452)
+reads `local-mac-address` from the temporary tree. The [binding update](https://github.com/spacedouut/linux/pull/8)
+allows the standard six-byte value. To check privately after `start-wifi`,
+compare `/sys/class/ieee80211/phy0/macaddress` and
+`/sys/class/net/wlan0/address` with the factory value. Repeat after
+rebooting the same image. Never publish the output or reuse a personalized
+image on a second headset.
+
+At the USB prompt, run `load-radio bt`, wait for the firmware download and
+check the address privately with `btmgmt info`. Enable Low Energy before
+powering on with `btmgmt -i 0 le on` and `btmgmt -i 0 power on`. Use
+`timeout 8 btmgmt -i 0 find -l` for a short scan.
+
+`load-radio wifi` alone leaves the modem offline. Run `start-wifi` to load
+the drivers, start the services and wait for `wlan0`. Run `ip link set wlan0 up`
+and `iw dev wlan0 scan passive`. No network is selected automatically.
+Provide network settings privately in RAM for an association test. Keep
+scan output and network identifiers out of public logs. Check for modem
+crashes and memory faults in `dmesg` and use `return-to-fastboot` to finish.
+
+### Repeat the Wi-Fi disconnect test
+
+Use the radio image with the [WCN3990 fix](https://github.com/spacedouut/linux/pull/6).
+Start `wpa_supplicant` with its control socket in `/tmp/wpa`. Join a known
+network, get a DHCP lease and confirm the router responds to pings. Keep
+the lease during the test. Run these commands from the USB console.
+
+```sh
+wifi() { wpa_cli -p /tmp/wpa -i wlan0 "$@"; }
+wifi status | grep '^wpa_state='
+wifi disconnect
+sleep 5
+wifi status | grep '^wpa_state='
+cat /sys/class/remoteproc/remoteproc0/state
+```
+
+Expect `COMPLETED`, then `DISCONNECTED` with the modem still `running`.
+Stop if the modem crashed. Otherwise run `wifi reconnect`, wait for
+`COMPLETED` again and ping the router five times. Repeat while Bluetooth
+is scanning. Check the kernel log for key removal timeouts, modem crashes
+and memory faults after each round.
 
 ## Speakers, microphone and headphones
 

@@ -37,6 +37,16 @@ if [ -x /test-usb ]; then
 	if [ -f /arm_smmu.ko ]; then
 		insmod /arm_smmu.ko || fail "SMMU module"
 	fi
+	if [ -x /bin/load-radio ]; then
+		load-radio bt || fail "Bluetooth modules"
+		load-radio wifi || fail "Wi-Fi modules"
+		if [ -x /bin/btmgmt ]; then
+			btmgmt --version || fail "btmgmt"
+			iw --version || fail "iw"
+			wpa_supplicant -v || fail "wpa_supplicant"
+		fi
+		echo "Monterey radio modules loaded"
+	fi
 	if [ -f /display/msm.ko ]; then
 		for module in mdt_loader ubwc_config drm_exec drm_gpuvm gpu-sched msm; do
 			insmod "/display/$module.ko" || fail "$module module"

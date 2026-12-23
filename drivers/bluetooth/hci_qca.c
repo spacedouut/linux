@@ -139,6 +139,7 @@ struct qca_dump_size {
 } __packed;
 
 struct qca_data {
+	bool no_ibs;
 	struct hci_uart *hu;
 	struct sk_buff *rx_skb;
 	struct sk_buff_head txq;
@@ -609,6 +610,7 @@ static int qca_open(struct hci_uart *hu)
 	init_waitqueue_head(&qca->suspend_wait_q);
 
 	qca->hu = hu;
+	qca->no_ibs = qca_no_ibs(qca_soc_type(hu));
 	init_completion(&qca->drop_ev_comp);
 
 	/* Assume we start with both sides asleep -- extra wakes OK */
@@ -917,7 +919,7 @@ static int qca_enqueue(struct hci_uart *hu, struct sk_buff *skb)
 	 * Out-Of-Band(GPIOs control) sleep is selected.
 	 * Don't wake the device up when suspending.
 	 */
-	if (test_bit(QCA_IBS_DISABLED, &qca->flags) ||
+	if (qca->no_ibs || test_bit(QCA_IBS_DISABLED, &qca->flags) ||
 	    test_bit(QCA_SUSPENDING, &qca->flags)) {
 		skb_queue_tail(&qca->txq, skb);
 		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
@@ -2670,10 +2672,8 @@ static int __maybe_unused qca_suspend(struct device *dev)
 
 	set_bit(QCA_SUSPENDING, &qca->flags);
 
-	/* if BT SoC is running with default firmware then it does not
-	 * support in-band sleep
-	 */
-	if (test_bit(QCA_ROM_FW, &qca->flags))
+	/* Plain H4 and unpatched controllers have no sleep handshake. */
+	if (qca->no_ibs || test_bit(QCA_ROM_FW, &qca->flags))
 		return 0;
 
 	/* During SSR after memory dump collection, controller will be

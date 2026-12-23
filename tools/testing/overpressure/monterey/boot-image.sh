@@ -3,7 +3,8 @@
 # Build the temporary Android v0 image for a Samsung Quest 1. No device I/O.
 set -euo pipefail
 if [[ $# != 3 ]]; then
-	echo "Usage: $0 kernel-output pvt-sdc|pvt-b-sdc|pvt-sdc-panels|pvt-sdc-gpu output.img" >&2
+	echo "Usage: $0 kernel-output board output.img" >&2
+	echo "Boards: pvt-sdc, pvt-b-sdc, pvt-sdc-panels, pvt-sdc-gpu, pvt-sdc-radios" >&2
 	exit 2
 fi
 here=$(dirname "$(realpath "$0")")
@@ -12,6 +13,13 @@ dtb="$boot/dts/qcom/msm8998-oculus-monterey"
 case "$2" in
 	pvt-sdc) dtb="$dtb-pvt-sdc.dtb"; args=(--pvt-sdc) ;;
 	pvt-b-sdc) dtb="$dtb.dtb"; args=() ;;
+	pvt-sdc-radios)
+		dtb="$dtb-$2.dtb"
+		args=(--pvt-sdc --radios)
+		for option in BT_HCIUART ATH10K_SNOC QCOM_Q6V5_MSS ARM_SMMU; do
+			grep -qx "CONFIG_$option=m" "$1/.config" || exit 1
+		done
+		;;
 	pvt-sdc-panels|pvt-sdc-gpu)
 		dtb="$dtb-$2.dtb"
 		args=(--pvt-sdc --panels)
@@ -33,6 +41,44 @@ esac
 "$here/check-board.py" "${args[@]}" "$dtb"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# Patch only the private copy. The two radios use opposite byte orders.
+if [[ $2 == pvt-sdc-radios && -n ${RADIO_BT_ADDRESS:-}${RADIO_WIFI_ADDRESS:-} ]]; then
+	umask 077
+	python3 - "$dtb" "$work/radios.dtb" "${RADIO_BT_ADDRESS:-}" "${RADIO_WIFI_ADDRESS:-}" <<'PY_ADDR'
+from pathlib import Path
+import re
+import sys
+
+import libfdt
+
+
+def address(path, radio):
+    value = Path(path).read_text().strip()
+    if not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", value):
+        sys.exit(f"Expected the test headset's {radio} address")
+    raw = bytes.fromhex(value.replace(":", ""))
+    if len(set(raw)) == 1 or raw == bytes.fromhex("020000000000"):
+        sys.exit(f"Refusing a placeholder {radio} address")
+    return raw
+
+
+source, dest, bt, wifi = sys.argv[1:]
+tree = libfdt.Fdt(Path(source).read_bytes())
+tree.resize(tree.totalsize() + 256)
+if bt:
+    node = tree.path_offset("/soc@0/serial@c171000/bluetooth")
+    tree.setprop(node, "local-bd-address", address(bt, "Bluetooth")[::-1])
+if wifi:
+    raw = address(wifi, "Wi-Fi")
+    if raw[0] & 3:
+        sys.exit("Expected a globally assigned unicast Wi-Fi address")
+    node = tree.path_offset("/soc@0/wifi@18800000")
+    tree.setprop(node, "local-mac-address", raw)
+tree.pack()
+Path(dest).write_bytes(tree.as_bytearray())
+PY_ADDR
+	dtb="$work/radios.dtb"
+fi
 gzip -dc "$boot/Image.gz" | cmp - "$boot/Image"
 gzip -t "$1/monterey.cpio.gz"
 cat "$boot/Image.gz" "$dtb" > "$work/kernel"

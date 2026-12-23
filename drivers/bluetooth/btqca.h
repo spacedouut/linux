@@ -5,6 +5,8 @@
  *  Copyright (c) 2015 The Linux Foundation. All rights reserved.
  */
 
+#include <linux/of.h>
+
 #define EDL_PATCH_CMD_OPCODE		0xFC00
 #define EDL_NVM_ACCESS_OPCODE		0xFC0B
 #define EDL_WRITE_BD_ADDR_OPCODE	0xFC14
@@ -159,6 +161,14 @@ enum qca_btsoc_type {
 	QCA_WCN6855,
 	QCA_WCN7850,
 };
+
+/* The Quest 1 WCN3990 stops answering commands after UART idle.
+ * Both ends must agree on plain H4 when downloading the NVM settings.
+ */
+static inline bool qca_no_ibs(enum qca_btsoc_type type)
+{
+	return type == QCA_WCN3990 && of_machine_is_compatible("oculus,monterey");
+}
 
 #if IS_ENABLED(CONFIG_BT_QCA)
 

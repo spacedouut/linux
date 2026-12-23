@@ -51,6 +51,36 @@ def check_memory(reference, board):
     print(f"All {len(required)} fixed 4.4 memory ranges covered without overlaps")
 
 
+def check_radios(reference, board, enabled):
+    soc = "/soc@0/"
+    uart = board.path_offset(soc + "serial@c171000")
+    wifi = board.path_offset(soc + "wifi@18800000")
+    mss = board.path_offset(soc + "remoteproc@4080000")
+    for node in (uart, wifi, mss):
+        if prop(board, node, "status") != (b"okay\0" if enabled else b"disabled\0"):
+            sys.exit(f"Unexpected radio state for {board.get_name(node)}")
+    if not enabled:
+        return
+
+    bt = board.subnode_offset(uart, "bluetooth")
+    if (board.getprop(bt, "compatible").as_str() != "qcom,wcn3990-bt"
+            or board.getprop(bt, "clocks") != board.getprop(wifi, "clocks")):
+        sys.exit("Check WCN3990 type and shared RF clock")
+    for bt_rail, wifi_rail in (("vddxo", "vdd-1.8-xo"), ("vddrf", "vdd-1.3-rfa"),
+                               ("vddch0", "vdd-3.3-ch0")):
+        if board.getprop(bt, bt_rail + "-supply") != board.getprop(wifi, wifi_rail + "-supply"):
+            sys.exit(f"Bluetooth and Wi-Fi must share {bt_rail}")
+    old = reference.path_offset("/soc/qcom,icnss@18800000")
+    msa_size = reference.getprop(old, "qcom,wlan-msa-memory").as_uint32()
+    for node, base, size in ((wifi, 0x95700000, msa_size),
+                             (board.subnode_offset(mss, "mba"), 0x8b900000, 0x200000),
+                             (board.subnode_offset(mss, "mpss"), 0x8cc00000, 0x3000000)):
+        region = board.node_offset_by_phandle(board.getprop(node, "memory-region").as_uint32())
+        if prop(board, region, "reg") != struct.pack(">QQ", base, size) or prop(board, region, "no-map") != b"":
+            sys.exit(f"Unexpected radio reservation for {board.get_name(node)}")
+    print("WCN3990 shared supplies, RF clock and firmware reservations checked")
+
+
 def check_gpu(reference, board, enabled):
     gpu = board.path_offset("/soc@0/gpu@5000000")
     if prop(board, gpu, "status") != (b"okay\0" if enabled else b"disabled\0"):
@@ -277,7 +307,10 @@ def main():
                         help="expect Samsung PVT instead of PVT B")
     parser.add_argument("--panels", action="store_true", help="expect native Samsung display")
     parser.add_argument("--gpu", action="store_true", help="expect native Adreno 540")
+    parser.add_argument("--radios", action="store_true", help="expect the Samsung PVT WCN3990 test")
     args = parser.parse_args()
+    if args.radios and (not args.pvt_sdc or args.panels):
+        parser.error("Radio tests require the standalone --pvt-sdc board")
     if args.gpu and not args.panels:
         parser.error("GPU tests require --panels")
     if args.panels and not args.pvt_sdc:
@@ -292,6 +325,7 @@ def main():
         if reference.getprop(0, key) != board.getprop(0, key):
             sys.exit(f"{key} differs from the selected board")
     check_memory(reference, board)
+    check_radios(reference, board, args.radios)
     check_gpu(reference, board, args.gpu)
     check_display(board, args.panels)
     check_battery(board)
