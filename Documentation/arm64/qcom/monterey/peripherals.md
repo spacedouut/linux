@@ -2,7 +2,7 @@
 
 The [radio test](#radio-results) reached a Wi-Fi router while Bluetooth was scanning.
 The volume buttons can be tested independently of sound.
-For the wear sensor we need a way to talk to the headset’s sensor controller.
+The [wear sensor](#wear-sensor) reports changes through the SyncBoss sensor hub.
 For sound we need both Qualcomm’s audio processor and the C-Media chip.
 
 These notes cover the Samsung [PVT](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-pvt-sdc.dts#L16) (0x0e).
@@ -22,7 +22,7 @@ copies of the required firmware while internal storage stays disabled.
 | --- | --- |
 | Radios | The running firmware build, modem loader and image, WLAN chip and board IDs, matching board data, Bluetooth ROM version and patch names |
 | Sound | `adsp.mdt` and its segments, `CM710X.bin` with this capitalization, ALSA card name, mixer settings and audio profiles for speakers, headphones and capture |
-| Wear sensor | The four `PROX_PS_*` files below from the **target headset itself**. The reference can tell us where to look. |
+| Wear sensor | The four [calibration files](#sensor-ram-test) from the **target headset itself**. |
 
 Record names and hashes by board revision. For split Qualcomm images keep
 the matching `.bNN` files together with each `.mdt`. Check what 7.2 requests
@@ -401,24 +401,162 @@ selection in the ALSA profiles and session manager.
 
 [Meta disables the direct CM36687 connection](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-dvt.dtsi#L65)
 and [enables proximity on SyncBoss](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-dvt.dtsi#L254).
-Linux 7.2 needs a driver to talk to that controller. It also handles motion
-data, so we can reuse the communication code for tracking.
+The [Linux driver](../../../../drivers/iio/imu/oculus-syncboss.c)
+reports wear changes and [head movement](#head-rotation) through the Industrial I/O
+(IIO) interface. A value of 1 means covered and 0 means clear. The
+driver waits for a real reading before reporting either. The decision
+to put the headset to sleep belongs to userspace.
 
-1. Bring up [SPI 12](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1.dtsi#L1040) (`blsp2_spi6`, CS0, mode 3,
-   up to 8 MHz), reset GPIO 126, time sync 10 and wake 119. L28 also feeds
-   the microphone. Keep both consumers on the same regulator. Use the
-   firmware already on the controller. `syncboss.bin` belongs to the flash
-   programmer and can stay out of the test image.
-2. Check packet lengths, headers and checksums. Load the target’s
-   [calibration](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/staging/oculus/mcu/syncboss/syncboss_spi.c#L241)
-   from `PROX_PS_CAL_VERSION`, `PROX_PS_CANC`, `PROX_PS_THDL` and
-   `PROX_PS_THDH`. Follow [Meta’s sequence](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/staging/oculus/mcu/syncboss/syncboss_spi.c#L1381).
-   Send version and thresholds as subtypes 212 and 205 of message 3,
-   then enable with 203. Disable with 204.
-3. Watch for [message 207](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/staging/oculus/mcu/syncboss/syncboss_spi.c#L982)
-   with sequence zero. Its first data byte reports covered or clear.
-   [System up and down](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/staging/oculus/include/uapi/linux/syncboss.h#L55)
-   are separate events. With the displays off, cover and uncover several
-   times, then retry while toggling microphone capture. Check for one
-   transition each way. Expose proximity through Linux’s sensor interface
-   and leave the decision to blank the screens to userspace.
+On test45 the sensor started clear. Covering it three times produced
+exactly three covered and three clear events, in order. On a second
+boot, putting the headset on and taking it off produced a single pair
+of events 7.9 seconds apart. A muted microphone stream ran for eight
+seconds through a driver unload and reload. The hub went into reset,
+the microphone kept power, and the sensor came back clear.
+
+The wearer saw the boot logo during that test. The updated RAM image
+[clears the boot picture](samsung-display.md#first-picture-on-the-headset)
+on startup. Linux verified the black pixels and the wearer confirmed
+both lenses were black. The panels remain powered.
+
+### How SyncBoss starts
+
+The [sensor board](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-sdc-sensors.dts)
+uses [SPI 12](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1.dtsi#L1040),
+chip select 0, mode 3, at 8 MHz. Horizon on Samsung PVT reported
+248-byte transfers. The driver polls every 10 ms for wear alone.
+When motion is enabled it requests the same 1 ms interval as Horizon.
+
+The hub runs its existing firmware. This test never loads the flash
+programmer or supplies `syncboss.bin`.
+
+* The base board reserves GPIOs 81–84, which blocked SPI 12. Only the
+  sensor board releases these pins. Keep GPIOs 0–3 reserved.
+* With the unused UART and programming pins pulled down, the hub stayed
+  asleep after reset. With [Meta’s idle pin settings](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1.dtsi#L951)
+  GPIO 119 went high after the driver released reset on GPIO 126.
+* The driver checks the header, checksum and packet boundaries before
+  accepting a reading. Following [Meta’s sequence](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/staging/oculus/mcu/syncboss/syncboss_spi.c#L1381),
+  message 3 carries the calibration version (212) and thresholds (205).
+  Commands 203 and 204 enable and disable the sensor. Only
+  [message 207 with sequence zero](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/staging/oculus/mcu/syncboss/syncboss_spi.c#L982)
+  supplies the wear state. Other messages include tracking data and
+  wake reasons.
+
+### Sensor RAM test
+
+Use the [audio RAM test](#audio-ram-test) setup, including its private
+audio firmware. Set `PROX_CAL` to a private directory containing the
+target headset’s decimal `PROX_PS_CAL_VERSION`, `PROX_PS_CANC`,
+`PROX_PS_THDL` and `PROX_PS_THDH` files. On the test unit Horizon links
+these from `/vendor/firmware` to `/persist`. Keep them and the resulting
+image private. Never copy calibration between headsets.
+
+For test45 the Android shell could not read the files directly. Its
+kernel log showed three matching sets of thresholds and cancellation
+values. It omitted the version. We used the [4.4 driver’s initial value
+of 1](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/staging/oculus/mcu/syncboss/syncboss_spi.c#L126).
+The actual version on this unit remains unverified. The Linux driver
+requires all four inputs and supplies no defaults.
+
+Use a fresh output directory. After setting the audio build variables,
+replace the commands starting at the configuration fragment with these.
+
+```sh
+grep -hv '^CONFIG_LOCALVERSION=' arch/arm64/configs/monterey.config "$testdir/audio.config" > "$KBUILD_OUTPUT/fragment"
+cat "$testdir/sensors.config" >> "$KBUILD_OUTPUT/fragment"
+make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/fragment" alldefconfig
+make -j4 Image.gz modules qcom/msm8998-oculus-monterey-pvt-sdc-sensors.dtb
+"$testdir/run.sh" "$KBUILD_OUTPUT" "$busybox"
+"$testdir/ramdisk.sh" "$KBUILD_OUTPUT" "$busybox" > "$KBUILD_OUTPUT/monterey.cpio.gz"
+"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-sensors "$KBUILD_OUTPUT/sensors.img"
+```
+
+Use a temporary boot on the matching Samsung PVT. Run
+`insmod /oculus-syncboss.ko` at the USB prompt. Find the IIO device
+whose `name` is `syncboss` under `/sys/bus/iio/devices` and check
+`in_proximity_raw`. Run `iio_event_monitor -a syncboss` and cover
+the sensor between the lenses for two seconds, then uncover it for
+two seconds. Repeat three times. Check for one rising and one falling
+event each time. Stop the monitor before unloading the module.
+The microphone and hub share L28. Try `load-audio` and
+`test-audio mic muted` while watching for changes. Finish with
+`return-to-fastboot`.
+
+## Head rotation
+
+On the Samsung PVT the wearer saw a row of dots stay in place when
+looking around. The view tracks turning, nodding and tilting. Leaning
+or walking needs the cameras. The test draws the same distant targets
+for each eye without lens correction. Yaw can drift over time.
+
+The [driver](../../../../drivers/iio/imu/oculus-syncboss.c) shares one
+SPI connection between the wear sensor and a second IIO device named
+`syncboss-imu`. The motion buffer starts and stops the accelerometer
+and gyroscope together. It leaves wear events running. On this headset
+ten successive starts and stops worked. There were no SPI errors or
+timeouts during the tests.
+
+### Reading the samples
+
+[Nicolas Riera’s Quest 1 notes](https://github.com/nicolas-riera/Quest1-SteamOS/blob/main/docs/syncboss-imu.md)
+describe the enable and disable commands and the units used by Meta’s
+library. The RAM test sends the commands directly. On this headset
+command 110 with sequence 1 received a zero status in reply 125.
+Command 111 stops the stream. Each sample arrived as message 80 with
+sequence zero and 36 bytes of little-endian data.
+
+| Offset | Contents |
+| --- | --- |
+| 0 | Microseconds on the hub clock, unsigned 64-bit |
+| 8 | Three single-precision acceleration values in g |
+| 20 | Three single-precision angular rates in degrees per second |
+| 32 | Four unused bytes in this test |
+
+The buffer contains six signed 32-bit values followed by a 64-bit
+timestamp in nanoseconds when all channels are selected. Multiply
+each reading by 0.000001 to get m/s² or rad/s. The driver aligns the
+newest sample in the first batch with its arrival on the host and
+keeps the hub’s sample spacing. That gives elapsed time for rotation.
+It does not synchronize the cameras. In a separate timing check,
+GPIO 10 rose about 72 times per second while message 224 arrived about
+30 times per second. Pairing those events one to one would be wrong.
+
+The [test app](../../../../tools/testing/overpressure/monterey/display/motion-view.c)
+maps the sensor axes to right, up and back as `(-Y, -X, -Z)` based on
+three hand movements. It measures the gyro offset while still, integrates
+the corrected rate into a quaternion and uses gravity to correct tilt.
+Only the view uses a short prediction to the middle of the refresh.
+
+### Repeating the test
+
+Build the [sensor RAM image](#sensor-ram-test) with the current
+`sensors.config` (test46). With `AUDIO_SYSROOT` set the QEMU check also
+runs `test-motion --simulate`. Boot from RAM, load `oculus-syncboss.ko`
+and leave the headset still on the desk for `test-motion --still`.
+The first half second lets the gyro settle. The next 2.5 seconds
+measure the offset. The last four seconds check drift. The offset
+stays in RAM and must be measured again after a reboot.
+
+Run `test-motion --view`, put the headset on while seated and look
+straight ahead. Once the amber and teal dots appear, look around
+gently. The picture should stay in place like marks on a wall. The
+test waits for two seconds of continuous wear before starting so
+a hand passing over the sensor during pickup does not trigger it.
+It clears the picture when the wearer takes the headset off or
+the test ends. Finish with `return-to-fastboot`.
+
+### Test46 results
+
+The motion sensor delivered about 994 samples per second. The first
+two desk tests each received 6,959 samples in seven seconds with no
+gaps longer than 1.5 ms. Corrected rotation drifted 0.04° and 0.05°
+over four seconds.
+
+The first view drew 780 times in eleven seconds. The wearer reported
+jitter and a scanning effect. The revised test reads both display
+counters and draws in the middle rows while the panels scan the outer
+rows. It also smooths the edges of the dots. The replay received 11,929
+samples in 12 seconds, with a longest interval of 1.007 ms. All 792
+updates in the eleven visible seconds finished in their drawing window.
+The wearer confirmed both the jitter and the scanning effect were gone.

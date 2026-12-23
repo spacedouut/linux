@@ -22,7 +22,15 @@ a static picture. We haven't measured the speed of drawing new frames.
 Use the Samsung PVT `test10-eyes` RAM image. The earlier test10 image
 has the same kernel version but lacks this command. At the USB prompt,
 run `show-eyes` for 15 seconds or `show-eyes 5` for five seconds.
-The allowed range is 1 to 90 seconds. Nothing draws automatically.
+The allowed range is 1 to 90 seconds. That image draws only on request.
+
+Starting with the revised test45, RAM images without native display
+control run `show-eyes --black` once at startup. This replaces the
+boot logo with black pixels so it does not stay on the OLEDs during
+USB tests. It leaves the displays powered. The regular pattern test
+restores whatever picture it found, including black. Check `dmesg`
+for the pixel readback result. If the board or running display paths
+do not match, the logo can remain visible. USB recovery still works.
 
 The [test program](../../../../tools/testing/overpressure/monterey/display/show-eyes.c)
 checks the board, reserved memory and both running display paths. It

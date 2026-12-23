@@ -21,6 +21,9 @@ echo "Monterey RAM test: $(uname -r)" >/dev/kmsg
 
 # Only the QEMU test archive contains these modules and the test client.
 if [ -x /test-usb ]; then
+	if show-eyes --black; then
+		fail "boot picture cleared on a virtual machine"
+	fi
 	if show-eyes; then
 		fail "headset display test ran on a virtual machine"
 	fi
@@ -36,6 +39,13 @@ if [ -x /test-usb ]; then
 	fi
 	if [ -f /arm_smmu.ko ]; then
 		insmod /arm_smmu.ko || fail "SMMU module"
+	fi
+	if [ -f /oculus-syncboss.ko ]; then
+		insmod /oculus-syncboss.ko || fail "SyncBoss module"
+		echo "Monterey SyncBoss module loaded"
+		if [ -x /bin/test-motion ]; then
+			test-motion --simulate || fail "motion test"
+		fi
 	fi
 	if [ -x /bin/load-radio ]; then
 		load-radio bt || fail "Bluetooth modules"
@@ -59,6 +69,9 @@ if [ -x /test-usb ]; then
 	fi
 	insmod /cdc-acm.ko || fail "USB serial test driver"
 	insmod /dummy_hcd.ko || fail "USB loopback controller"
+elif [ ! -x /bin/cycle-panels ]; then
+	# Keep the boot logo off the OLEDs during long USB tests.
+	show-eyes --black >/dev/kmsg 2>&1 || echo "Boot picture may still be visible" >/dev/kmsg
 fi
 
 tries=0

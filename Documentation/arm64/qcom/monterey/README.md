@@ -39,6 +39,8 @@ The separate [QEMU display test](samsung-display.md#two-screens-in-qemu)
 starts the Samsung panel driver and shows a different picture for each eye.
 On the Samsung PVT headset, [show-eyes](samsung-display.md#first-picture-on-the-headset)
 draws into the picture buffer the bootloader left running.
+The [head rotation test](peripherals.md#head-rotation) uses that same
+buffer to show distant dots while the wearer looks around.
 
 The standard test runs from memory and starts a command prompt over a USB cable.
 It leaves the native display driver and internal storage disabled.

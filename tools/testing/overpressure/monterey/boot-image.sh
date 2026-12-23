@@ -5,7 +5,7 @@ set -euo pipefail
 if [[ $# != 3 ]]; then
 	echo "Usage: $0 kernel-output board output.img" >&2
 	echo "Boards: pvt-sdc, pvt-b-sdc, pvt-sdc-panels, pvt-sdc-gpu," >&2
-	echo "        pvt-sdc-radios, pvt-sdc-audio" >&2
+	echo "        pvt-sdc-radios, pvt-sdc-audio, pvt-sdc-sensors" >&2
 	exit 2
 fi
 here=$(dirname "$(realpath "$0")")
@@ -14,9 +14,13 @@ dtb="$boot/dts/qcom/msm8998-oculus-monterey"
 case "$2" in
 	pvt-sdc) dtb="$dtb-pvt-sdc.dtb"; args=(--pvt-sdc) ;;
 	pvt-b-sdc) dtb="$dtb.dtb"; args=() ;;
-	pvt-sdc-audio)
+	pvt-sdc-audio|pvt-sdc-sensors)
 		dtb="$dtb-$2.dtb"
 		args=(--pvt-sdc --audio)
+		if [[ $2 == pvt-sdc-sensors ]]; then
+			grep -qx CONFIG_OCULUS_SYNCBOSS=m "$1/.config" || exit 1
+			args+=(--sensors)
+		fi
 		grep -qx CONFIG_SND_SOC_MONTEREY=m "$1/.config" || exit 1
 		grep -qx CONFIG_QCOM_APR=m "$1/.config" || exit 1
 		grep -qx CONFIG_ARM_SMMU=m "$1/.config" || exit 1

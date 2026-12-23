@@ -27,6 +27,23 @@ if grep -qx CONFIG_SND_SOC_MONTEREY=m "$out/.config" && [[ ${3-} != --qemu ]]; t
 		-I"$root/usr/include/aarch64-linux-gnu" -I"$root/usr/include" \
 		-Os -Wall -Wextra -Werror -s -static \
 		"$here/test-audio.c" -lm -o "$work/test-audio"
+	if grep -qx CONFIG_OCULUS_SYNCBOSS=m "$out/.config"; then
+		kernel=$(realpath "$here/../../../..")
+		mkdir -p "$work/include/linux/iio"
+		cp "$kernel"/include/uapi/linux/iio/{events,types}.h "$work/include/linux/iio/"
+		"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" --sysroot="$root" -B"$lib/" \
+			-I"$work/include" -I"$root/usr/include/aarch64-linux-gnu" \
+			-I"$root/usr/include" -Os -Wall -Werror -s -static \
+			"$kernel"/tools/iio/{iio_event_monitor,iio_utils}.c \
+			-o "$work/iio_event_monitor"
+	fi
+fi
+if grep -qx CONFIG_OCULUS_SYNCBOSS=m "$out/.config" && [[ -n ${AUDIO_SYSROOT:-} ]]; then
+	root=$(realpath "$AUDIO_SYSROOT")
+	"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" --sysroot="$root" \
+		-B"$root/usr/lib/aarch64-linux-gnu/" -I"$root/usr/include/aarch64-linux-gnu" \
+		-I"$root/usr/include" -O2 -Wall -Werror -s -static \
+		"$here/display/motion-view.c" -lm -o "$work/motion-view"
 fi
 if grep -qx CONFIG_MSM_GPUCC_8998=y "$out/.config" && [[ -n ${GPU_SYSROOT:-} ]]; then
 	root=$(realpath "$GPU_SYSROOT")
@@ -111,6 +128,22 @@ EOF_LIST
 			echo "file /lib/firmware/qcom/monterey/$file $fw/$file 0400 0 0"
 		done
 		echo "file /lib/firmware/CM710X.bin $fw/CM710X.bin 0400 0 0"
+	fi
+	if grep -qx CONFIG_OCULUS_SYNCBOSS=m "$out/.config"; then
+		if [[ -x $work/motion-view ]]; then
+			echo "file /bin/motion-view $work/motion-view 0755 0 0"
+			echo "file /bin/test-motion $here/test-motion 0755 0 0"
+		fi
+		module=$out/drivers/iio/imu/oculus-syncboss.ko
+		echo "file /oculus-syncboss.ko $module 0644 0 0"
+		if [[ ${3-} != --qemu ]]; then
+			echo "file /bin/iio_event_monitor $work/iio_event_monitor 0755 0 0"
+			cal=$(realpath "${PROX_CAL:?Set PROX_CAL to the target calibration directory}")
+			for key in CAL_VERSION THDH THDL CANC; do
+				file=PROX_PS_$key
+				echo "file /lib/firmware/$file $cal/$file 0400 0 0"
+			done
+		fi
 	fi
 	if grep -qx CONFIG_ATH10K_SNOC=m "$out/.config"; then
 		echo "dir /radio 0755 0 0"

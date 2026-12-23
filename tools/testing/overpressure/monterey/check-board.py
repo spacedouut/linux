@@ -84,6 +84,32 @@ def check_audio(board, enabled):
     print("Audio memory, codec, MI2S lines and both jack detectors match the PVT board")
 
 
+def check_syncboss(board, enabled):
+    spi = board.path_offset("/soc@0/spi@c1ba000")
+    expected = b"okay\0" if enabled else b"disabled\0"
+    if prop(board, spi, "status") != expected:
+        sys.exit("Unexpected SPI 12 state")
+    if not enabled:
+        return
+    hub = board.subnode_offset(spi, "sensor-hub@0")
+    pins = board.path_offset("/soc@0/pinctrl@3400000")
+    if prop(board, pins, "gpio-reserved-ranges") != struct.pack(">II", 0, 4):
+        sys.exit("SyncBoss needs GPIOs 81-84 available to SPI 12")
+    codec = board.path_offset("/soc@0/spi@c179000/audio-codec@0")
+    if (board.getprop(hub, "compatible").as_str() != "oculus,monterey-syncboss"
+            or board.getprop(hub, "reg").as_uint32() != 0
+            or board.getprop(hub, "spi-max-frequency").as_uint32() != 8000000
+            or prop(board, hub, "spi-cpol") != b"" or prop(board, hub, "spi-cpha") != b""):
+        sys.exit("Unexpected SyncBoss SPI configuration")
+    tlmm = board.get_phandle(board.path_offset("/soc@0/pinctrl@3400000"))
+    for name, gpio, polarity in (("reset", 126, 1), ("ready", 119, 0)):
+        if prop(board, hub, name + "-gpios") != struct.pack(">III", tlmm, gpio, polarity):
+            sys.exit(f"Incorrect SyncBoss {name} pin")
+    if board.getprop(hub, "vdd-supply") != board.getprop(codec, "amic-supply"):
+        sys.exit("SyncBoss must share L28 with the microphone")
+    print("SyncBoss SPI mode, pins and shared supply match Monterey")
+
+
 def check_radios(reference, board, enabled):
     soc = "/soc@0/"
     uart = board.path_offset(soc + "serial@c171000")
@@ -365,7 +391,10 @@ def main():
     parser.add_argument("--gpu", action="store_true", help="expect native Adreno 540")
     parser.add_argument("--radios", action="store_true", help="expect the Samsung PVT WCN3990 test")
     parser.add_argument("--audio", action="store_true", help="expect Samsung PVT audio")
+    parser.add_argument("--sensors", action="store_true", help="expect SyncBoss on the audio board")
     args = parser.parse_args()
+    if args.sensors and not args.audio:
+        parser.error("SyncBoss requires the audio test board")
     if args.audio and (not args.pvt_sdc or args.radios or args.panels):
         parser.error("Audio tests require the standalone --pvt-sdc board")
     if args.radios and (not args.pvt_sdc or args.panels):
@@ -385,6 +414,7 @@ def main():
             sys.exit(f"{key} differs from the selected board")
     check_memory(reference, board)
     check_audio(board, args.audio)
+    check_syncboss(board, args.sensors)
     check_radios(reference, board, args.radios)
     check_gpu(reference, board, args.gpu)
     check_display(board, args.panels)
