@@ -4756,8 +4756,12 @@ void camss_pm_domain_off(struct camss *camss, int id)
 
 static int vfe_parent_dev_ops_get(struct camss *camss, int id)
 {
-	/* On ISPIF hardware, CSIDs are routed independently of VFE IDs. */
-	int ret = camss->ispif ? 0 : -EINVAL;
+	int ret = -EINVAL;
+
+	/* MSM8998 routes four decoders to two VFEs through ISPIF. */
+	if (camss->res->version == CAMSS_8998 && id >= camss->res->vfe_num &&
+	    id < camss->res->csid_num)
+		return 0;
 
 	if (id < camss->res->vfe_num) {
 		struct vfe_device *vfe = &camss->vfe[id];
@@ -5554,7 +5558,11 @@ static int camss_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 
-	if (camss->res->ispif_res) {
+	if (camss->res->version == CAMSS_8x16 ||
+	    camss->res->version == CAMSS_8x39 ||
+	    camss->res->version == CAMSS_8x53 ||
+	    camss->res->version == CAMSS_8x96 ||
+	    camss->res->version == CAMSS_8998) {
 		camss->ispif = devm_kcalloc(dev, 1, sizeof(*camss->ispif), GFP_KERNEL);
 		if (!camss->ispif)
 			return -ENOMEM;
@@ -6075,12 +6083,12 @@ static const struct of_device_id camss_dt_match[] = {
 	{ .compatible = "qcom,msm8939-camss", .data = &msm8939_resources },
 	{ .compatible = "qcom,msm8953-camss", .data = &msm8953_resources },
 	{ .compatible = "qcom,msm8996-camss", .data = &msm8996_resources },
+	{ .compatible = "qcom,msm8998-camss", .data = &msm8998_resources },
 	{ .compatible = "qcom,qcm2290-camss", .data = &qcm2290_resources },
 	{ .compatible = "qcom,qcs8300-camss", .data = &qcs8300_resources },
 	{ .compatible = "qcom,sa8775p-camss", .data = &sa8775p_resources },
 	{ .compatible = "qcom,sc7280-camss", .data = &sc7280_resources },
 	{ .compatible = "qcom,sc8280xp-camss", .data = &sc8280xp_resources },
-	{ .compatible = "qcom,msm8998-camss", .data = &msm8998_resources },
 	{ .compatible = "qcom,sdm660-camss", .data = &sdm660_resources },
 	{ .compatible = "qcom,sdm670-camss", .data = &sdm670_resources },
 	{ .compatible = "qcom,sdm845-camss", .data = &sdm845_resources },

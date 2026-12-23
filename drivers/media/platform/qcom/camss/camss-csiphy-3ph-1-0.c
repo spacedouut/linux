@@ -1280,19 +1280,23 @@ static bool csiphy_is_gen2(u32 version)
 	return ret;
 }
 
-/* MSM8998 v2 D-PHY 5.01 uses a dedicated clock lane at 0x700. In split
+/*
+ * MSM8998 v2 D-PHY 5.01 uses a dedicated clock lane at 0x700. In split
  * mode the last data lane becomes the clock for the second link.
  */
 static void csiphy_8998_enable(struct csiphy_device *csiphy, u8 settle)
 {
 	void __iomem *base = csiphy->base;
-	struct csiphy_lanes_cfg *lanes = &csiphy->cfg.csi2->lane_cfg;
+	struct csiphy_lanes_cfg *lanes;
 	bool split = csiphy->combo_mode;
 	unsigned int i;
 	u8 mask = BIT(7);
 
-	for (i = 0; i < lanes->num_data; i++)
-		mask |= BIT(2 * lanes->data[i].pos);
+	if (csiphy->cfg.csi2) {
+		lanes = &csiphy->cfg.csi2->lane_cfg;
+		for (i = 0; i < lanes->num_data; i++)
+			mask |= BIT(2 * lanes->data[i].pos);
+	}
 	if (split)
 		mask |= BIT(4) | BIT(6);
 
