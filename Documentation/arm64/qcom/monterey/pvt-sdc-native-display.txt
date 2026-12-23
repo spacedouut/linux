@@ -1,0 +1,241 @@
+Samsung PVT, temporary RAM boots, 2026-12-23 UTC
+
+02:35:24  test12, display and memory drivers built in
+02f8ffb3cf4c1dd44b80bfde38cb4f3889d4cf00f736df6f4c1b70360c269a98
+Fastboot accepted the image. No USB console appeared within 50 seconds.
+The wearer recovered the boot menu with the buttons.
+02:40:15  test11 recovery boot
+No files in /sys/fs/pstore. Returned to fastboot with the same slot state.
+
+02:40:46  test13, display and memory drivers loaded separately
+ec278b9cc00efd890c12196ef181eecc15aaf85dff1086dbe3540ac479a137a4
+USB appeared in 1.9 seconds. Confirmed the Linux 7.2 shell.
+Battery 99%, 4.281 V, 28.9 C
+Regulator settings in mV, before loading either module
+oled-vddio 1800   oled-vci 3300   oled-avdd control 1800   l14 1880
+These are configured values, not voltage measurements.
+Deferred the other three IOMMUs and loaded arm_smmu.ko for cd00000.iommu.
+USB disconnected. The wearer reported a restart toward Horizon.
+No log survived from the module load. The MSM display module was never loaded.
+02:43:03  test11 recovery attempt
+Fastboot accepted the image. No USB console appeared within 50 seconds.
+The next fastboot model query stalled before test14 could be sent.
+The wearer reported a stationary Meta logo. The last image sent was test11.
+There was no confirmation of a working Horizon session.
+
+Computer tests
+The test14 device tree passed validation and the board checks.
+Removing iommu-addresses from a copy made the board check fail as expected.
+The test14 kernel loaded the modules in QEMU and passed USB loopback.
+On two virtual outputs the simultaneous display check and both cycles passed.
+Pass 1 off, frames 360 360
+Pass 2 off, frames 360 360
+
+Additional memory check on the computer
+A temporary QEMU test copied the address and size cells, ranges, memory
+reservation and display mapping into the virtual board, using new node
+references. The test14 kernel read them through of_iommu_get_resv_regions().
+It returned one IOMMU_RESV_DIRECT region at 0x9d400000, size 36 MiB.
+This checks how Linux reads the mapping. It cannot test the actual handoff.
+Both standard USB board files still passed the board checks.
+
+03:05:44  test14-defer, instrumented memory driver, Samsung PVT
+e6134648806d2ae9429edd1aac8a3302cf38f19003ebd93db7266cd8061deaf5
+The Mac saved the kernel log as it arrived. USB appeared in 1.9 seconds.
+The SMMU reset returned and the probe reached registration.
+platform c900000.display-subsystem: Adding to iommu group 0
+iommu smmu.0x000000000cd00000: IOMMU driver was not able to establish FW requested direct mapping.
+arm-smmu cd00000.iommu: error -ENODEV: Failed to register iommu
+The module loaded, but no driver was bound to cd00000.iommu.
+Returned to fastboot with the same slot state and retry counts.
+
+03:07:06  test14-late, same instrumented kernel without early direct mapping
+b5db8bedae057e2535daa8f0518c414e26e63c0818c5a7b6589814890dd16f0d
+USB appeared in 1.9 seconds. Battery 100%, 4.283 V, 29.4 C.
+The three unrelated IOMMUs were deferred on both test14 boots.
+The display memory driver bound to cd00000.iommu. USB stayed connected.
+MSM bound both DSI hosts, c994000 and c996000. DPU revision 0x30000000.
+Both connected outputs reported 1440x1600.
+cycle-panels --check
+Output 1 connector 36 CRTC 87 plane 39 clock 218655 kHz
+Output 2 connector 38 CRTC 89 plane 45 clock 218655 kHz
+Both panels passed the atomic check
+Both display controllers reported enable=0 and active=0 after the check.
+GPIO 5, 8, 9, 25 and 133 low. GPIO 35 and 36 high.
+
+The two instrumented modules were built outside the tree with extra
+probe messages and short delays. The regular build omits those diagnostics.
+The test14-late boot returned to fastboot with the same slot and retry counts.
+
+03:10:24  test14-panels, regular kernel modules and packaged load-panels
+a43269c58b473a77b1a80c58dd55f9a5c52c52eb295dc7aac72f9228d399df85
+USB appeared in 1.9 seconds. Battery 100%, 4.290 V, 29.1 C.
+load-panels
+Starting display memory driver
+Starting display drivers
+Output 1 connector 36 CRTC 87 plane 39 clock 218655 kHz
+Output 2 connector 38 CRTC 89 plane 45 clock 218655 kHz
+Both panels passed the atomic check
+load-result=0
+Both outputs disabled. Both controllers reported enable=0 and active=0.
+GPIO 5, 8, 9, 25 and 133 low. GPIO 35 and 36 high.
+The driver reported no GPU. This test only needs the display controller.
+Returned to fastboot with the same slot and retry counts.
+No visible image or panel wake was requested during these tests.
+
+03:18:38  test14-panels, first real modeset
+The wearer saw darkness. The configuration check passed, but the first
+commit hit a NULL pointer in dpu_encoder_prepare_for_kickoff+0x33c/0x480.
+The faulting load was the check for an empty writeback job queue.
+MSM8998 has no writeback connector in its DPU catalog. Two pclk1_clk_src
+update warnings preceded the fault. The wearer helped recover fastboot.
+After recovery the slot and retry counts matched the starting state.
+
+03:21:14  test15, only use DSI-driven capture with a writeback queue
+3dcb355e219f23a4ae4aab952e374575379354bd66d81dd9753863bf06651982
+The first commit finished. No visual observation for this boot.
+Both pixel clocks ran at 53,202,149 Hz, both byte clocks at 39,901,611 Hz.
+The regulators each showed two users but both OLED request pins stayed low.
+Both shutdown commands timed out. Pass 1 counted 2 frames per eye in 5 s.
+The program stopped after this pass. Both outputs and supplies turned off.
+Returned to fastboot with unchanged slot and retry counts.
+
+03:23:39  test16, separate byte interface dividers
+6d8907e757289884f786e1db845c1708ca48c5b73bfd87cbc6a86c60832303ef
+Both lenses stayed dark. The two clock trees agreed.
+Pixel 106,404,297 Hz, byte 79,803,222 Hz, byte interface 39,901,611 Hz.
+The OLED requests stayed low. Both sleep command sequences timed out.
+The DRM test counted only four frames in five seconds, but a second run
+read both hardware frame counters at roughly one-second intervals.
+Both advanced from 34 to 107 to 179. The controller timing was running.
+The test had allowed vblank interrupts to switch off between samples.
+Returned to fastboot with the same slot and retry counts.
+
+03:26:15  test16, compare with firmware before loading display drivers
+The firmware programmed DISP_INTF_SEL to 0x00010100. Linux read back 0.
+Both DSI links had matching horizontal and vertical timing registers and
+the same compression packet control value, 0x05a00b01. Firmware ran a
+2880-pixel split picture, Linux ran two independent 1440-pixel pictures,
+yet the compression engines still had the split bit set under Linux.
+Returned to fastboot with the same slot and retry counts.
+
+03:27:51  test17, DSI selection and single-engine compression
+4a52675404d925774072149de9753ae1fbbec5605bb79cd08871ccdfe255e144
+Read back 0x00010100 for the two DSI routes and mode 4 for compression.
+Keeping vblank events active gave 360 frames for each eye on each pass.
+Both lenses remained dark. Both OLED requests and GPIO 25 stayed low.
+The shutdown commands timed out on both sides. Returned to fastboot
+with unchanged slot and retry counts.
+
+03:30:16  test18, allow clock lane idle and send sleep commands earlier
+d49c3368cb3ab186bc1925cbf9426f8dfd277fd960cd9fae5244c96816a6b5e2
+This diagnostic build also read the DCS power mode over each panel link.
+Both panels replied with 0x08 after reset and 0x1c after display-on,
+on both passes. The wearer saw both pictures upside down in the correct eyes.
+Pass 1 off, frames 360 360
+Pass 2 off, frames 360 360
+GPIO 5 and 133 (panel requests) and 25 (shared supply enable) were
+high during both pictures, low in the gap, and low at the end.
+Both reset pins and the 1.8 V and 3.3 V switches finished low.
+No sleep command timeout. One pclk1_clk_src update warning at startup.
+Returned to fastboot with unchanged slot and retry counts.
+
+03:35:10  test19, native panel rotation, no diagnostic power mode reads
+277aff3433a2bfe16f2a20d03bbb19cbdfd09b61fa987b354bbc406f8b944dd3
+Both connectors reported Upside Down. The test requested a 180-degree
+rotation on both primary planes. The wearer confirmed the corrected picture.
+Output 1 connector 36 CRTC 88 plane 40 clock 218655 kHz
+Output 2 connector 39 CRTC 90 plane 46 clock 218655 kHz
+Both panels passed the atomic check
+Pass 1 off, frames 360 360
+Pass 2 off, frames 360 360
+Both display cycles passed
+
+Sample           Both outputs     GPIO 5, 133 and 25
+Before           disabled         low
+First picture    enabled          high
+Gap              disabled         low
+Second picture   enabled          high
+After            disabled         low
+
+Both reset pins (8 and 9) and both supply switches (35 and 36) ended low.
+Both display engines were inactive. All four panel supplies had no users.
+No pixel clock update warning or sleep command timeout in this run.
+MSM logged a deprecated workqueue warning for vblank_ctrl_worker.
+The GPU was disabled. The CPU drew each test picture once.
+Returned to fastboot with unchanged slot and retry counts.
+
+03:40:34  test20, live brightness and wake at the saved level
+4c0361e1eb16b971bd27e17a3ad53f25f011d986b8c12f602ef713c8c812470b
+Both panels reported a maximum and initial brightness of 255.
+With both outputs disabled, set 128 then 255. GPIO 5, 25 and 133 stayed low
+at the final check. Both panels passed the atomic check.
+
+First picture     255 to 32, both writes succeeded
+Pass 1 off, frames 360 360
+Both outputs disabled, requested brightness 32 on both
+Second picture    woke at 32, raised to 255, both writes succeeded
+Pass 2 off, frames 360 360
+Both display cycles passed
+
+The wearer confirmed both eyes dimmed, went dark, woke dim and then
+brightened together. Both brightness settings finished at 255. Both
+outputs finished disabled, GPIO 5, 8, 9, 25, 35, 36 and 133 low.
+One pclk1_clk_src update warning during initial link setup, before the
+first picture. No brightness transfer errors or sleep command timeouts.
+Returned to fastboot with unchanged slot and retry counts.
+
+Pixel clock investigation, 2026-12-23 UTC, Samsung PVT
+The first four images below used temporary logging. Each boot started
+with both pixel and byte clock sources selecting PLL0. After load-panels,
+the first link selected PLL0 and the second PLL1. For the pixel clocks
+this changed MMCC offset 0x2024 from 0x100 to 0x200. Offset 0x2004 stayed
+at 0x100. The display tests used brightness 32.
+
+03:44:28  test21, original clock flags
+427f8205156f561a58063a40615a15ff28fa65b18ac15156c693dcb1acc2fdee
+First start, second link, in order
+  PLL1 reset
+  pclk1 42561722 Hz  parent prepared=0  cmd=80000000 cfg=00000200 ret=0
+  pclk1_clk_src: rcg didn't update its configuration.
+  pclk1 106404297 Hz parent prepared=0  cmd=00000001 cfg=00000200 ret=-16
+  PLL1 locked
+  pclk1 106404304 Hz parent prepared=1  cmd=00000000 cfg=00000200 ret=0
+The last request used a 106404297 Hz parent. The 500 checks for bit 0
+to clear at 0x0c8c2020 had timed out before lock. The first link also
+changed rates before lock but reported no timeout. Both passes counted
+360 frames per eye. The second start did not reproduce the warning.
+
+03:45:25  test22, CLK_OPS_PARENT_ENABLE on pixel sources
+18b602056b2a3e8a66b0214d26dc7cd800d01e9347d85e98521271bd95abe4eb
+Rejected. Both PLLs failed to lock during of_clk_set_defaults, before
+the display links were ready. Both reported unbalanced clock references.
+Stopped after setup without starting the pictures.
+
+03:46:32  test23, CLK_SET_RATE_UNGATE on pixel sources only
+97f6a3003512a170b60940986e56aa859587f3b7f3ab86be37cfa82dde881d3f
+Both pixel updates succeeded. The shared PLL stopped before the byte
+clock update on each link. Both byte clock sources timed out in
+clk_byte2_set_rate via dev_pm_opp_set_rate. Both passes counted 360
+frames per eye. Rejected.
+
+03:47:57  test24, CLK_SET_RATE_UNGATE on both pixel and both byte sources
+9064c7a6f6e2d109f9df5f712928579e8561262d527ee60274be04975fdad067
+The trace recorded 83 pixel and 82 byte rate updates per link. All 330
+had a prepared parent, a cleared update bit and a zero return code.
+Both passes counted 360 frames per eye. All four clocks had zero enable
+and prepare counts afterward. Both outputs and all seven panel pins
+finished low or disabled. No clock timeout or PLL lock failure.
+All four boots returned to fastboot with unchanged slot and retry counts.
+
+03:49:16, 03:50:08, 03:50:56  test25, same fix without tracing
+37ecb377d9768a9bf736d214197b2db5bf69df9fd2db454cefda604bb65f5aeb
+Three separate fastboot RAM boots, two display cycles per boot.
+Each run reported both pixel clocks at 106404297 Hz and both byte
+clocks at 79803222 Hz while displaying the first picture.
+All six passes counted 360 frames per eye in five seconds.
+No clock update warning, PLL lock failure or sleep command timeout.
+Both outputs finished disabled with all seven pins low and zero prepare
+and enable counts on all four clock sources. Each boot returned to
+fastboot with unchanged slot and retry counts. These were warm boots.
+We checked the hardware and logs without a new visual inspection.

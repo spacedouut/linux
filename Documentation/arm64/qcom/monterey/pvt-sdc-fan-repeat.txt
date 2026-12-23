@@ -1,0 +1,24 @@
+Samsung PVT RAM boot at 2026-12-23T00:24:13Z
+109d3beb2ec3787867710a716522c3cd37b760dfa4b79f8fdf6edbb2778b6f82  monterey-pvt-sdc-test3.img
+MONTEREY-7.2.0-monterey-test3+-SHELL
+
+Sample 1, 3900 RPM, fan setting 255/255
+20 sensors, hottest cpu4-thermal at 35.1 C
+Sample 2, 3929 RPM, fan setting 255/255
+20 sensors, hottest cpu3-thermal at 35.4 C
+Sample 3, 3900 RPM, fan setting 255/255
+20 sensors, hottest cpu3-thermal at 34.7 C
+Sample 1, 2199 RPM, fan setting 120/255
+20 sensors, hottest cpu3-thermal at 34.7 C
+Sample 2, 2111 RPM, fan setting 120/255
+20 sensors, hottest cpu3-thermal at 34.4 C
+Sample 3, 2082 RPM, fan setting 120/255
+20 sensors, hottest cpu4-thermal at 35.4 C
+Sample 1, 3841 RPM, fan setting 255/255
+20 sensors, hottest cpu3-thermal at 34.7 C
+Sample 2, 3929 RPM, fan setting 255/255
+20 sensors, hottest cpu3-thermal at 34.7 C
+Sample 3, 3925 RPM, fan setting 255/255
+20 sensors, hottest cpu3-thermal at 34.7 C
+
+Returned to fastboot. Slot and retry counts unchanged.

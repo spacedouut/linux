@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+
+#include "msm8998-oculus-monterey.dtsi"
+
+/ {
+	model = "Oculus Quest (PVT, Samsung)";
+	compatible = "oculus,monterey", "qcom,msm8998";
+	qcom,board-id = <8 0xe>;
+};

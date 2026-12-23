@@ -1,0 +1,87 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Supervise the renderer locally, even when the USB console goes away.
+set -eu
+
+combined=0
+if [ "${1-}" = --with-cpu ]; then
+	combined=1
+	shift
+fi
+case "$*" in
+"") duration=240 ;;
+--short) duration=12 ;;
+*) echo "Usage: stress-gpu [--with-cpu] [--short]" >&2; exit 1 ;;
+esac
+
+gpu=/sys/class/devfreq/5000000.gpu
+# shellcheck source=stress-common
+. /bin/stress-common
+[ "$(cat "$gpu/governor")" = simple_ondemand ] || stop "check GPU speed control"
+grep -qx devfreq-5000000.gpu thermal/cooling_device*/type || stop "no GPU cooling"
+work=/gpu-stress
+mkdir "$work" || stop "another run is active"
+workers=
+cleanup()
+{
+	for child in $workers; do
+		kill "$child" 2>/dev/null || :
+	done
+	wait || :
+	rm -f "$work/next" "$work/temperature" "$work"/cpu*
+	rmdir "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+monitor()
+{
+	phase=$1
+	left=$2
+	while [ "$left" -gt 0 ]; do
+		sample
+		sleep 1
+		left=$((left - 1))
+	done
+	sample
+}
+
+monitor idle 5
+phase=draw
+sample
+if [ "$combined" = 1 ]; then
+	# Cover the initial readback and modeset as well as the timed draw.
+	for cpu in 0 1 2 3 4 5 6 7; do
+		check-speed --timed-load "$cpu" "$((duration + 5))" > "$work/cpu$cpu" &
+		workers="$workers $!"
+	done
+fi
+MESA_SHADER_CACHE_DISABLE=true gpu-eyes --stress "$duration" &
+workers="$workers $!"
+left=$((duration + 15))
+while [ -n "$workers" ]; do
+	[ "$left" -gt 0 ] || stop "worker timeout"
+	sleep 1
+	sample
+	left=$((left - 1))
+	remaining=
+	for child in $workers; do
+		if kill -0 "$child" 2>/dev/null; then
+			remaining="$remaining $child"
+		else
+			wait "$child" || stop "worker failed"
+		fi
+	done
+	workers=$remaining
+done
+for output in drm/card0-DSI-*/enabled; do
+	[ "$(cat "$output")" = disabled ] || stop "screen still on"
+done
+monitor recovery 30
+[ "$state" = suspended ] || stop "GPU still awake"
+if [ "$combined" = 1 ]; then
+	cat "$work"/cpu*
+	echo "Monterey combined stress passed"
+else
+	echo "Monterey GPU stress passed"
+fi

@@ -1,0 +1,61 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Build the temporary Android v0 image for a Samsung Quest 1. No device I/O.
+set -euo pipefail
+if [[ $# != 3 ]]; then
+	echo "Usage: $0 kernel-output pvt-sdc|pvt-b-sdc|pvt-sdc-panels|pvt-sdc-gpu output.img" >&2
+	exit 2
+fi
+here=$(dirname "$(realpath "$0")")
+boot="$1/arch/arm64/boot"
+dtb="$boot/dts/qcom/msm8998-oculus-monterey"
+case "$2" in
+	pvt-sdc) dtb="$dtb-pvt-sdc.dtb"; args=(--pvt-sdc) ;;
+	pvt-b-sdc) dtb="$dtb.dtb"; args=() ;;
+	pvt-sdc-panels|pvt-sdc-gpu)
+		dtb="$dtb-$2.dtb"
+		args=(--pvt-sdc --panels)
+		if [[ $2 == pvt-sdc-gpu ]]; then
+			args+=(--gpu)
+			grep -qx CONFIG_MSM_GPUCC_8998=y "$1/.config" || exit 1
+			grep -qx CONFIG_QCOM_CPR3_GFX=y "$1/.config" || exit 1
+			grep -qx CONFIG_DEVFREQ_THERMAL=y "$1/.config" || exit 1
+		fi
+		for option in DRM_MSM_DPU DRM_MSM_DSI DRM_MSM_DSI_10NM_PHY DRM_PANEL_SAMSUNG_LIGHTMAN; do
+			grep -qx "CONFIG_$option=y" "$1/.config" || { echo "Need CONFIG_$option=y"; exit 1; }
+		done
+		for option in ARM_SMMU_QCOM DRM_MSM; do
+			grep -Eq "^CONFIG_$option=[ym]$" "$1/.config" || { echo "Need CONFIG_$option"; exit 1; }
+		done
+		;;
+	*) echo "Unknown board revision" >&2; exit 2 ;;
+esac
+"$here/check-board.py" "${args[@]}" "$dtb"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+gzip -dc "$boot/Image.gz" | cmp - "$boot/Image"
+gzip -t "$1/monterey.cpio.gz"
+cat "$boot/Image.gz" "$dtb" > "$work/kernel"
+# Keep the Android boot metadata used by the working Quest 1 build.
+cmdline="androidboot.configfs=true androidboot.hardware=monterey"
+cmdline+=" bootver=1596585601 cursysver=1596585601 minsysver=1 buildvariant=user"
+cmdline+=" rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused loglevel=7"
+mkbootimg --header_version 0 --base 0 --pagesize 4096 \
+	--kernel_offset 0x8000 --ramdisk_offset 0x1000000 \
+	--second_offset 0xf00000 --tags_offset 0x100 \
+	--os_version 10.0.0 --os_patch_level 2024-07 \
+	--cmdline "$cmdline" \
+	--kernel "$work/kernel" --ramdisk "$1/monterey.cpio.gz" \
+	--output "$work/boot.img"
+# Use the same AVB 1.0 development signature as the tested 4.4 builder.
+magiskboot sign "$work/boot.img"
+magiskboot verify "$work/boot.img"
+unpack_bootimg --boot_img "$work/boot.img" --out "$work/check"
+cmp "$work/kernel" "$work/check/kernel"
+cmp "$1/monterey.cpio.gz" "$work/check/ramdisk"
+if [[ -e "$3" ]]; then
+	echo "Output already exists" >&2
+	exit 1
+fi
+cp "$work/boot.img" "$3"
+cmp "$work/boot.img" "$3"

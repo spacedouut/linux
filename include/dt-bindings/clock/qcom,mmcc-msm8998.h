@@ -153,6 +153,9 @@
 #define VMEM_MAXI_CLK					144
 #define VMEM_AHB_CLK					145
 
+#define MDSS_BYTE0_DIV_CLK_SRC				146
+#define MDSS_BYTE1_DIV_CLK_SRC				147
+
 #define SPDM_BCR					0
 #define SPDM_RM_BCR					1
 #define MISC_BCR					2

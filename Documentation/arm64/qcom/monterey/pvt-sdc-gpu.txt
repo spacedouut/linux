@@ -1,0 +1,78 @@
+Samsung PVT, Linux 7.2 test30, RAM boot
+2026-12-23T04:40:48Z
+Image SHA-256 e1974e1ddd61dbb48018716da118a2dc4e0c2d9daced6ea81429d13da2c430cf
+Selected USB console lines with whitespace normalized.
+
+Offscreen test with a power check between the two draws
+MSM chip 0x05040001
+Headset renderer: FD540, OpenGL ES 3.1 Mesa 26.0.3-1ubuntu1
+Sample 0 RGB 17 177 172
+between
+suspended
+Sample 1 RGB 215 95 26
+Shader readback passed
+status=0
+suspended
+
+Eight-second run on both displays
+Both screens set to 96/255
+MSM chip 0x05040001
+Headset renderer: FD540, OpenGL ES 3.1 Mesa 26.0.3-1ubuntu1
+Sample 0 RGB 17 177 172
+Sample 1 RGB 215 95 26
+Shader readback passed
+Output 1 connector 36 CRTC 88 plane 40 clock 218655 kHz
+Output 2 connector 39 CRTC 90 plane 46 clock 218655 kHz
+active
+gpu_gx on 0
+gpu_cx on 0
+vdd_gfx 1 1 0 fast 716mV 0mA 716mV 716mV
+gpupll0 1 1 0 1028000097 0 0 50000 Y deviceless no_connection_id
+gfx3d_clk 1 1 0 257000024 0 0 50000 Y gpu@5000000 no_connection_id
+257000024
+Output 0: 577 refreshes
+Output 1: 577 refreshes
+573 paired flips in 8.014 seconds, 71.5 per second
+status=0
+disabled
+disabled
+Battery 100%, 4.268 V, 29.4 C
+6.3 mA into the battery
+
+After the screens turned off
+disabled
+disabled
+suspended
+gpu_gx off-0 0
+gpu_cx off-0 0
+vdd_gfx 0 1 0 fast 716mV 0mA 716mV 716mV
+Battery 100%, 4.268 V, 29.4 C
+6.3 mA into the battery
+
+Back in fastboot, same device and slots.
+
+Second test30 boot, same image
+2026-12-23T04:46:22Z
+Viewer confirmed smooth motion, teal on the left and orange on the right.
+Headset renderer: FD540, OpenGL ES 3.1 Mesa 26.0.3-1ubuntu1
+Shader readback passed
+active
+gpu_gx on 0
+gpu_cx on 0
+vdd_gfx 1 1 0 fast 716mV 0mA 716mV 716mV
+Output 0: 577 refreshes
+Output 1: 577 refreshes
+574 paired flips in 8.014 seconds, 71.6 per second
+status=0
+disabled
+disabled
+
+After the screens turned off
+disabled
+disabled
+suspended
+gpu_gx off-0 0
+gpu_cx off-0 0
+vdd_gfx 0 1 0 fast 716mV 0mA 716mV 716mV
+
+Back in fastboot, same device and slots.

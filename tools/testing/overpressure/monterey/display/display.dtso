@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/gpio/gpio.h>
+
+&{/} {
+	gpio-sim {
+		compatible = "gpio-simulator";
+
+		pins: bank {
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <10>;
+		};
+	};
+
+	/* Stand in for the shared buck-boost supply, separate from VDD. */
+	bob: regulator-bob {
+		compatible = "regulator-fixed";
+		regulator-name = "bob";
+		regulator-min-microvolt = <3312000>;
+		regulator-max-microvolt = <3312000>;
+		enable-active-high;
+		gpio = <&pins 9 GPIO_ACTIVE_HIGH>;
+	};
+
+	vdd: regulator-vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "vdd";
+		regulator-min-microvolt = <1880000>;
+		regulator-max-microvolt = <1880000>;
+		enable-active-high;
+		gpio = <&pins 8 GPIO_ACTIVE_HIGH>;
+	};
+
+	avdd: regulator-avdd {
+		compatible = "oculus,monterey-oled-avdd";
+		regulator-name = "avdd";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		vin-supply = <&bob>;
+		request-gpios = <&pins 0 GPIO_ACTIVE_HIGH>, <&pins 1 GPIO_ACTIVE_HIGH>;
+		pmi-en-gpios = <&pins 2 GPIO_ACTIVE_LOW>;
+		avdd-en-gpios = <&pins 3 GPIO_ACTIVE_HIGH>;
+	};
+
+	vddio: regulator-vddio {
+		compatible = "regulator-fixed";
+		regulator-name = "vddio";
+		vin-supply = <&bob>;
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		enable-active-high;
+		gpio = <&pins 4 GPIO_ACTIVE_HIGH>;
+	};
+
+	vci: regulator-vci {
+		compatible = "regulator-fixed";
+		regulator-name = "vci";
+		vin-supply = <&bob>;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		enable-active-high;
+		gpio = <&pins 5 GPIO_ACTIVE_HIGH>;
+	};
+
+#define LIGHTMAN(pin) \
+	compatible = "test,monterey-dsi"; \
+	#address-cells = <1>; \
+	#size-cells = <0>; \
+	panel@0 { \
+		compatible = "samsung,lightman"; \
+		reg = <0>; \
+		vdd-supply = <&vdd>; \
+		avdd-supply = <&avdd>; \
+		vddio-supply = <&vddio>; \
+		vci-supply = <&vci>; \
+		reset-gpios = <&pins pin GPIO_ACTIVE_LOW>; \
+	};
+
+	dsi-left {
+		LIGHTMAN(6)
+	};
+
+	dsi-right {
+		LIGHTMAN(7)
+	};
+};

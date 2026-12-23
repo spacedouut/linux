@@ -1,0 +1,95 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# PID 1 in the QEMU guest only.
+export PATH=/bin
+/bin/busybox --install -s /bin
+set -eu
+trap 'echo "Display simulation failed"; poweroff -f' EXIT
+mount -t devtmpfs none /dev
+mount -t sysfs none /sys
+mount -t proc none /proc
+insmod /mock-dsi.ko
+# Keep kernel and shell messages from interleaving on the serial port.
+dmesg -n 5
+cd /sys/bus/platform/devices
+set -- gpio-sim/gpiochip*
+pins=$1
+left=dsi-left
+right=dsi-right
+bl_left=/sys/class/backlight/dsi-left.0
+bl_right=/sys/class/backlight/dsi-right.0
+timing=$(cat "$left/timing")
+test "$timing" = "$(cat "$right/timing")"
+echo "Panel timing $timing"
+
+# Raw levels in order: inverted PMI enable, AVDD, I/O, VCI, resets, VDD, BOB.
+expect()
+{
+	levels=
+	for pin in 2 3 4 5 6 7 8 9; do
+		levels=$levels$(cat "$pins/sim_gpio$pin/value")
+	done
+	if [ "$levels" != "$1" ]; then
+		echo "$2 expected $1, got $levels"
+		exit 1
+	fi
+	echo "PASS $2"
+}
+
+expect 10000000 "cold state"
+for bl in "$bl_left" "$bl_right"; do
+	test "$(cat "$bl/max_brightness")" = 255
+	test "$(cat "$bl/brightness")" = 255
+	if echo 256 > "$bl/brightness" 2>/dev/null; then
+		echo "Accepted brightness above maximum"
+		exit 1
+	fi
+done
+echo pull-up > "$pins/sim_gpio0/pull"
+echo pull-up > "$pins/sim_gpio1/pull"
+echo on > "$left/state"
+expect 01111011 "left on"
+if echo fault > "$right/state" 2>/dev/null; then
+	echo "Expected a failed transfer"
+	exit 1
+fi
+expect 01111011 "right startup failed without disturbing left"
+echo on > "$right/state"
+expect 01111111 "both on after retry"
+echo 1 > "$bl_left/brightness"
+test "$(cat "$bl_right/brightness")" = 255
+echo 0 > "$bl_left/brightness"
+set-brightness 255
+echo 64 > "$bl_right/brightness"
+expect 01111111 "brightness keeps both screens powered"
+
+# QEMU virtio-mmio buses 0 and 1, regardless of card probe order.
+for card in /sys/class/drm/card[0-9]; do
+	case "$(readlink -f "$card/device")" in
+	*/a000000.virtio_mmio) a=/dev/dri/${card##*/} ;;
+	*/a000200.virtio_mmio) b=/dev/dri/${card##*/} ;;
+	esac
+done
+# shellcheck disable=SC2086
+/scanout "$a" "$b" $timing
+sha256sum /left.rgb /right.rgb
+
+echo off > "$left/state"
+expect 01110111 "right stays on"
+echo off > "$right/state"
+expect 10000000 "last panel off"
+if set-brightness 256 2>/dev/null; then exit 1; fi
+echo 128 > "$bl_left/brightness"
+expect 10000000 "brightness while off leaves power off"
+echo on > "$right/state"
+echo on > "$left/state"
+expect 01111111 "reverse startup"
+test "$(cat "$bl_left/brightness")" = 128
+test "$(cat "$bl_right/brightness")" = 64
+echo off > "$right/state"
+echo off > "$left/state"
+expect 10000000 "reverse shutdown"
+dmesg | sed -n 's/^.*mock-dsi dsi-/mock-dsi dsi-/p'
+echo "Monterey display simulation passed"
+trap - EXIT
+poweroff -f

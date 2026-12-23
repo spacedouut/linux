@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Compare a built RAM-test DTB with the sanitized 4.4 reference."""
+import argparse
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import libfdt
+
+ROOT = Path(__file__).resolve().parents[4]
+REFERENCE = ROOT / "Documentation/arm64/qcom/monterey/live-fdt.dts"
+
+
+def prop(tree, node, name):
+    value = tree.getprop(node, name, quiet=(libfdt.NOTFOUND,))
+    return None if value == -libfdt.NOTFOUND else value
+
+
+def ranges(tree):
+    parent = tree.path_offset("/reserved-memory")
+    if (tree.getprop(parent, "#address-cells").as_uint32(),
+            tree.getprop(parent, "#size-cells").as_uint32()) != (2, 2):
+        sys.exit("Expected 64-bit reserved memory ranges")
+
+    node = tree.first_subnode(parent)
+    while node >= 0:
+        reg = prop(tree, node, "reg")
+        if reg is not None and prop(tree, node, "status") != b"disabled\0":
+            for base, size in struct.iter_unpack(">QQ", reg):
+                yield base, base + size, tree.get_name(node)
+        node = tree.next_subnode(node, quiet=(libfdt.NOTFOUND,))
+
+
+def check_memory(reference, board):
+    actual = sorted(ranges(board))
+    for left, right in zip(actual, actual[1:]):
+        if left[1] > right[0]:
+            sys.exit(f"Overlapping reservations {left[2]} and {right[2]}")
+
+    # One vendor range can span several adjacent Linux reservations.
+    required = list(ranges(reference))
+    for start, end, name in required:
+        cursor = start
+        for low, high, _ in actual:
+            if low <= cursor < high:
+                cursor = high
+        if cursor < end:
+            sys.exit(f"{name} is unprotected at {cursor:#x}")
+    print(f"All {len(required)} fixed 4.4 memory ranges covered without overlaps")
+
+
+def check_gpu(reference, board, enabled):
+    gpu = board.path_offset("/soc@0/gpu@5000000")
+    if prop(board, gpu, "status") != (b"okay\0" if enabled else b"disabled\0"):
+        sys.exit("Unexpected GPU state")
+    if not enabled:
+        return
+    zap = board.path_offset("/soc@0/gpu@5000000/zap-shader")
+    region = board.node_offset_by_phandle(board.getprop(zap, "memory-region").as_uint32())
+    if (prop(board, region, "reg") != struct.pack(">QQ", 0xfcc00000, 0x2000)
+            or prop(board, region, "no-map") != b""
+            or prop(board, zap, "firmware-name") != b"qcom/monterey/a540_zap.mdt\0"):
+        sys.exit("Unexpected A540 firmware location")
+    table = board.node_offset_by_phandle(board.getprop(gpu, "operating-points-v2").as_uint32())
+    stock = reference.path_offset("/soc/qcom,gfxcc@5065000")
+    data = reference.getprop(stock, "qcom,gfxfreq-speedbin0")
+    expected = list(struct.iter_unpack(">III", data))[1:]
+    actual = []
+    opp = board.first_subnode(table)
+    while opp >= 0:
+        hz = board.getprop(opp, "opp-hz").as_uint64()
+        levels = [board.getprop(board.node_offset_by_phandle(handle), "opp-level").as_uint32()
+                  for handle in struct.unpack(">II", board.getprop(opp, "required-opps"))]
+        if (board.getprop(opp, "opp-supported-hw").as_uint32() != 0xff
+                or prop(board, opp, "opp-level") is not None):
+            sys.exit(f"Unexpected GPU speed mask or level at {hz} Hz")
+        actual.append((hz, *levels))
+        opp = board.next_subnode(opp, quiet=(libfdt.NOTFOUND,))
+    # The PLL rounds several of the reference rates up by less than 100 Hz.
+    if len(actual) != 8 or len(expected) != 8 or any(
+            not 0 <= hz - ref < 100 or (gfx, mx) != (v, m)
+            for (hz, gfx, mx), (ref, v, m) in zip(sorted(actual), expected)):
+        sys.exit("GPU rates or voltage levels differ from the reference")
+    cc = board.path_offset("/soc@0/clock-controller@5065000")
+    cpr = board.path_offset("/soc@0/power-controller@5061000")
+    supply = board.getprop(cc, "vdd-gfx-supply")
+    rail = board.node_offset_by_phandle(supply.as_uint32())
+    if (board.get_path(rail) != "/soc@0/spmi@800f000/pmic@5/regulators/s1"
+            or board.getprop(cpr, "vdd-supply") != supply
+            or board.getprop(rail, "regulator-min-microvolt").as_uint32() != 524000
+            or board.getprop(rail, "regulator-max-microvolt").as_uint32() != 1052000):
+        sys.exit("Unexpected GPU supply")
+    for side in ("top", "bottom"):
+        zone = f"/thermal-zones/gpu-{side}-thermal"
+        trip = board.path_offset(zone + "/trips/throttle-trip")
+        link = board.path_offset(zone + "/cooling-maps/map1")
+        if (board.getprop(trip, "temperature").as_uint32() != 75000
+                or board.getprop(trip, "hysteresis").as_uint32() != 2000
+                or board.getprop(trip, "type").as_str() != "passive"
+                or board.getprop(link, "trip").as_uint32() != board.get_phandle(trip)
+                or struct.unpack(">III", board.getprop(link, "cooling-device"))
+                != (board.get_phandle(gpu), 0, 0xffffffff)):
+            sys.exit(f"Missing GPU throttling for {side} sensor")
+    print("Adreno 540, eight stock speed and voltage levels, two thermal limits")
+
+
+def check_display(board, panels):
+    # The original USB-only images predate the optional supply node.
+    display = board.path_offset("/soc@0/display-subsystem@c900000")
+    expected = b"okay\0" if panels else b"disabled\0"
+    if prop(board, display, "status") != expected:
+        sys.exit("Unexpected display controller state")
+    node = board.path_offset("/regulator-oled-avdd", quiet=(libfdt.NOTFOUND,))
+    if node == -libfdt.NOTFOUND and not panels:
+        return
+    if node < 0 or prop(board, node, "status") != expected:
+        sys.exit("Unexpected OLED supply state")
+
+    tlmm = board.get_phandle(board.path_offset("/soc@0/pinctrl@3400000"))
+    pmi = board.get_phandle(board.path_offset("/soc@0/spmi@800f000/pmic@2/gpio@c000"))
+    # The 4.4 driver inverted the PMI signal in software. The 7.2 GPIO
+    # descriptor handles the inversion through the active-low flag.
+    for key, cells in {
+        "request-gpios": [tlmm, 5, 0, tlmm, 133, 0],
+        "pmi-en-gpios": [pmi, 1, 1],
+        "avdd-en-gpios": [tlmm, 25, 0],
+    }.items():
+        if prop(board, node, key) != struct.pack(f">{len(cells)}I", *cells):
+            sys.exit(f"Incorrect OLED wiring for {key}")
+    if not panels:
+        print("OLED wiring matches, panel supply disabled")
+        return
+
+    def check(path, key, *cells):
+        if prop(board, board.path_offset(path), key) != struct.pack(f">{len(cells)}I", *cells):
+            sys.exit(f"Wrong {key} on {path}")
+
+    def handle(path):
+        return board.get_phandle(board.path_offset(path))
+
+    mdss = "/soc@0/display-subsystem@c900000"
+    splash = "/reserved-memory/memory@9d400000"
+    check(splash, "reg", 0, 0x9d400000, 0, 0x2400000)
+    if prop(board, board.path_offset(splash), "iommu-addresses") is not None:
+        sys.exit("Cannot map the boot picture before deferred display attachment")
+    check(mdss, "iommu-defer-attach")
+    check(mdss, "resets", handle("/soc@0/clock-controller@c8c0000"), 5)
+
+    rpm = "/remoteproc/glink-edge/rpm-requests/"
+    pmic = rpm + "regulators-0/"
+    for name, pin, voltage in (("vddio", 35, 1800000), ("vci", 36, 3300000)):
+        rail = "/regulator-oled-" + name
+        check(rail, "gpio", tlmm, pin, 0)
+        check(rail, "vin-supply", handle(rpm + "regulators-1/bob"))
+        for limit in ("min", "max"):
+            check(rail, f"regulator-{limit}-microvolt", voltage)
+            check(pmic + "l14", f"regulator-{limit}-microvolt", 1880000)
+    for port, base in enumerate((0xc994000, 0xc996000)):
+        bus = mdss + "/"
+        host = bus + f"dsi@{base:x}"
+        phy = bus + f"phy@{base + 0x400:x}"
+        panel = host + "/panel@0"
+        for path in (host, phy):
+            if board.getprop(board.path_offset(path), "status").as_str() != "okay":
+                sys.exit(f"Disabled display path {path}")
+        if board.getprop(board.path_offset(panel), "compatible").as_str() != "samsung,lightman":
+            sys.exit("Wrong panel")
+        check(host, "vdd-supply", handle(pmic + "l1"))
+        check(host, "vdda-supply", handle(pmic + "l2"))
+        check(phy, "vdds-supply", handle(pmic + "l1"))
+        check(panel, "reset-gpios", tlmm, 8 + port, 1)
+        check(panel, "vdd-supply", handle(pmic + "l14"))
+        for name in ("avdd", "vddio", "vci"):
+            check(panel, name + "-supply", handle("/regulator-oled-" + name))
+        source = host + "/ports/port@1/endpoint"
+        sink = panel + "/port/endpoint"
+        check(source, "data-lanes", 0, 1, 2, 3)
+        check(source, "remote-endpoint", handle(sink))
+        check(sink, "remote-endpoint", handle(source))
+    print("Both Samsung panels, DSI links, supplies and reset lines match")
+
+
+def check_battery(board):
+    pmic = "/soc@0/spmi@800f000/pmic@2/"
+    charger = board.path_offset(pmic + "charger@1000")
+    if prop(board, charger, "status") != b"disabled\0":
+        sys.exit("Charger control enabled in the read-only battery test")
+    # Earlier images have no fuel gauge.
+    gauge = board.path_offset(pmic + "battery@4000", quiet=(libfdt.NOTFOUND,))
+    if gauge == -libfdt.NOTFOUND:
+        return
+    if (prop(board, gauge, "compatible") != b"qcom,pmi8998-fg\0" or
+            prop(board, gauge, "reg") != struct.pack(">II", 0x4000, 0x4100) or
+            prop(board, gauge, "status") not in (None, b"okay\0")):
+        sys.exit("Unexpected PMI8998 fuel gauge configuration")
+    print("Battery gauge registers match, charger control disabled")
+
+
+def check_fan(board):
+    fan = board.path_offset("/pwm-fan", quiet=(libfdt.NOTFOUND,))
+    if fan == -libfdt.NOTFOUND:
+        return  # Images from before the fan was connected.
+    if (prop(board, fan, "fan-failsafe-rpm") is None and
+            prop(board, fan, "cooling-levels") == struct.pack(">3I", 0, 120, 255)):
+        return  # Original manual and shell-controlled images.
+
+    def expect(node, name, *values):
+        if prop(board, node, name) != struct.pack(f">{len(values)}I", *values):
+            sys.exit(f"Wrong {name} on {board.get_name(node)}")
+
+    expect(fan, "fan-failsafe-rpm", 1000)
+    expect(fan, "cooling-levels", 120, 255)
+    expect(fan, "pulses-per-revolution", 2)
+    first = board.get_phandle(board.path_offset("/soc@0/thermal@10ab000"))
+    second = board.get_phandle(board.path_offset("/soc@0/thermal@10ae000"))
+    gauge = board.path_offset("/soc@0/spmi@800f000/pmic@2/battery@4000")
+    expect(gauge, "#thermal-sensor-cells", 0)
+    sensors = {
+        "cpu0": (first, 1), "cpu4": (first, 7),
+        "gpu-bottom": (first, 12), "gpu-top": (first, 13),
+        "mem": (second, 2), "battery": (board.get_phandle(gauge),),
+    }
+    for name, sensor in sensors.items():
+        path = f"/thermal-zones/{name}-thermal"
+        zone = board.path_offset(path)
+        expect(zone, "thermal-sensors", *sensor)
+        expect(zone, "polling-delay", 1000)
+        trip = board.path_offset(path + "/trips/fan-trip")
+        if prop(board, trip, "type") != b"active\0":
+            sys.exit(f"No active cooling trip for {name}")
+        expect(trip, "temperature", 48000 if name == "battery" else 85000)
+        expect(trip, "hysteresis", 2000 if name == "battery" else 1000)
+        index = 1 if name.startswith("cpu") else 0
+        link = board.path_offset(f"{path}/cooling-maps/map{index}")
+        expect(link, "trip", board.get_phandle(trip))
+        expect(link, "cooling-device", board.get_phandle(fan), 0, 1)
+    print("All six temperature sensors control the always-on fan")
+
+
+def check_cpu_speeds(reference, board):
+    # Earlier test images let the bootloader choose the CPU clocks.
+    controller = board.path_offset("/soc@0/cpufreq@179c1000", quiet=(libfdt.NOTFOUND,))
+    if controller == -libfdt.NOTFOUND:
+        return
+    old = reference.path_offset("/soc/qcom,cpu-clock-8998@179c0000")
+    for cpu, cluster in ((0, "pwrcl"), (4, "perfcl")):
+        table = board.path_offset(f"/opp-table-cpu{cpu}")
+        entries = []
+        node = board.first_subnode(table)
+        while node >= 0:
+            hz = board.getprop(node, "opp-hz").as_uint64()
+            mask = board.getprop(node, "opp-supported-hw").as_uint32()
+            level = board.getprop(node, "required-opps").as_uint32()
+            corner = board.node_offset_by_phandle(level)
+            entries.append((hz, board.getprop(corner, "opp-level").as_uint32(), mask))
+            node = board.next_subnode(node, quiet=(libfdt.NOTFOUND,))
+
+        for speed_bin in range(4):
+            # The efficiency cluster shares a single table across all bins.
+            key = f"qcom,{cluster}-speedbin{speed_bin if cpu else 0}-v0"
+            rows = struct.iter_unpack(">5I", reference.getprop(old, key))
+            expected = [(hz, level) for hz, config, _, _, level in rows
+                        if (config >> 16) & 7 == 4]
+            actual = sorted((hz, level) for hz, level, mask in entries
+                            if mask & (1 << speed_bin))
+            if actual != expected or not actual:
+                sys.exit(f"CPU{cpu} frequencies or voltage levels differ from {key}")
+    print("Both CPU groups match all four 4.4 speed bins, excluding single-core boost")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("dtb", type=Path)
+    parser.add_argument("--pvt-sdc", action="store_true",
+                        help="expect Samsung PVT instead of PVT B")
+    parser.add_argument("--panels", action="store_true", help="expect native Samsung display")
+    parser.add_argument("--gpu", action="store_true", help="expect native Adreno 540")
+    args = parser.parse_args()
+    if args.gpu and not args.panels:
+        parser.error("GPU tests require --panels")
+    if args.panels and not args.pvt_sdc:
+        parser.error("Native panel tests require --pvt-sdc")
+    reference = libfdt.Fdt(subprocess.check_output(
+        ["dtc", "-q", "-I", "dts", "-O", "dtb", str(REFERENCE)]))
+    board = libfdt.Fdt(args.dtb.read_bytes())
+    if args.pvt_sdc:
+        # vs1-pvt-sdc.dts uses the same reservations as vs1-pvt-b-sdc.dts.
+        reference.setprop(0, "qcom,board-id", struct.pack(">II", 8, 0xe))
+    for key in ("qcom,msm-id", "qcom,board-id"):
+        if reference.getprop(0, key) != board.getprop(0, key):
+            sys.exit(f"{key} differs from the selected board")
+    check_memory(reference, board)
+    check_gpu(reference, board, args.gpu)
+    check_display(board, args.panels)
+    check_battery(board)
+    check_fan(board)
+    check_cpu_speeds(reference, board)
+    soc = "/soc@0/"
+    for path in ("ufshc@1da4000", "phy@1da7000"):
+        if prop(board, board.path_offset(soc + path), "status") != b"disabled\0":
+            sys.exit(f"Internal storage enabled at {path}")
+    for path in ("usb@a8f8800", "usb@a8f8800/usb@a800000",
+                 "phy@c010000", "phy@c012000"):
+        node = board.path_offset(soc + path)
+        if prop(board, node, "status") not in (None, b"okay\0"):
+            sys.exit(f"USB disabled at {path}")
+    dwc3 = board.path_offset(soc + "usb@a8f8800/usb@a800000")
+    if board.getprop(dwc3, "dr_mode").as_str() != "peripheral":
+        sys.exit("USB must be in peripheral mode")
+    print("Board IDs match, storage disabled, USB in peripheral mode")
+
+
+if __name__ == "__main__":
+    main()

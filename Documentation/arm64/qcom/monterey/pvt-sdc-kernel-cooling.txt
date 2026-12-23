@@ -1,0 +1,121 @@
+Quest 1 Samsung PVT, Linux 7.2.0-monterey-test11+
+fba2482f2a3395b691c4c2a353d25e5ae711cb17ab537ecffe48f4cc833165b3  monterey-pvt-sdc-test11.img
+
+Both runs used fastboot boot. The image contains no fan controller or CPU
+startup script. The USB tests never wrote fan speed or CPU speed settings.
+Only the active fan threshold shown in each test was changed temporarily.
+All CPU slowdown and emergency shutdown thresholds stayed unchanged.
+
+First line after each timestamp gives uptime and combined idle time in seconds.
+Policy columns give governor, minimum, current limit and hardware maximum in kHz.
+Cooling device columns give type, current state and highest state.
+Sensors show temperature, fan threshold and hysteresis in thousandths of a degree C.
+Fan test columns give uptime in seconds, sensor, temperature, threshold, PWM and RPM.
+LOAD columns give CPU, second, cycles, running nanoseconds and completed blocks.
+
+2026-12-23T02:24:50Z
+3.38 26.59
+policy0 schedutil 300000 1900800 1900800
+policy4 schedutil 300000 2208000 2208000
+cooling_device0 pwm-fan 1 1
+cooling_device1 cpufreq-cpu0 0 21
+cooling_device2 cpufreq-cpu4 0 25
+battery-thermal 29100 48000 2000
+cpu0-thermal 34400 85000 1000
+gpu-bottom-thermal 32500 85000 1000
+gpu-top-thermal 33100 85000 1000
+mem-thermal 33900 85000 1000
+cpu4-thermal 34700 85000 1000
+Battery 100%, 4.273 V, 29.1 C
+6.3 mA into the battery
+Sample 1, 3870 RPM, fan setting 120/255
+21 sensors, hottest cpu4-thermal at 34.7 C
+Sample 2, 2109 RPM, fan setting 120/255
+21 sensors, hottest cpu4-thermal at 34.7 C
+Sample 3, 2052 RPM, fan setting 120/255
+21 sensors, hottest cpu4-thermal at 34.4 C
+CPU0: 1186 MHz (23696380 cycles in 19979895 ns)
+CPU1: 1488 MHz (29763482 cycles in 20002552 ns)
+CPU2: 1887 MHz (37739236 cycles in 20002448 ns)
+CPU3: 1901 MHz (37987382 cycles in 19987448 ns)
+CPU4: 1939 MHz (38710487 cycles in 19968177 ns)
+CPU5: 2208 MHz (44162882 cycles in 20001354 ns)
+CPU6: 1891 MHz (37817137 cycles in 20001354 ns)
+CPU7: 1899 MHz (37981156 cycles in 20001302 ns)
+
+Lowered the memory fan threshold by 4 C, then restored it after three seconds.
+The sensor stayed at 33.6 C and the fan stayed fast through the last sample.
+10 mem-thermal 33600 85000 120 2050
+13 mem-thermal 33600 29600 255 3900
+14 mem-thermal 33600 85000 255 3900
+15 mem-thermal 33600 85000 255 3870
+16 mem-thermal 33600 85000 255 3896
+17 mem-thermal 33600 85000 255 3900
+18 mem-thermal 33600 85000 255 3900
+19 mem-thermal 33600 85000 255 3896
+20 mem-thermal 33600 85000 255 3900
+21 mem-thermal 33600 85000 255 3925
+22 mem-thermal 33600 85000 255 3886
+Returned to fastboot, slot b, both retry counts unchanged at 7.
+
+2026-12-23T02:25:48Z
+3.32 26.13
+policy0 schedutil 300000 1900800 1900800
+policy4 schedutil 300000 2208000 2208000
+cooling_device0 pwm-fan 1 1
+cooling_device1 cpufreq-cpu0 0 21
+cooling_device2 cpufreq-cpu4 0 25
+battery-thermal 29100 48000 2000 pwm-fan
+cpu0-thermal 33500 85000 1000 pwm-fan cpufreq-cpu0
+gpu-bottom-thermal 32500 85000 1000 pwm-fan
+gpu-top-thermal 32500 85000 1000 pwm-fan
+mem-thermal 33600 85000 1000 pwm-fan
+cpu4-thermal 34100 85000 1000 pwm-fan cpufreq-cpu4
+Battery 100%, 4.273 V, 29.1 C
+6.3 mA into the battery
+Sample 1, 3900 RPM, fan setting 120/255
+21 sensors, hottest cpu3-thermal at 34.1 C
+Sample 2, 2140 RPM, fan setting 120/255
+21 sensors, hottest cpu3-thermal at 34.1 C
+Sample 3, 2082 RPM, fan setting 120/255
+21 sensors, hottest cpu3-thermal at 33.8 C
+
+Set the CPU4 fan threshold 1.5 C above idle. Ran CPU4 for four seconds.
+Kept the test threshold in place during cooldown, then restored it.
+10 cpu4-thermal 34400 85000 120 2050
+11 cpu4-thermal 41100 35900 255 2844
+LOAD 4 1 2092874140 999837816 6368
+12 cpu4-thermal 41400 35900 255 3841
+LOAD 4 2 2208084427 1000040628 6719
+13 cpu4-thermal 41400 35900 255 3929
+LOAD 4 3 2208083548 1000038232 6719
+LOAD 4 4 2208050937 1000023441 6719
+14 cpu4-thermal 38600 35900 255 3900
+15 cpu4-thermal 33800 35900 255 3911
+16 cpu4-thermal 33800 35900 255 3914
+17 cpu4-thermal 33500 35900 255 3896
+18 cpu4-thermal 33800 35900 255 3929
+19 cpu4-thermal 33500 35900 120 3929
+20 cpu4-thermal 33800 35900 120 2727
+21 cpu4-thermal 33500 35900 120 2147
+22 cpu4-thermal 33500 35900 120 2147
+23 cpu4-thermal 33500 35900 120 2103
+24 cpu4-thermal 33500 35900 120 2080
+24 cpu4-thermal 33500 85000 120 2080
+
+Final check with all original fan thresholds restored
+Sample 1, 2090 RPM, fan setting 120/255
+21 sensors, hottest cpu3-thermal at 33.8 C
+Sample 2, 2080 RPM, fan setting 120/255
+21 sensors, hottest cpu3-thermal at 33.8 C
+Sample 3, 2088 RPM, fan setting 120/255
+21 sensors, hottest cpu3-thermal at 33.8 C
+Battery 100%, 4.273 V, 29.1 C
+6.3 mA into the battery
+battery-thermal 29100 48000
+cpu0-thermal 33100 85000
+gpu-bottom-thermal 31900 85000
+gpu-top-thermal 32200 85000
+mem-thermal 32900 85000
+cpu4-thermal 34100 85000
+Returned to fastboot, slot b, both retry counts unchanged at 7.

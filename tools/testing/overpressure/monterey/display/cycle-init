@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+export PATH=/bin
+/bin/busybox --install -s /bin
+set -eu
+trap 'echo "Display cycle test failed"; poweroff -f' EXIT
+mount -t devtmpfs none /dev
+mount -t sysfs none /sys
+mount -t configfs none /sys/kernel/config
+insmod /vkms.ko create_default_dev=0
+dev=/sys/kernel/config/vkms/quest
+mkdir "$dev"
+for eye in 0 1; do
+	plane=$dev/planes/plane$eye
+	crtc=$dev/crtcs/crtc$eye
+	encoder=$dev/encoders/encoder$eye
+	conn=$dev/connectors/output$eye
+	mkdir "$plane" "$crtc" "$encoder" "$conn"
+	echo 1 > "$plane/type"
+	echo 1 > "$conn/status"
+	ln -s "$crtc" "$plane/possible_crtcs/"
+	ln -s "$crtc" "$encoder/possible_crtcs/"
+	ln -s "$encoder" "$conn/possible_encoders/"
+done
+echo 1 > "$dev/enabled"
+/cycle-panels --check
+/cycle-panels
+echo 0 > "$dev/enabled"
+trap - EXIT
+poweroff -f

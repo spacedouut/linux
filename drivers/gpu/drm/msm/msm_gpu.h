@@ -102,6 +102,8 @@ struct msm_gpu_funcs {
 
 	/* Flush perfcntrs before reading (optional): */
 	void (*perfcntr_flush)(struct msm_gpu *gpu);
+	/* Reset a reused queue ID on GPUs with a KGSL memstore. */
+	void (*reset_memstore)(struct msm_gpu *gpu, u32 ctx_id);
 	int (*get_ctx_timestamp)(struct msm_ringbuffer *ring, uint64_t *value);
 };
 

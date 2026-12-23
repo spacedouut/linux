@@ -1,0 +1,85 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# QEMU only. Drive the actual Linux thermal governor and fan driver.
+export PATH=/bin
+/bin/busybox --install -s /bin
+set -eu
+trap 'echo "Fan test failed"; poweroff -f' EXIT
+mount -t sysfs none /sys
+mount -t proc none /proc
+insmod /fan-sim.ko
+cd /sys/module/fan_sim/parameters
+sleep 1
+for path in /sys/class/hwmon/hwmon*; do
+	if [ "$(cat "$path/name")" = pwmfan ]; then
+		fan=$path
+		break
+	fi
+done
+
+expect()
+{
+	actual=$(cat "$fan/pwm1")
+	echo "$2, requested $actual/255, duty $(cat duty) ns, $(cat "$fan/fan1_input") RPM"
+	[ "$actual" = "$1" ]
+	[ "$(cat duty)" = "$((($1 * 39999 + 254) / 255))" ]
+}
+
+recover()
+{
+	sleep 3
+	expect 255 "Waiting for five good samples"
+	sleep 4
+	expect 120 "Recovered"
+}
+
+expect 255 Startup
+[ "$(stat -c %a "$fan/pwm1")" = 444 ]
+[ "$(stat -c %a "$fan/pwm1_enable")" = 444 ]
+recover
+echo 84999 > chip_temp
+echo 47999 > cell_temp
+sleep 2
+expect 120 "Below both trips"
+echo 85000 > chip_temp
+sleep 2
+expect 255 "Chip trip"
+echo 48000 > cell_temp
+echo 30000 > chip_temp
+sleep 7
+expect 255 "Battery still hot"
+echo 46001 > cell_temp
+sleep 7
+expect 255 "Above battery release temperature"
+echo 45999 > cell_temp
+recover
+echo 0 > pulse_ms
+sleep 3
+expect 255 "Stopped rotor"
+[ "$(cat "$fan/fan1_input")" -eq 0 ]
+echo 100 > pulse_ms
+sleep 7
+expect 255 "Low RPM"
+rpm=$(cat "$fan/fan1_input")
+[ "$rpm" -gt 0 ] && [ "$rpm" -lt 1000 ] || exit 1
+echo 12 > pulse_ms
+recover
+echo -274000 > cell_temp
+sleep 2
+expect 255 "Sensor read error"
+echo 29000 > cell_temp
+recover
+echo -1 > chip_temp
+sleep 2
+expect 255 "Invalid temperature"
+echo 30000 > chip_temp
+recover
+driver=/sys/bus/platform/drivers/fan-sim
+echo cell > "$driver/unbind"
+sleep 7
+expect 255 "Missing sensor"
+echo cell > "$driver/bind"
+recover
+echo "Monterey fan simulation passed"
+trap - EXIT
+poweroff -f

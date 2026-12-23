@@ -1,0 +1,291 @@
+Quest 1 Samsung PVT, Linux 7.2 CPU speed without the test8 caps
+cd5f84749993ac49b3c55666be29125fa16b614f25b0b2603c98ed4eb0640728  monterey-pvt-sdc-test9.img
+Policy columns are governor, minimum, current limit and hardware maximum in kHz.
+
+2026-12-23T01:05:04Z
+Sample 3, 2052 RPM, fan setting 120/255
+Battery 100%, 4.288 V, 28.6 C
+Monterey CPU speed follows load
+policy0 schedutil 300000 1900800 1900800
+policy4 schedutil 300000 2208000 2208000
+Cooling cpufreq-cpu0 0/21
+Cooling cpufreq-cpu4 0/25
+Three passes over all cores
+CPU0: 1131 MHz (22604799 cycles in 19985209 ns)
+CPU1: 1488 MHz (29772201 cycles in 20002657 ns)
+CPU2: 1812 MHz (36251421 cycles in 20002240 ns)
+CPU3: 1901 MHz (38018924 cycles in 20002188 ns)
+CPU4: 1843 MHz (36876095 cycles in 20008855 ns)
+CPU5: 2127 MHz (42539420 cycles in 20001458 ns)
+CPU6: 1896 MHz (37857940 cycles in 19969895 ns)
+CPU7: 1901 MHz (38018855 cycles in 20001458 ns)
+CPU0: 307 MHz (6125784 cycles in 19956562 ns)
+CPU1: 535 MHz (10708296 cycles in 20005052 ns)
+CPU2: 850 MHz (17010196 cycles in 20006198 ns)
+CPU3: 1518 MHz (30368260 cycles in 20003385 ns)
+CPU4: 1261 MHz (25221160 cycles in 20005000 ns)
+CPU5: 1630 MHz (32592831 cycles in 20001666 ns)
+CPU6: 1934 MHz (38655277 cycles in 19984740 ns)
+CPU7: 2187 MHz (43737043 cycles in 20001458 ns)
+CPU0: 466 MHz (9283270 cycles in 19911459 ns)
+CPU1: 921 MHz (18427371 cycles in 20003229 ns)
+CPU2: 1241 MHz (24831697 cycles in 20003438 ns)
+CPU3: 1694 MHz (33884287 cycles in 20002448 ns)
+CPU4: 1461 MHz (29219352 cycles in 20005000 ns)
+CPU5: 1617 MHz (32339833 cycles in 20001302 ns)
+CPU6: 1869 MHz (37297999 cycles in 19955938 ns)
+CPU7: 1993 MHz (39864354 cycles in 20001250 ns)
+Battery 100%, 4.284 V, 28.6 C
+Sample 1, 2082 RPM, fan setting 120/255
+21 sensors, hottest cpu3-thermal at 34.7 C
+Sample 2, 2052 RPM, fan setting 120/255
+21 sensors, hottest cpu1-thermal at 34.4 C
+Sample 3, 2052 RPM, fan setting 120/255
+21 sensors, hottest cpu3-thermal at 34.4 C
+Selected Linux time_in_state entries (kHz and ticks)
+policy0 activity
+300000 1634
+364800 8
+441600 8
+518400 7
+595200 6
+672000 4
+748800 4
+825600 5
+883200 6
+960000 8
+1036800 6
+1094400 2
+1171200 2
+1248000 7
+1324800 2
+1401600 1
+1478400 3
+1555200 1
+1670400 2
+1824000 1
+1900800 11
+policy4 activity
+300000 1632
+345600 6
+422400 8
+499200 8
+576000 6
+652800 2
+729600 7
+806400 4
+902400 7
+979200 4
+1056000 2
+1132800 3
+1190400 4
+1344000 3
+1420800 14
+1728000 1
+1804800 1
+1881600 1
+1958400 1
+2035200 1
+2112000 1
+2208000 7
+Back in fastboot, same slot and retry counts.
+
+2026-12-23T01:05:46Z
+Sample 3, 2082 RPM, fan setting 120/255
+Battery 100%, 4.289 V, 28.6 C
+Monterey CPU speed follows load
+policy0 schedutil 300000 1900800 1900800
+policy4 schedutil 300000 2208000 2208000
+Cooling cpufreq-cpu0 0/21
+Cooling cpufreq-cpu4 0/25
+Ten short samples each on CPU3 and CPU7
+CPU3: 1748 MHz (34964289 cycles in 20006666 ns)
+CPU3: 1876 MHz (37522130 cycles in 20002344 ns)
+CPU3: 1901 MHz (38018580 cycles in 20002136 ns)
+CPU3: 1900 MHz (37984171 cycles in 19986615 ns)
+CPU3: 1901 MHz (37997908 cycles in 19992760 ns)
+CPU3: 1901 MHz (37999649 cycles in 19993593 ns)
+CPU3: 1657 MHz (33069458 cycles in 19951719 ns)
+CPU3: 1901 MHz (38018477 cycles in 20001980 ns)
+CPU3: 1901 MHz (38016248 cycles in 20001980 ns)
+CPU3: 1900 MHz (37981975 cycles in 19986146 ns)
+CPU7: 1572 MHz (31438045 cycles in 20002709 ns)
+CPU7: 1648 MHz (32963662 cycles in 20001615 ns)
+CPU7: 668 MHz (13364997 cycles in 20004480 ns)
+CPU7: 965 MHz (19308426 cycles in 20002865 ns)
+CPU7: 1093 MHz (21840921 cycles in 19977759 ns)
+CPU7: 1617 MHz (32348622 cycles in 20002136 ns)
+CPU7: 699 MHz (13962313 cycles in 19988802 ns)
+CPU7: 1001 MHz (20004511 cycles in 19991406 ns)
+CPU7: 1553 MHz (31048458 cycles in 19993386 ns)
+CPU7: 1574 MHz (31479373 cycles in 20001614 ns)
+Battery 100%, 4.286 V, 28.6 C
+Sample 1, 2050 RPM, fan setting 120/255
+21 sensors, hottest cpu3-thermal at 34.1 C
+Sample 2, 2052 RPM, fan setting 120/255
+21 sensors, hottest cpu3-thermal at 34.1 C
+Sample 3, 2082 RPM, fan setting 120/255
+21 sensors, hottest cpu4-thermal at 34.7 C
+Selected Linux time_in_state entries (kHz and ticks)
+policy0 activity
+300000 1654
+364800 6
+441600 2
+518400 5
+595200 2
+672000 5
+748800 2
+825600 2
+883200 2
+960000 4
+1036800 2
+1171200 1
+1248000 3
+1324800 1
+1555200 1
+1900800 29
+policy4 activity
+300000 1582
+345600 8
+422400 17
+499200 11
+576000 11
+652800 10
+729600 10
+806400 9
+902400 10
+979200 9
+1056000 8
+1132800 5
+1190400 2
+1267200 2
+1344000 5
+1420800 14
+1497600 3
+1574400 2
+1651200 2
+1728000 1
+1804800 1
+Back in fastboot, same slot and retry counts.
+
+2026-12-23T01:06:32Z
+Sample 3, 2082 RPM, fan setting 120/255
+Battery 100%, 4.289 V, 28.6 C
+Monterey CPU speed follows load
+policy0 schedutil 300000 1900800 1900800
+policy4 schedutil 300000 2208000 2208000
+Cooling cpufreq-cpu0 0/21
+Cooling cpufreq-cpu4 0/25
+Twelve CPU7 samples while CPU6 runs a short loop
+CPU7: 1875 MHz (37499003 cycles in 20003646 ns)
+CPU7: 1379 MHz (27576876 cycles in 20002187 ns)
+CPU7: 1453 MHz (29060188 cycles in 20002396 ns)
+CPU7: 1242 MHz (24842315 cycles in 20002395 ns)
+CPU7: 1235 MHz (24680589 cycles in 19988386 ns)
+CPU7: 1259 MHz (25156791 cycles in 19989271 ns)
+CPU7: 1226 MHz (24505892 cycles in 19991303 ns)
+CPU7: 1145 MHz (22887861 cycles in 19991979 ns)
+CPU7: 1193 MHz (23838532 cycles in 19982760 ns)
+CPU7: 1124 MHz (22468065 cycles in 19991198 ns)
+CPU7: 1164 MHz (23283223 cycles in 20002656 ns)
+CPU7: 1149 MHz (22951751 cycles in 19980782 ns)
+Battery 100%, 4.289 V, 28.6 C
+Sample 1, 2082 RPM, fan setting 120/255
+21 sensors, hottest cpu3-thermal at 34.1 C
+Sample 2, 2082 RPM, fan setting 120/255
+21 sensors, hottest cpu3-thermal at 34.1 C
+Sample 3, 2082 RPM, fan setting 120/255
+21 sensors, hottest cpu3-thermal at 34.1 C
+Selected Linux time_in_state entries (kHz and ticks)
+policy0 activity
+300000 1632
+364800 8
+441600 11
+518400 7
+595200 6
+672000 8
+748800 8
+825600 6
+883200 5
+960000 9
+1036800 5
+1094400 1
+1171200 4
+1248000 8
+1324800 2
+1401600 2
+1900800 6
+policy4 activity
+300000 1609
+345600 6
+422400 6
+499200 6
+576000 6
+652800 2
+729600 7
+806400 3
+902400 12
+979200 13
+1056000 13
+1132800 11
+1190400 11
+1267200 7
+1344000 4
+1420800 8
+1497600 1
+2208000 1
+Back in fastboot, same slot and retry counts.
+
+2026-12-23T01:07:14Z
+Sample 3, 2082 RPM, fan setting 120/255
+Battery 100%, 4.290 V, 28.6 C
+Monterey CPU speed follows load
+policy0 schedutil 300000 1900800 1900800
+policy4 schedutil 300000 2208000 2208000
+Cooling cpufreq-cpu0 0/21
+Cooling cpufreq-cpu4 0/25
+Request the maximum for three samples per group, then restore its minimum
+CPU3: 1901 MHz (38025054 cycles in 20005365 ns)
+CPU3: 1901 MHz (38019726 cycles in 20002292 ns)
+CPU3: 1901 MHz (37973484 cycles in 19979532 ns)
+policy0 restored 300000
+CPU7: 2208 MHz (44162413 cycles in 20002239 ns)
+CPU7: 2208 MHz (44140304 cycles in 19993543 ns)
+CPU7: 2208 MHz (44145667 cycles in 19994948 ns)
+policy4 restored 300000
+Battery 100%, 4.289 V, 28.6 C
+Sample 1, 2074 RPM, fan setting 120/255
+21 sensors, hottest cpu7-thermal at 33.8 C
+Sample 2, 2082 RPM, fan setting 120/255
+21 sensors, hottest cpu3-thermal at 34.1 C
+Sample 3, 2082 RPM, fan setting 120/255
+21 sensors, hottest cpu3-thermal at 34.1 C
+Selected Linux time_in_state entries (kHz and ticks)
+policy0 activity
+300000 1663
+364800 2
+441600 2
+518400 1
+595200 1
+672000 1
+748800 1
+1248000 1
+1900800 14
+policy4 activity
+300000 1540
+345600 12
+422400 14
+499200 17
+576000 10
+652800 11
+729600 13
+806400 9
+902400 17
+979200 11
+1056000 9
+1132800 7
+1267200 1
+1420800 7
+1497600 4
+2208000 6
+Back in fastboot, same slot and retry counts.

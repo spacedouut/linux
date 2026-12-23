@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/samsung,lightman.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung Lightman 1440x1600 OLED panel
+
+maintainers:
+  - Neil Armstrong <neil.armstrong@linaro.org>
+
+description: |
+  The Samsung version of the original Oculus Quest has two panels.
+  Each has its own four-lane MIPI DSI link and active-low reset.
+  The panels share the same supplies.
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    const: samsung,lightman
+
+  reg:
+    maxItems: 1
+
+  vdd-supply:
+    description: 1.88 V display interface supply
+
+  avdd-supply:
+    description: Shared OLED supply gated by the two panel requests
+
+  vddio-supply:
+    description: 1.8 V I/O supply
+
+  vci-supply:
+    description: 3.3 V panel supply
+
+  rotation: true
+  reset-gpios: true
+  port: true
+
+required:
+  - compatible
+  - reg
+  - vdd-supply
+  - avdd-supply
+  - vddio-supply
+  - vci-supply
+  - reset-gpios
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "samsung,lightman";
+            reg = <0>;
+            vdd-supply = <&vdd>;
+            avdd-supply = <&oled_avdd>;
+            vddio-supply = <&vddio>;
+            vci-supply = <&vci>;
+            reset-gpios = <&tlmm 8 GPIO_ACTIVE_LOW>;
+        };
+    };
+...

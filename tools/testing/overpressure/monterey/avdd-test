@@ -1,0 +1,86 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# PID 1 in the QEMU test only.
+export PATH=/bin
+/bin/busybox --install -s /bin
+set -eu
+trap 'echo "AVDD test failed"; poweroff -f' EXIT
+mount -t sysfs none /sys
+mount -t proc none /proc
+cd /sys/bus/platform/devices
+set -- gpio-sim/gpiochip*
+pins=$1
+boot="boot-consumer/state"
+fault="fault-consumer/state"
+
+pull()
+{
+	echo "pull-$2" > "$pins/sim_gpio$1/pull"
+}
+
+# Read physical pin levels after the threaded IRQ has run.
+expect()
+{
+	sleep 0.05
+	pmi=$(cat "$pins/sim_gpio$1/value")
+	avdd=$(cat "$pins/sim_gpio$(($1 + 1))/value")
+	if [ "$pmi$avdd" != "$2" ]; then
+		echo "$3 expected $2, got $pmi$avdd"
+		exit 1
+	fi
+	echo "PASS $3"
+}
+
+test "$(cat "$boot")" = enabled
+expect 2 01 "bootloader handoff"
+pull 0 up
+expect 2 01 "A alone holds on"
+pull 0 down
+expect 2 10 "both low switch off"
+pull 1 up
+expect 2 10 "B alone holds off"
+pull 0 up
+expect 2 01 "both high switch on"
+pull 0 down
+expect 2 01 "B alone holds on"
+pull 1 down
+expect 2 10 "both low switch off in reverse order"
+pull 0 up
+expect 2 10 "A alone holds off"
+pull 1 up
+expect 2 01 "both high switch on in reverse order"
+echo disabled > "$boot"
+expect 2 10 "consumer disable overrides requests"
+pull 0 down
+pull 0 up
+expect 2 10 "disabled supply ignores edges"
+pull 1 down
+echo enabled > "$boot"
+expect 2 10 "a single request cannot restart the supply"
+pull 1 up
+expect 2 01 "agreement restores power after re-enable"
+echo disabled > "$boot"
+echo enabled > "$boot"
+expect 2 01 "enable samples existing requests"
+
+test "$(cat "$fault")" = disabled
+expect 6 10 "no bootloader handoff"
+pull 8 up
+echo enabled > "$fault"
+expect 6 10 "armed without panel requests"
+pull 4 up
+pull 5 up
+expect 6 01 "protected supply on"
+pull 8 down
+expect 6 10 "overcurrent shuts down"
+pull 8 up
+pull 4 down
+pull 4 up
+expect 6 10 "requests cannot clear overcurrent"
+echo disabled > "$fault"
+echo enabled > "$fault"
+test "$(cat "$fault")" = disabled
+expect 6 10 "consumer cannot clear overcurrent"
+echo "Monterey AVDD simulation passed"
+trap - EXIT
+poweroff -f

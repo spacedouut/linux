@@ -1,0 +1,66 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Run on demand from the RAM console. Never change clock or cooling policy.
+set -eu
+
+gpu=
+# shellcheck source=stress-common
+. /bin/stress-common
+
+work=/cpu-stress
+mkdir "$work" || stop "another run is active"
+workers=
+cleanup()
+{
+	for pid in $workers; do
+		kill "$pid" 2>/dev/null || :
+	done
+	wait || :
+	rm -f "$work"/cpu*
+	rmdir "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+stage()
+{
+	phase=$1
+	seconds=$2
+	shift 2
+	sample
+	for cpu in "$@"; do
+		check-speed --load "$cpu" "$seconds" > "$work/cpu$cpu" &
+		workers="$workers $!"
+	done
+	n=0
+	while [ "$n" -lt "$seconds" ]; do
+		sleep 1
+		sample
+		n=$((n + 1))
+		remaining=
+		for pid in $workers; do
+			if kill -0 "$pid" 2>/dev/null; then
+				remaining="$remaining $pid"
+			else
+				wait "$pid" || stop "worker failed"
+			fi
+		done
+		workers=$remaining
+		if [ "$#" -gt 0 ] && [ -z "$workers" ]; then
+			break
+		fi
+	done
+	for pid in $workers; do
+		wait "$pid" || stop "worker failed"
+	done
+	workers=
+	for cpu in "$@"; do
+		cat "$work/cpu$cpu"
+	done
+}
+
+stage idle 5
+stage pair 15 0 4
+stage all 180 0 1 2 3 4 5 6 7
+stage recovery 30
+echo "Monterey CPU stress passed"

@@ -926,6 +926,20 @@ config DRM_PANEL_SAMSUNG_LD9040
 	depends on BACKLIGHT_CLASS_DEVICE
 	select VIDEOMODE_HELPERS
 
+config DRM_PANEL_SAMSUNG_LIGHTMAN
+	tristate "Samsung Lightman OLED panel for Oculus Quest"
+	depends on OF && GPIOLIB && REGULATOR
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_KMS_HELPER
+	select DRM_MIPI_DSI
+	select DRM_DISPLAY_HELPER
+	select DRM_DISPLAY_DSC_HELPER
+	help
+	  Enable the 1440x1600 Samsung displays used on some first-generation
+	  Quest headsets. Each screen uses a four-lane MIPI DSI link with
+	  display stream compression. The startup sequence has only been
+	  tested in QEMU. Leave this disabled on physical headsets.
+
 config DRM_PANEL_SAMSUNG_LTL106HL02
 	tristate "Samsung LTL106HL02 panel"
 	depends on OF

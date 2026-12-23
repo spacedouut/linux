@@ -320,6 +320,140 @@ static bool thermal_of_cm_lookup(struct device_node *cm_np,
 	return false;
 }
 
+/*
+ * A cooling device can probe before any of its sensors. Remember the
+ * active maps in firmware independently of the bindings that exist now.
+ * Keep names, not zone pointers, across sensor removal and reprobe.
+ */
+struct thermal_of_monitor {
+	struct thermal_cooling_device *cdev;
+	struct list_head zones;
+};
+
+struct thermal_of_input {
+	struct list_head node;
+	char name[THERMAL_NAME_LENGTH];
+};
+
+struct thermal_of_monitor *
+devm_thermal_of_monitor_register(struct device *dev, struct thermal_cooling_device *cdev)
+{
+	struct device_node *zones __free(device_node) =
+		of_find_node_by_name(NULL, "thermal-zones");
+	struct thermal_of_monitor *monitor;
+
+	if (!zones || !cdev)
+		return ERR_PTR(-ENODEV);
+
+	monitor = devm_kzalloc(dev, sizeof(*monitor), GFP_KERNEL);
+	if (!monitor)
+		return ERR_PTR(-ENOMEM);
+
+	INIT_LIST_HEAD(&monitor->zones);
+	monitor->cdev = cdev;
+	for_each_available_child_of_node_scoped(zones, zone) {
+		struct device_node *maps __free(device_node) =
+			of_get_child_by_name(zone, "cooling-maps");
+		struct device_node *trips __free(device_node) =
+			of_get_child_by_name(zone, "trips");
+
+		if (!maps || !trips)
+			continue;
+
+		for_each_child_of_node_scoped(trips, np) {
+			struct thermal_trip trip = { .priv = np };
+			struct thermal_of_input *input;
+			struct cooling_spec spec;
+
+			if (thermal_of_get_trip_type(np, &trip.type) ||
+			    trip.type != THERMAL_TRIP_ACTIVE ||
+			    !thermal_of_cm_lookup(maps, &trip, cdev, &spec))
+				continue;
+
+			input = devm_kzalloc(dev, sizeof(*input), GFP_KERNEL);
+			if (!input)
+				return ERR_PTR(-ENOMEM);
+			if (strscpy(input->name, zone->name) < 0)
+				return ERR_PTR(-EINVAL);
+
+			list_add_tail(&input->node, &monitor->zones);
+			break;
+		}
+	}
+
+	if (list_empty(&monitor->zones))
+		return ERR_PTR(-ENODEV);
+
+	return monitor;
+}
+EXPORT_SYMBOL_GPL(devm_thermal_of_monitor_register);
+
+static int thermal_of_check_input(struct thermal_zone_device *tz,
+				  struct thermal_cooling_device *cdev,
+				  int minimum, bool recovering)
+{
+	const struct thermal_trip_desc *td;
+	bool bound = false;
+	int temp, ret;
+
+	guard(thermal_zone)(tz);
+	if (tz->state != TZ_STATE_READY || tz->mode != THERMAL_DEVICE_ENABLED)
+		return -ENODEV;
+
+	ret = __thermal_zone_get_temp(tz, &temp);
+	if (ret)
+		return ret;
+	if (temp <= THERMAL_TEMP_INVALID || temp < minimum)
+		return -ENODATA;
+
+	for_each_trip_desc(tz, td) {
+		const struct thermal_trip *trip = &td->trip;
+		struct thermal_instance *instance;
+
+		if (trip->type != THERMAL_TRIP_ACTIVE)
+			continue;
+
+		list_for_each_entry(instance, &td->thermal_instances, trip_node) {
+			if (instance->cdev != cdev)
+				continue;
+			bound = true;
+			if (temp >= trip->temperature ||
+			    (recovering &&
+			     temp > (s64)trip->temperature - trip->hysteresis))
+				return -EAGAIN;
+		}
+	}
+
+	return bound ? 0 : -ENODEV;
+}
+
+/*
+ * Called from process context, outside the cooling device lock. Take
+ * a short-lived reference before sleeping in a sensor driver. Unregister
+ * marks the zone exiting under its lock before releasing the sensor.
+ */
+int thermal_of_monitor_check(struct thermal_of_monitor *monitor, int minimum,
+			     bool recovering)
+{
+	struct thermal_of_input *input;
+
+	list_for_each_entry(input, &monitor->zones, node) {
+		struct thermal_zone_device *tz;
+		int ret;
+
+		tz = thermal_zone_get_by_name(input->name);
+		if (IS_ERR(tz))
+			return PTR_ERR(tz);
+
+		ret = thermal_of_check_input(tz, monitor->cdev, minimum, recovering);
+		put_device(&tz->device);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+EXPORT_SYMBOL_GPL(thermal_of_monitor_check);
+
 static bool thermal_of_should_bind(struct thermal_zone_device *tz,
 				   const struct thermal_trip *trip,
 				   struct thermal_cooling_device *cdev,

@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Runs only in QEMU. Act as the PC on the other end of the USB cable.
+set -eu
+while [ ! -c /dev/ttyACM0 ]; do sleep 1; done
+exec 3<>/dev/ttyACM0
+stty raw -echo <&3
+touch /host-ready
+expected="MONTEREY_$(uname -r)_OK"
+while IFS= read -r line <&3; do
+	echo "USB received: $line"
+	case "$line" in
+	*"Monterey RAM test"*)
+		# The guest must expand the command. An echo cannot pass.
+		# shellcheck disable=SC2016
+		printf '%s\r' 'echo MONTEREY_$(uname -r)_OK' >&3
+		;;
+	*"$expected"*)
+		echo "Monterey USB loopback passed"
+		poweroff -f
+		exit 0
+		;;
+	esac
+done

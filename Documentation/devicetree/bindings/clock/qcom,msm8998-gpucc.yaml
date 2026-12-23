@@ -24,6 +24,9 @@ properties:
       - description: Board XO source
       - description: GPLL0 main branch source (gcc_gpu_gpll0_clk_src)
 
+  vdd-gfx-supply:
+    description: Power supply for the GPU GX domain
+
   clock-names:
     items:
       - const: xo

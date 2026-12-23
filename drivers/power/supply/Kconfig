@@ -770,6 +770,15 @@ config BATTERY_PM8916_BMS_VM
 	  To compile this driver as module, choose M here: the
 	  module will be called pm8916_bms_vm.
 
+config BATTERY_QCOM_PMI8998_FG
+	tristate "Qualcomm PMI8998 battery fuel gauge"
+	depends on MFD_SPMI_PMIC
+	help
+	  Read battery presence, charge, voltage, current and temperature
+	  from a PMI8998 gauge already configured by firmware. This driver
+	  leaves the battery profile and charger configuration untouched.
+	  The module is called qcom_pmi8998_fg.
+
 config CHARGER_PM8916_LBC
 	tristate "Qualcomm PM8916 Linear Battery Charger support"
 	depends on MFD_SPMI_PMIC || COMPILE_TEST

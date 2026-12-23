@@ -1,0 +1,91 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Write an initramfs to stdout. No device or root privileges are needed.
+set -euo pipefail
+
+if [[ $# -lt 2 || $# -gt 3 || ( $# == 3 && $3 != --qemu ) ]]; then
+	echo "Usage: $0 kernel-output static-arm64-busybox [--qemu]" >&2
+	exit 2
+fi
+
+out=$(realpath "$1")
+busybox=$(realpath "$2")
+here=$(dirname "$(realpath "$0")")
+if ! file -Lb "$busybox" | grep -q 'ARM aarch64.*statically linked'; then
+	echo "Expected a statically linked arm64 BusyBox" >&2
+	exit 1
+fi
+
+# BusyBox reboot on the test image cannot pass a bootloader restart reason.
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+tools=(return-to-fastboot check-speed display/show-eyes)
+if grep -qx CONFIG_MSM_GPUCC_8998=y "$out/.config" && [[ -n ${GPU_SYSROOT:-} ]]; then
+	root=$(realpath "$GPU_SYSROOT")
+	lib=$root/usr/lib/aarch64-linux-gnu
+	"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" --sysroot="$root" -B"$lib/" \
+		-I"$root/usr/include/aarch64-linux-gnu" -I"$root/usr/include/libdrm" \
+		-I"$root/usr/include" -O2 -Wall -Werror "$here/display/gpu-eyes.c" \
+		-L"$lib" -Wl,-rpath-link,"$lib" -lgbm -lEGL -lGLESv2 -o "$work/gpu-eyes"
+	args=()
+	if [[ ${3-} == --qemu || -z ${GPU_FIRMWARE:-} ]]; then
+		args+=(--simulate)
+	else
+		args+=(--firmware "$GPU_FIRMWARE")
+	fi
+	"$here/display/gpu-files.py" "$root" "$work/gpu-eyes" "${args[@]}" > "$work/gpu.list"
+fi
+if grep -qx CONFIG_DRM_MSM_DPU=y "$out/.config"; then
+	tools+=(display/cycle-panels)
+fi
+for tool in "${tools[@]}"; do
+	"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" -Os -static -nostdlib -no-pie -s \
+		-fno-asynchronous-unwind-tables -fno-stack-protector \
+		-I"$here/../../../include/nolibc" "$here/$tool.c" -o "$work/${tool##*/}"
+done
+
+{
+	cat <<EOF_LIST
+dir /bin 0755 0 0
+dir /dev 0755 0 0
+dir /proc 0755 0 0
+dir /sys 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+file /bin/busybox $busybox 0755 0 0
+slink /bin/sh busybox 0777 0 0
+file /init $here/init 0755 0 0
+file /bin/return-to-fastboot $work/return-to-fastboot 0755 0 0
+file /bin/show-eyes $work/show-eyes 0755 0 0
+file /bin/check-speed $work/check-speed 0755 0 0
+file /bin/stress-cpu $here/stress-cpu 0755 0 0
+file /bin/stress-common $here/stress-common 0644 0 0
+file /bin/check-cooling $here/check-cooling 0755 0 0
+file /bin/check-battery $here/check-battery 0755 0 0
+EOF_LIST
+	if [[ -f $work/gpu.list ]]; then
+		echo "dir /tmp 1777 0 0"
+		echo "file /bin/stress-gpu $here/stress-gpu 0755 0 0"
+		cat "$work/gpu.list"
+	fi
+	if [[ -x $work/cycle-panels ]]; then
+		echo "file /bin/cycle-panels $work/cycle-panels 0755 0 0"
+		if grep -qx CONFIG_ARM_SMMU=m "$out/.config" && grep -qx CONFIG_DRM_MSM=m "$out/.config"; then
+			echo "file /bin/load-panels $here/load-panels 0755 0 0"
+			echo "file /bin/set-brightness $here/set-brightness 0755 0 0"
+		fi
+	fi
+	if grep -qx CONFIG_DRM_MSM=m "$out/.config"; then
+		echo "dir /display 0755 0 0"
+		for module in soc/qcom/{mdt_loader,ubwc_config} gpu/drm/{drm_exec,drm_gpuvm,scheduler/gpu-sched,msm/msm}; do
+			echo "file /display/${module##*/}.ko $out/drivers/$module.ko 0644 0 0"
+		done
+	fi
+	if grep -qx CONFIG_ARM_SMMU=m "$out/.config"; then
+		echo "file /arm_smmu.ko $out/drivers/iommu/arm/arm-smmu/arm_smmu.ko 0644 0 0"
+	fi
+	if [[ ${3-} == --qemu ]]; then
+		echo "file /test-usb $here/test-usb 0755 0 0"
+		echo "file /dummy_hcd.ko $out/drivers/usb/gadget/udc/dummy_hcd.ko 0644 0 0"
+		echo "file /cdc-acm.ko $out/drivers/usb/class/cdc-acm.ko 0644 0 0"
+	fi
+} | "$out/usr/gen_init_cpio" -t 0 - | gzip -n

@@ -1,0 +1,45 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Read the actual tachometer separately from the requested fan speed.
+set -eu
+fan=
+for path in /sys/class/hwmon/hwmon*; do
+	[ -r "$path/name" ] || continue
+	if [ "$(cat "$path/name")" = pwmfan ]; then
+		fan=$path
+		break
+	fi
+done
+if [ -z "$fan" ] || [ ! -r "$fan/fan1_input" ]; then
+	echo "No fan speed sensor found" >&2
+	exit 1
+fi
+
+# The kernel updates RPM about once per second. Skip the startup sample.
+for sample in 1 2 3; do
+	sleep 2
+	rpm=$(cat "$fan/fan1_input")
+	pwm=$(cat "$fan/pwm1")
+	count=0
+	highest=
+	for zone in /sys/class/thermal/thermal_zone*; do
+		[ -r "$zone/temp" ] || continue
+		temp=$(cat "$zone/temp") || continue
+		count=$((count + 1))
+		if [ -z "$highest" ] || [ "$temp" -gt "$highest" ]; then
+			highest=$temp
+			name=$(cat "$zone/type")
+		fi
+	done
+	echo "Sample $sample, $rpm RPM, fan setting $pwm/255"
+	if [ "$count" -eq 0 ]; then
+		echo "No temperature readings" >&2
+		exit 1
+	fi
+	awk -v n="$count" -v zone="$name" -v t="$highest" \
+		'BEGIN { printf "%d sensors, hottest %s at %.1f C\n", n, zone, t / 1000 }'
+	if [ "$rpm" -le 0 ]; then
+		echo "No rotation detected" >&2
+		exit 1
+	fi
+done

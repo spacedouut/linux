@@ -1,0 +1,41 @@
+Samsung PVT, temporary RAM boots, Linux 7.2.0-monterey-test10+
+Both boots returned to fastboot with unchanged slots and retry counts.
+
+First run with the test program copied into RAM
+2026-12-23T02:02:13Z
+cd1340effd4f91d8aa0c026eb5639bd2d9dcee694bff002384b21673d1ea9134  monterey-pvt-sdc-test10.img
+Frames in one second: 73 73
+Verified 4608000 pixels, swap 0 mirror 0
+Restored original framebuffer
+Visual check by the wearer: upright teal L on the left, orange R on the right.
+Both arrows pointed up. No software swap or mirror.
+
+Repeat using the packaged show-eyes command
+2026-12-23T02:06:20Z
+ba34ac7926068866f702d9c873b57dd7fc88680e403f19d9d52c86a7ac430d60  monterey-pvt-sdc-test10-eyes.img
+Invalid duration checks with 0 and 91 seconds, then show-eyes 5
+Usage: show-eyes [seconds from 1 to 90]
+Usage: show-eyes [seconds from 1 to 90]
+Frames in one second: 73 73
+Verified 4608000 pixels, holding for 5 seconds
+Restored original framebuffer
+status=0
+Battery 100%, 4.274 V, 29.1 C
+
+ gpio5   : in  high func0 2mA pull down
+ gpio8   : out high func0 16mA pull up
+ gpio9   : out high func0 16mA pull up
+ gpio25  : out high func0 2mA pull down
+ gpio35  : out high func0 2mA pull down
+ gpio36  : out high func0 2mA pull down
+ gpio133 : in  high func0 2mA pull down
+mdss_mdp.panel=1:dsi:0:qcom,mdss_dsi_sdc_lightman_video:config0:1:qcom,mdss_dsi_sdc_lightman_video:config0:cfg:split_dsi:panelid:00004000
+androidboot.panel_type=1TJ350
+
+Uptime and idle time in seconds, followed by both display frame counters
+24.16 188.64
+0x00001C5A
+0x00001C5A
+0x00001DC2
+0x00001DC2
+29.18 228.67

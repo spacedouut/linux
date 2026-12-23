@@ -1,0 +1,58 @@
+Quest 1 Samsung PVT, Linux 7.2 automatic fan control over USB
+6b42e2909e6fe3eab4acbd65422d8ca392f5c6e24a0fdf27c6ef7d0c899ca79e  monterey-pvt-sdc-test5.img
+
+2026-12-23T00:46:24Z
+Startup
+Seconds since boot, fan setting (out of 255), RPM
+3.60 255 3870
+4.62 255 3867
+5.62 120 3870
+6.64 120 2815
+7.65 120 2111
+8.66 120 2052
+9.67 120 2082
+10.68 120 2052
+11.70 120 2050
+12.71 120 2052
+Monterey fan 255/255 (starting)
+Monterey fan 255/255 (checking temperatures and RPM)
+Monterey fan 120/255 (normal temperatures and RPM)
+Sample 1, 2082 RPM, fan setting 120/255
+21 sensors, hottest cpu6-thermal at 35.4 C
+Sample 2, 2082 RPM, fan setting 120/255
+21 sensors, hottest cpu3-thermal at 35.1 C
+Sample 3, 2052 RPM, fan setting 120/255
+21 sensors, hottest cpu6-thermal at 35.4 C
+Battery 100%, 4.271 V, 28.9 C
+Back in fastboot, same slot and retry counts.
+
+2026-12-23T00:47:11Z
+Stopped the fan control worker after check-cooling
+Seconds since boot, fan setting (out of 255), RPM, worker PID
+10.70 255 2082 111
+11.71 255 2871 276
+12.72 255 3841 276
+13.72 255 3900 276
+14.74 255 3900 276
+15.76 255 3929 276
+16.77 120 3900 276
+17.79 120 3017 276
+18.80 120 2170 276
+19.81 120 2082 276
+20.83 120 2082 276
+21.84 120 2082 276
+Monterey fan 255/255 (starting)
+Monterey fan 255/255 (checking temperatures and RPM)
+Monterey fan 120/255 (normal temperatures and RPM)
+Monterey fan controller exited, restarting
+Monterey fan 255/255 (starting)
+Monterey fan 255/255 (checking temperatures and RPM)
+Monterey fan 120/255 (normal temperatures and RPM)
+Sample 1, 3870 RPM, fan setting 120/255
+21 sensors, hottest cpu6-thermal at 35.4 C
+Sample 2, 2140 RPM, fan setting 120/255
+21 sensors, hottest cpu6-thermal at 35.4 C
+Sample 3, 2052 RPM, fan setting 120/255
+21 sensors, hottest cpu6-thermal at 35.4 C
+Battery 100%, 4.271 V, 28.9 C
+Back in fastboot, same slot and retry counts.

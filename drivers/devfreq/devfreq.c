@@ -418,7 +418,12 @@ int devfreq_update_target(struct devfreq *devfreq, unsigned long freq)
 		freq = min_freq;
 		flags &= ~DEVFREQ_FLAG_LEAST_UPPER_BOUND; /* Use GLB */
 	}
-	if (freq > max_freq) {
+	/*
+	 * A boost can push the minimum up to the thermal maximum.
+	 * PM QoS rounds that maximum up to kHz, so even an equal
+	 * request must round down to avoid selecting the next OPP.
+	 */
+	if (freq >= max_freq) {
 		freq = max_freq;
 		flags |= DEVFREQ_FLAG_LEAST_UPPER_BOUND; /* Use LUB */
 	}

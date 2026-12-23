@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "msm8998-oculus-monterey-pvt-sdc-panels.dts"
+#include "msm8998-gfx-cpr.dtsi"
+
+/ {
+	reserved-memory {
+		/* The 4.4 loader places the signed A540 image here. */
+		zap_shader_region: memory@fcc00000 {
+			reg = <0 0xfcc00000 0 0x2000>;
+			no-map;
+		};
+	};
+};
+
+&adreno_gpu {
+	#cooling-cells = <2>;
+	status = "okay";
+
+	zap-shader {
+		memory-region = <&zap_shader_region>;
+		firmware-name = "qcom/monterey/a540_zap.mdt";
+	};
+};
+
+&gpucc {
+	vdd-gfx-supply = <&pm8005_s1>;
+};
+
+&gfx_cpr {
+	vdd-supply = <&pm8005_s1>;
+};
+
+&pm8005_regulators {
+	vdd_s1-supply = <&vph_pwr>;
+
+	pm8005_s1: s1 {
+		regulator-name = "vdd_gfx";
+		regulator-min-microvolt = <524000>;
+		regulator-max-microvolt = <1052000>;
+		regulator-enable-ramp-delay = <500>;
+	};
+};
+
+/ {
+	thermal-zones {
+		gpu-bottom-thermal {
+			trips {
+				gpu_bottom_slow: throttle-trip {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&gpu_bottom_slow>;
+					cooling-device = <&adreno_gpu 0 THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		gpu-top-thermal {
+			trips {
+				gpu_top_slow: throttle-trip {
+					temperature = <75000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&gpu_top_slow>;
+					cooling-device = <&adreno_gpu 0 THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+	};
+};

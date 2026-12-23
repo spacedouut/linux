@@ -1,0 +1,92 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Temporary developer console. Use only on a trusted USB connection.
+export PATH=/bin
+/bin/busybox --install -s /bin
+
+fail()
+{
+	echo "Monterey: $*" >&2
+	echo "Monterey: $*" >/dev/kmsg
+	# PID 1 must stay alive so the kernel can preserve its diagnostics.
+	while :; do sleep 60; done
+}
+
+mount -t devtmpfs none /dev || fail "cannot mount /dev"
+mount -t proc none /proc || fail "cannot mount /proc"
+mount -t sysfs none /sys || fail "cannot mount /sys"
+mount -t configfs none /sys/kernel/config || fail "cannot mount configfs"
+mount -t pstore none /sys/fs/pstore || echo "No saved crash log"
+echo "Monterey RAM test: $(uname -r)" >/dev/kmsg
+
+# Only the QEMU test archive contains these modules and the test client.
+if [ -x /test-usb ]; then
+	if show-eyes; then
+		fail "headset display test ran on a virtual machine"
+	fi
+	check-speed || fail "CPU cycle counters"
+	# The load worker exits when orphaned to PID 1. Give it a parent.
+	sh -c 'check-speed --timed-load 0 1; exit $?' || fail "CPU load test"
+	if [ -x /bin/gpu-eyes ]; then
+		GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=true \
+			gpu-eyes --simulate || fail "Mesa simulation"
+	fi
+	if [ -x /bin/load-panels ] && load-panels; then
+		fail "headset panel setup ran on a virtual machine"
+	fi
+	if [ -f /arm_smmu.ko ]; then
+		insmod /arm_smmu.ko || fail "SMMU module"
+	fi
+	if [ -f /display/msm.ko ]; then
+		for module in mdt_loader ubwc_config drm_exec drm_gpuvm gpu-sched msm; do
+			insmod "/display/$module.ko" || fail "$module module"
+		done
+		echo "Monterey display modules loaded"
+	fi
+	insmod /cdc-acm.ko || fail "USB serial test driver"
+	insmod /dummy_hcd.ko || fail "USB loopback controller"
+fi
+
+tries=0
+while :; do
+	set -- /sys/class/udc/*
+	[ "$#" -eq 1 ] || fail "multiple USB controllers"
+	[ -e "$1" ] && break
+	tries=$((tries + 1))
+	[ "$tries" -lt 30 ] || fail "USB controller did not appear"
+	sleep 1
+done
+udc=${1##*/}
+
+# Linux multifunction gadget with a single CDC ACM serial interface.
+g=/sys/kernel/config/usb_gadget/monterey
+(
+	set -e
+	mkdir "$g"
+	cd "$g"
+	echo 0x1d6b >idVendor
+	echo 0x0104 >idProduct
+	mkdir strings/0x409
+	echo Monterey >strings/0x409/manufacturer
+	echo 'Quest 1 RAM test' >strings/0x409/product
+	mkdir configs/c.1 functions/acm.usb0
+	ln -s "$g/functions/acm.usb0" configs/c.1/
+	echo "$udc" >UDC
+) || fail "could not start USB serial"
+
+if [ -x /test-usb ]; then
+	/test-usb &
+	# Wait until the simulated host has disabled terminal echo.
+	while [ ! -e /host-ready ]; do sleep 1; done
+fi
+
+# Reopen the terminal after a disconnect or an explicit exit.
+while :; do
+	setsid -c sh -c '
+		echo "Monterey RAM test"
+		uname -r
+		export PS1="monterey # "
+		exec sh -i
+	' </dev/ttyGS0 >/dev/ttyGS0 2>&1
+	sleep 1
+done
