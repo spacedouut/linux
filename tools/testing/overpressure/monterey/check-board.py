@@ -88,8 +88,9 @@ def check_display(board, panels):
     mdss = "/soc@0/display-subsystem@c900000"
     splash = "/reserved-memory/memory@9d400000"
     check(splash, "reg", 0, 0x9d400000, 0, 0x2400000)
-    check(splash, "iommu-addresses", handle(mdss), 0x9d400000, 0x2400000)
-    check(mdss, "memory-region", handle(splash))
+    if prop(board, board.path_offset(splash), "iommu-addresses") is not None:
+        sys.exit("Cannot map the boot picture before deferred display attachment")
+    check(mdss, "iommu-defer-attach")
     check(mdss, "resets", handle("/soc@0/clock-controller@c8c0000"), 5)
 
     rpm = "/remoteproc/glink-edge/rpm-requests/"

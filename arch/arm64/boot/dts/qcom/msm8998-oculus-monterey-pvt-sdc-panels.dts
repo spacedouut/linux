@@ -26,13 +26,9 @@
 	};
 };
 
-/* Keep scanout mapped until MDSS reset stops the firmware display. */
-&{/reserved-memory/memory@9d400000} {
-	iommu-addresses = <&mdss 0x9d400000 0x2400000>;
-};
-
 &mdss {
-	memory-region = <&{/reserved-memory/memory@9d400000}>;
+	/* The bootloader is still fetching pixels until the MDSS reset. */
+	iommu-defer-attach;
 	resets = <&mmcc MDSS_BCR>;
 	status = "okay";
 };
