@@ -31,3 +31,28 @@ slot-retry-count:a: 7
 slot-retry-count:b: 7
 slot-successful:a: no
 slot-successful:b: no
+
+Cold start 2 at 2026-12-23T00:01:36Z after power off from the boot menu
+Sending 'boot.img' (4685 KB)                       OKAY [  0.109s]
+Booting                                            OKAY [ 10.047s]
+Finished. Total time: 10.160s
+MONTEREY-7.2.0-monterey-test1+-SHELL
+Oculus Quest (PVT, Samsung)
+CPUs online 0-7
+MemTotal:        3821500 kB
+No disks listed. Clock source arch_sys_counter.
+[Firmware Bug]: Kernel image misaligned at boot, please fix your bootloader!
+psci: [Firmware Bug]: failed to set PC mode: -3
+arch_timer: cp15 timer running at 19.20MHz (virt).
+SMP: Total of 8 processors activated.
+Warning: unable to open an initial console.
+20 temperature readings from 32.8 to 35.4 C
+KEY_POWER press and release, 154 ms apart.
+Uptime in seconds at the first and last USB checks were 2.34 and 41.33
+Same headset back in fastboot. These values stayed the same.
+model-revision: Monterey (pvt-SDC)
+current-slot: b
+slot-retry-count:a: 7
+slot-retry-count:b: 7
+slot-successful:a: no
+slot-successful:b: no
