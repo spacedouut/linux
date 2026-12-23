@@ -58,7 +58,8 @@ The fan stayed on its lower setting and averaged 2,105 RPM under load.
 The battery warmed from 29.1 to 29.4 °C. It supplied an average of
 462 mA under load even with USB plugged in. Current flowed back into
 the battery during cooldown. This measures the battery's share of the
-power draw. Longer runs with graphics and both screens still need testing.
+power draw. The [four-minute GPU test](gpu.md#gpu-and-screen-stress-test)
+ran with both screens on and the CPU cores free for normal work.
 
 Both boots returned to fastboot with the same boot slot and retry counts.
 

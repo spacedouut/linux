@@ -35,7 +35,8 @@ then rounded up again to 670 MHz. Test33 [rounds down at the upper
 limit](../../../../drivers/devfreq/devfreq.c). All 15 samples per sensor
 stayed within the requested limits of 670 or 596 MHz. We restored both
 thresholds to 75 °C and verified the 710 MHz maximum returned. These short
-tests leave sustained performance at high temperatures unmeasured.
+tests checked the response to a cooling request. The [longer test](#gpu-and-screen-stress-test)
+measured heat under load.
 
 With both panels on, test33 completed **575 paired swaps in 8.014 seconds**
 at 1440 × 1600 per eye. Each display refreshed 577 times. The GPU clock
@@ -65,6 +66,94 @@ failed in QEMU and on the Quest because the test released a buffer too
 early. We corrected the program and copied it into RAM for the retest.
 Test32 and test33 include the corrected program. All three boots returned
 to fastboot with the same boot slots.
+
+## GPU and screen stress test
+
+The Samsung PVT Quest held **710 MHz for four minutes** on test34 with
+both screens on. All 235 active samples during the timed draw showed
+the same speed and no cooling limit. GPU use averaged about 88% in the
+driver samples. The [recording](pvt-sdc-gpu-stress.txt) includes all 277
+sensor checks from idle through cooldown.
+
+| Reading | Before drawing | Peak during drawing | End of cooldown |
+| --- | ---: | ---: | ---: |
+| Lower GPU sensor | 31.2 °C | 57.4 °C | 34.7 °C |
+| Upper GPU sensor | 31.2 °C | 52.6 °C | 35.1 °C |
+| Battery | 28.9 °C | 29.4 °C | 29.4 °C |
+
+The fan averaged 2,084 RPM and stayed at 120 out of 255. The battery
+supplied an average of 403 mA with USB connected. This measures only
+the battery’s contribution. The test left enough headroom below the
+75 °C slowdown point that we saw no thermal throttling. A longer run
+with the CPU cores working hard at the same time is still untested.
+
+The heavy drawing test delivered **2,880 new picture pairs in 240.070
+seconds**, about 12 per second. Both displays refreshed at 72 Hz,
+repeating each picture about six times. Both hardware counters advanced
+by 15,559 over 216.10 seconds. Linux counted about 60 display events per
+second, which would understate the refresh rate. This workload is much
+heavier than the moving ball test.
+
+Both color checks passed. There were no GPU faults, display underruns
+or speed change warnings. Both screens and the GPU supply switched off.
+The hottest chip reading was 36.3 °C at the end of cooldown. We checked
+the display counters electronically. We didn’t check the temperature
+digits through the lenses. The RAM boot returned to fastboot with the
+same boot slots and retry counts.
+
+### Running the test
+
+Use the Samsung PVT GPU image with the verified firmware. Keep USB
+connected, the headset off your face and the vents clear. Run
+`load-panels`, `check-battery` and `check-cooling` first. On a cool
+headset with a steady fan, run the following at the USB prompt.
+
+```sh
+set-brightness 96
+stress-gpu --short
+stress-gpu
+```
+
+The [supervisor](../../../../tools/testing/overpressure/monterey/stress-gpu)
+samples for five seconds at rest, then starts the renderer. The short
+trial draws for 12 seconds and the full run draws for four minutes.
+After each run, both screens turn off and sampling continues for
+30 seconds. The screen test leaves the CPU cores free for normal work.
+
+The [renderer](../../../../tools/testing/overpressure/monterey/display/gpu-eyes.c)
+draws teal and orange waves across both 1440 × 1600 panels. Each pixel
+goes through 72 steps of the wave calculation. Both eyes get a moving
+readout of the hotter GPU sensor in degrees Celsius. The program checks
+the colors before and after the load. It checks for a fresh temperature
+every second and exits if the sample is three seconds old.
+
+The [sensor checks](../../../../tools/testing/overpressure/monterey/stress-common)
+are shared with the CPU test. They stop the test at 82 °C on a chip
+sensor, 40 °C at the battery, under 3.5 V or under 1,000 RPM. Missing
+sensor readings also stop the test. The kernel still controls fan speed
+and throttling. The 21 readings include two points on the GPU and the
+battery. None reports the temperature of an OLED panel.
+
+### Checking a recording
+
+Save the `GPU`, `SAMPLE`, `FRAME`, `Shader readback passed` and
+`Monterey GPU stress passed` lines in order. To avoid gaps in the USB
+recording we saved the output in RAM first and compared its SHA-256
+after transfer. Run the checker on the host. Add `--short` for a trial.
+
+```sh
+tools/testing/overpressure/monterey/check-gpu-stress.py \
+    Documentation/arm64/qcom/monterey/pvt-sdc-gpu-stress.txt
+```
+
+Optional `DISPLAY` samples record the hardware counters directly.
+On this board the two video interfaces start at offsets 0x6a800 and
+0x6b000 from the display controller at 0x0c901000. The
+[frame count](../../../../drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c)
+is at offset 0xac. We read these counters only while both screens were
+active. Linux also reports a separate [event count](../../../../drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c)
+that increases each time its vertical blank callback runs. Counting
+those callbacks alone can understate how often the panel refreshes.
 
 ## First hardware rendering at 257 MHz
 

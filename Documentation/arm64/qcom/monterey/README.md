@@ -41,6 +41,8 @@ The [experimental Samsung PVT image](samsung-display.md#linux-control-of-both-sc
 lets Linux start, stop and restart both screens from the USB prompt.
 The separate [Adreno 540 test](gpu.md) checks hardware rendering, automatic
 GPU speed changes from 180 to 710 MHz and cooling from both GPU sensors.
+Use [stress-gpu](gpu.md#gpu-and-screen-stress-test) to record heat, clock speed,
+fan speed and battery use with both screens on.
 Keep the standard image available for recovery.
 Use a trusted test computer. Anyone connected to this USB console has a root
 shell without a password. The test system does not start a network service.

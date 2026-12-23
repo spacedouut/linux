@@ -60,8 +60,8 @@ Both display engines ended inactive. This worked without the extra power
 status reads in test18.
 
 The wearer also checked sharpness and found the picture clear. The CPU
-drew each picture once. Graphics acceleration and longer tests with both
-panels running are still ahead.
+drew each picture once. The later [GPU stress test](gpu.md#gpu-and-screen-stress-test)
+kept both panels running for four minutes.
 
 ### Why the order matters
 
