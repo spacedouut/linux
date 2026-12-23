@@ -113,10 +113,12 @@ It rejects missing or stopped readings and checks that both full-speed
 medians exceed the lower setting and 2,000 RPM. This catches the original
 failure on this headset. It does not establish a safe operating temperature.
 
-## Still to test
+## Limits of the hardware tests
 
 The [three-minute CPU test](cpu-speed.md#cpu-stress-test) used test10
 and peaked at 63.1 °C. Test11 has switched speeds on hardware at a lowered
-threshold. We have yet to test sustained high heat or a physical fan fault.
-Full power cannot fix a stuck rotor. Check cooling with graphics and both
-screens running, shutdown, sleep and resume before long sessions.
+threshold. Test fan faults in simulation only. Full power cannot fix a
+stuck rotor.
+
+Sustained high heat remains unverified. Check shutdown, sleep and resume
+before long sessions.
