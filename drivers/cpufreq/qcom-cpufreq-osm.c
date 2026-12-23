@@ -1396,6 +1396,8 @@ static struct platform_driver qcom_osm_platform_driver = {
 	.remove = qcom_osm_remove,
 	.driver = {
 		.name = "qcom-cpufreq-osm",
+		/* The controller keeps driving the CPUs after probe. */
+		.suppress_bind_attrs = true,
 		.of_match_table = qcom_osm_match,
 	},
 };
