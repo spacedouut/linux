@@ -50,6 +50,7 @@ def check(lines, seconds):
                     pwm in (120, 255) and min(cpu0, cpu4, cap) > 0,
                     f"Invalid sample at {now}")
             samples.append(dict(time=now, stage=stage, sensor=sensor, hot=hot, batt=batt,
+                                drawing=pixels == 1 and len(frames) < seconds,
                                 rpm=rpm, uv=uv, ua=ua, bottom=bottom, top=top, hz=hz,
                                 cap=cap, state=state, busy=None if busy == "-" else int(busy)))
         elif tag == "FRAME":
@@ -78,7 +79,7 @@ def check(lines, seconds):
         print(f"{stage}: {elapsed:.1f} s, hottest {max(s['hot'] for s in rows)/1000:.1f} C,"
               f" end {rows[-1]['hot']/1000:.1f} C")
     require(samples[-1]["state"] == "suspended", "GPU did not sleep")
-    active = [s for s in samples if s["stage"] == "draw" and s["state"] == "active"]
+    active = [s for s in samples if s["drawing"] and s["state"] == "active"]
     require(len(active) >= 0.9 * seconds, "Too few active samples")
     us, pairs, left, right = frames[-1]
     print(f"{pairs} pairs in {us/1e6:.3f} s, {pairs*1e6/us:.2f} pairs/s,"
