@@ -13,6 +13,9 @@
 #include <linux/iio/kfifo_buf.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/oculus-syncboss.h>
+#include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/regulator/consumer.h>
 #include <linux/spi/spi.h>
 #include <linux/unaligned.h>
@@ -43,7 +46,8 @@ struct syncboss {
 	struct iio_dev *imu;
 	s64 offset;
 	u64 last_us;
-	int reply;
+	u8 sequence;
+	const u8 *response; /* Valid until the next transfer, under lock. */
 	bool motion;
 	u8 *tx;
 	u8 *rx;
@@ -57,7 +61,8 @@ struct syncboss_batch {
 	const u8 *samples[(SB_FRAME_SIZE - SB_HEADER_SIZE) / (3 + SB_IMU_SIZE)];
 	unsigned int count;
 	int proximity;
-	int reply;
+	u8 sequence;
+	const u8 *response;
 };
 
 static u8 syncboss_checksum(const u8 *frame)
@@ -91,8 +96,8 @@ static int syncboss_parse(const u8 *frame, struct syncboss_batch *batch)
 			if (msg[2] != SB_IMU_SIZE)
 				return -EBADMSG;
 			batch->samples[batch->count++] = msg + 3;
-		} else if (msg[0] == SB_REPLY && msg[1] == 1 && msg[2] == 4) {
-			batch->reply = get_unaligned_le32(msg + 3) ? -EIO : 0;
+		} else if (msg[1] && msg[1] == batch->sequence) {
+			batch->response = msg;
 		}
 		pos += 3 + msg[2];
 	}
@@ -184,7 +189,7 @@ static void syncboss_report(struct syncboss *sb, int state)
 /* Full duplex: the reply belongs to the previously queued sensor data. */
 static int syncboss_transfer(struct syncboss *sb, const u8 *messages, size_t len)
 {
-	struct syncboss_batch batch = { .proximity = -1, .reply = -EINPROGRESS };
+	struct syncboss_batch batch = { .proximity = -1, .sequence = sb->sequence };
 	struct spi_transfer xfer = {
 		.tx_buf = sb->tx,
 		.rx_buf = sb->rx,
@@ -207,12 +212,83 @@ static int syncboss_transfer(struct syncboss *sb, const u8 *messages, size_t len
 		return ret;
 	if (batch.proximity >= 0)
 		syncboss_report(sb, batch.proximity);
-	if (batch.reply != -EINPROGRESS)
-		sb->reply = batch.reply;
+	sb->response = batch.response;
 	if (sb->motion && batch.count)
 		syncboss_push(sb, &batch);
 	return 0;
 }
+
+/* Poll for a matching reply while still delivering motion and wear samples. */
+static int syncboss_command(struct syncboss *sb, u8 type, const void *data, size_t size,
+			    u8 reply_type, void *reply, size_t reply_size)
+{
+	u8 message[SB_FRAME_SIZE - SB_HEADER_SIZE];
+	unsigned long deadline = jiffies + msecs_to_jiffies(500);
+	int ret;
+
+	lockdep_assert_held(&sb->lock);
+	if (!sb->streaming)
+		return -ENODEV;
+	if (size > sizeof(message) - 3 || reply_size > sizeof(message) - 3)
+		return -EMSGSIZE;
+
+	/* Zero denotes unsolicited data, 255 is used by the boot message. */
+	if (++sb->sequence == U8_MAX)
+		sb->sequence = 1;
+	message[0] = type;
+	message[1] = reply_type ? sb->sequence : 0;
+	message[2] = size;
+	if (size)
+		memcpy(message + 3, data, size);
+
+	usleep_range(50, 100);
+	ret = syncboss_transfer(sb, message, size + 3);
+	if (!reply_type)
+		return ret;
+	while (!ret && !sb->response) {
+		if (time_after_eq(jiffies, deadline))
+			return -ETIMEDOUT;
+		usleep_range(500, 800);
+		ret = syncboss_transfer(sb, NULL, 0);
+	}
+	if (ret)
+		return ret;
+	if (sb->response[0] != reply_type || sb->response[2] != reply_size)
+		return -EPROTO;
+	if (reply_size)
+		memcpy(reply, sb->response + 3, reply_size);
+	return 0;
+}
+
+/**
+ * oculus_syncboss_command() - Send one request from a SyncBoss child
+ * @hub: parent SPI device
+ * @type: protocol command
+ * @data: optional command payload
+ * @size: payload size
+ * @reply_type: expected response message, or zero for one-way commands
+ * @reply: destination for response bytes
+ * @reply_size: exact expected response length
+ *
+ * Return: 0 on success or a negative errno.
+ */
+int oculus_syncboss_command(struct device *hub, u8 type, const void *data, size_t size,
+			    u8 reply_type, void *reply, size_t reply_size)
+{
+	struct syncboss *sb;
+
+	if (!hub || hub->bus != &spi_bus_type ||
+	    !of_device_is_compatible(hub->of_node, "oculus,monterey-syncboss") ||
+	    !dev_get_drvdata(hub))
+		return -ENODEV;
+	if ((size && !data) || (reply_size && !reply))
+		return -EINVAL;
+	sb = iio_priv(dev_get_drvdata(hub));
+
+	guard(mutex)(&sb->lock);
+	return syncboss_command(sb, type, data, size, reply_type, reply, reply_size);
+}
+EXPORT_SYMBOL_GPL(oculus_syncboss_command);
 
 static int syncboss_cal_value(struct device *dev, const char *name, u16 *value)
 {
@@ -297,40 +373,32 @@ static void syncboss_poll(struct work_struct *work)
 	}
 }
 
+static int syncboss_enable_motion(struct syncboss *sb)
+{
+	__le32 status;
+	int ret;
+
+	ret = syncboss_command(sb, SB_IMU_ENABLE, NULL, 0, SB_REPLY, &status, sizeof(status));
+	if (ret)
+		return ret;
+	return status ? -EIO : 0;
+}
+
 static int syncboss_disable_motion(struct syncboss *sb)
 {
-	static const u8 disable[] = { SB_IMU_DISABLE, 2, 0 };
-
 	WRITE_ONCE(sb->motion, false);
-	usleep_range(50, 100);
-	return syncboss_transfer(sb, disable, sizeof(disable));
+	return syncboss_command(sb, SB_IMU_DISABLE, NULL, 0, 0, NULL, 0);
 }
 
 static int syncboss_post_enable(struct iio_dev *imu)
 {
-	static const u8 enable[] = { SB_IMU_ENABLE, 1, 0 };
 	struct syncboss *sb = iio_device_get_drvdata(imu);
-	unsigned long deadline = jiffies + msecs_to_jiffies(125);
 	int ret;
 
 	guard(mutex)(&sb->lock);
-	if (!sb->streaming)
-		return -ENODEV;
-
 	sb->last_us = 0;
-	sb->reply = -EINPROGRESS;
-	usleep_range(50, 100);
-	ret = syncboss_transfer(sb, enable, sizeof(enable));
-	while (!ret && sb->reply == -EINPROGRESS) {
-		if (time_after_eq(jiffies, deadline)) {
-			ret = -ETIMEDOUT;
-			break;
-		}
-		usleep_range(500, 800);
-		ret = syncboss_transfer(sb, NULL, 0);
-	}
-	if (ret || sb->reply) {
-		ret = ret ?: sb->reply;
+	ret = syncboss_enable_motion(sb);
+	if (ret) {
 		syncboss_disable_motion(sb);
 		return ret;
 	}
@@ -532,7 +600,11 @@ static int syncboss_probe(struct spi_device *spi)
 		return dev_err_probe(dev, ret, "Proximity configuration failed\n");
 
 	hrtimer_start(&sb->timer, ms_to_ktime(1), HRTIMER_MODE_REL);
-	return devm_iio_device_register(dev, sb->imu);
+	ret = devm_iio_device_register(dev, sb->imu);
+	if (ret)
+		return ret;
+
+	return devm_of_platform_populate(dev);
 }
 
 static void syncboss_shutdown(struct spi_device *spi)
