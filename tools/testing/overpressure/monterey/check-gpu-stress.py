@@ -27,6 +27,10 @@ def check_workers(windows, loads, draw, seconds):
         require(len(rows) >= seconds - 1, f"Short CPU{cpu} window")
         cycles, ns, blocks = map(sum, zip(*rows))
         require(ns >= 0.95 * len(rows) * 1e9, f"Low CPU{cpu} activity")
+        if len(rows) >= 20:
+            first, last = [1000 * sum(r[0] for r in part) / sum(r[1] for r in part)
+                           for part in (rows[:10], rows[-10:])]
+            print(f"CPU{cpu} first and last 10 s: {first:.1f} and {last:.1f} MHz")
         print(f"CPU{cpu}: {1000*cycles/ns:.1f} MHz, {ns/1e9:.2f} active seconds"
               f" of {len(rows)}, {blocks} blocks")
 
