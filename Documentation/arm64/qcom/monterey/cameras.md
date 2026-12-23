@@ -1,0 +1,131 @@
+# Quest 1 tracking cameras
+
+Linux can identify all four cameras on the Samsung PVT Quest 1.
+In a separate RAM test, all four switched into streaming mode together
+and returned to standby. We have not received pixels yet.
+
+## How the parts fit together
+
+The processor supplies power and a 24 MHz clock to each camera.
+The [SyncBoss driver](../../../../drivers/iio/imu/oculus-syncboss.c)
+carries camera requests over the same connection as head motion and
+the wear sensor. Each reply must match the request number, message
+type and length. Unsolicited sensor readings still go to IIO.
+
+The [camera driver](../../../../drivers/media/platform/oculus/monterey-cameras.c)
+asks which cameras are present, checks the chip ID on each channel,
+then releases the cameras and turns off their clocks. The power line
+shared with the screens stays on. Loading the driver never starts video.
+
+Two details matter when repeating this work.
+
+* The MSM8998 clock fixes must be present. The divided multimedia source
+  should report 300 MHz. Each camera clock uses 2/25 of that. The original
+  driver reported 600 MHz when asked for 24 MHz. The camera driver refuses
+  to enable the clocks at the wrong rate.
+* [Meta's board file](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-camera.dtsi#L202-L346)
+  lists power requirements for each sensor separately. The array requests
+  320 mA on the analog line and 420 mA on the digital line while powered.
+  These are load requests. We did not measure current draw. With the
+  lower requests, starting the cameras made even the chip IDs read as zero.
+  A fresh RAM boot restored detection.
+
+## Repeat detection
+
+Follow the [sensor test setup](peripherals.md#sensor-ram-test), including
+the target headset's own calibration. Use a separate output directory.
+This image keeps internal storage disabled.
+
+```sh
+grep -hv '^CONFIG_LOCALVERSION=' arch/arm64/configs/monterey.config \
+    "$testdir/audio.config" "$testdir/sensors.config" > "$KBUILD_OUTPUT/fragment"
+cat "$testdir/cameras.config" >> "$KBUILD_OUTPUT/fragment"
+make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/fragment" alldefconfig
+make -j4 Image.gz modules qcom/msm8998-oculus-monterey-pvt-sdc-cameras.dtb
+"$testdir/run.sh" "$KBUILD_OUTPUT" "$busybox"
+"$testdir/ramdisk.sh" "$KBUILD_OUTPUT" "$busybox" > "$KBUILD_OUTPUT/monterey.cpio.gz"
+"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-cameras "$KBUILD_OUTPUT/cameras.img"
+```
+
+Temporarily boot the image with fastboot. Run these commands at the
+headset's USB prompt with the headset still.
+
+```sh
+insmod /oculus-syncboss.ko
+insmod /monterey-cameras.ko
+dmesg | grep monterey-cameras
+test-motion --still
+return-to-fastboot
+```
+
+Look for `Found four OV7251 tracking sensors`. Loading the module alone
+does not confirm success. On test47 all 30 repeated checks passed, including
+ten during a seven-second motion test. Linux recorded 6,959 motion samples
+with no gaps longer than 1.5 ms. QEMU checks module loading and the USB
+console. It cannot stand in for the real sensors.
+
+## What the separate start and stop test proved
+
+The test used the command layout from the headset's own libraries.
+[Nicolas Riera's qcam](https://github.com/nicolas-riera/Quest1-SteamOS/blob/main/src/qcam/qcam.c)
+also documents the order of operations. The following numbers are decimal
+except for register addresses, chip IDs and the camera mask.
+
+| Action | Command and response |
+| --- | --- |
+| Discover | Send 40. Reply 70 contained the mask `0x0f`. |
+| Read a sensor | Send 51 with the camera index and a little-endian 16-bit register address. Reply 72 contains one byte. Registers `0x300a` and `0x300b` gave `0x7750` on each channel. |
+| Set up | Send 3 with setting 140 and value 8 for eight bits per pixel. Send 46 with count 4 and wait 120 ms. Registers `0x3808` through `0x380b` showed 640 × 480 in the initial setup test. |
+| Set timing | Send 3 with setting 137 and a little-endian 32-bit period of 33,333 µs. Send 3 with setting 141 and value 1 for frame tags. |
+| Start together | Send 44 with count 4. After 60 ms, register `0x0100` read 1 on all four sensors. |
+| Stop together | Send 45 with count 4. After 40 ms, the same register read 0 on all four. The high byte of the chip ID stayed valid before, during and after streaming. |
+| Finish | Send 47 with count 4, then 41 without a payload. Drop the camera clocks and supply requests. |
+
+Commands 46 and 44 are one-way. Commands 3, 45, 47 and 41 return a
+four-byte status in message 125. The control test also passed during a
+second seven-second motion run with 6,959 samples and no gaps.
+
+The next step is the Qualcomm camera receiver. Sensors 0 and 1 each have
+their own input. Sensors 2 and 3 share input 2 and use separate decoders.
+Start by receiving a frame from one sensor. Verify all four feeds and match
+their timestamps to motion readings before using the headset's own camera
+calibration for position tracking.
+
+## Read the camera libraries from RAM
+
+This separate image is for inspecting an unlocked Samsung PVT headset.
+Use a fresh output directory and the [base build setup](README.md).
+The test needs sfdisk, mkfs.ext4 and QEMU. The normal camera image and
+the reader use different board descriptions and RAM disks.
+
+```sh
+grep -v '^CONFIG_LOCALVERSION=' arch/arm64/configs/monterey.config > "$KBUILD_OUTPUT/fragment"
+cat "$testdir/reader.config" >> "$KBUILD_OUTPUT/fragment"
+make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/fragment" alldefconfig
+make -j4 Image.gz modules qcom/msm8998-oculus-monterey-pvt-sdc-reader.dtb
+"$testdir/test-reader.sh" "$KBUILD_OUTPUT" "$busybox"
+MONTEREY_READER=1 "$testdir/ramdisk.sh" "$KBUILD_OUTPUT" "$busybox" > "$KBUILD_OUTPUT/monterey.cpio.gz"
+```
+
+Check the current slot with `fastboot getvar current-slot`. For slot B,
+use the commands below. For slot A, change both slot arguments to `a`.
+Set `port` to the USB serial device for the RAM reader on the host.
+
+```sh
+"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-reader-b "$KBUILD_OUTPUT/reader.img"
+fastboot boot "$KBUILD_OUTPUT/reader.img"
+python3 "$testdir/fetch-camera-libs.py" "$port" b "$KBUILD_OUTPUT/private-libs"
+```
+
+The reader sets the disks read-only, mounts the selected system partition
+without journal replay, copies four named files into RAM and unmounts it.
+It exposes three USB commands. `status` reports progress, `fetch` sends
+the copies and `back` returns to fastboot. The host verifies the files and
+sends `back` on success. If the transfer fails, send `back` followed by
+a newline on the serial port. Keep the files private and outside Git.
+The kernel driver does not load them.
+
+The QEMU test compares the whole temporary disk before and after the
+transfer. It also checks that an unrelated file and a symbolic link
+are skipped. On the headset, test48 read all four libraries from slot B.
+Fastboot reported the same slot and retry counters after the test.
