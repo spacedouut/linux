@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Sourced by init in /sys/class, or by test-fan in a mock tree.
+
+read_number()
+{
+	IFS= read -r value < "$1" || return 1
+	case "$value" in
+	''|*[!0-9]*|???????*) return 1 ;;
+	esac
+}
+
+# Linux reports all six temperatures in thousandths of a degree C.
+# Only slow down after five consecutive readings below the release limits.
+fan_can_slow()
+{
+	reason="low or missing RPM"
+	read_number "$fan/fan1_input" && [ "$value" -ge 1000 ] || return 1
+
+	seen=0
+	for zone in thermal/thermal_zone*; do
+		reason="missing temperature sensor"
+		IFS= read -r name < "$zone/type" || return 1
+		case "$name" in
+		cpu0-thermal)       bit=1 ;;
+		cpu4-thermal)       bit=2 ;;
+		gpu-bottom-thermal) bit=4 ;;
+		gpu-top-thermal)    bit=8 ;;
+		mem-thermal)        bit=16 ;;
+		pmi8998-bms)        bit=32 ;;
+		*) continue ;;
+		esac
+		reason="duplicate $name"
+		[ $((seen & bit)) -eq 0 ] || return 1
+		seen=$((seen | bit))
+
+		reason="invalid $name"
+		read_number "$zone/temp" || return 1
+		if [ "$name" = pmi8998-bms ]; then
+			high=48000
+			low=46000
+		else
+			high=85000
+			low=84000
+		fi
+		reason="$name still hot"
+		[ "$value" -lt "$high" ] || return 1
+		[ "$cool" -ge 5 ] || [ "$value" -le "$low" ] || return 1
+	done
+	reason="missing temperature sensor"
+	[ "$seen" -eq 63 ]
+}
+
+fan_update()
+{
+	if fan_can_slow; then
+		if [ "$cool" -lt 5 ]; then
+			cool=$((cool + 1))
+		fi
+		reason="checking temperatures and RPM"
+	else
+		cool=0
+	fi
+	target=255
+	if [ "$cool" -eq 5 ]; then
+		target=120
+		reason="normal temperatures and RPM"
+	fi
+
+	if ! read_number "$fan/pwm1"; then
+		cool=0
+		target=255
+		reason="unreadable fan setting"
+		echo 255 > "$fan/pwm1" || return 1
+	elif [ "$value" != "$target" ]; then
+		echo "$target" > "$fan/pwm1" || return 1
+	fi
+	if [ "$last" != "$reason" ]; then
+		echo "Monterey fan $target/255 ($reason)" > /dev/kmsg
+		last=$reason
+	fi
+}
+
+fan_run()
+{
+	cool=0
+	last=
+	while :; do
+		sleep 1 || return 1
+		fan_update || return 1
+	done
+}
+
+fan_supervise()
+{
+	while :; do
+		for fan in hwmon/hwmon*; do
+			[ -r "$fan/name" ] || continue
+			read -r name < "$fan/name" || continue
+			[ "$name" = pwmfan ] || continue
+			echo 255 > "$fan/pwm1" || continue
+			echo "Monterey fan 255/255 (starting)" > /dev/kmsg
+			fan_run &
+			pid=$!
+			echo "$pid" > /fan-pid
+			wait "$pid" || :
+			echo 255 > "$fan/pwm1"
+			echo "Monterey fan controller exited, restarting" > /dev/kmsg
+			break
+		done
+		sleep 1
+	done
+}

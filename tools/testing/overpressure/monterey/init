@@ -21,8 +21,17 @@ echo "Monterey RAM test: $(uname -r)" >/dev/kmsg
 
 # Only the QEMU test archive contains these modules and the test client.
 if [ -x /test-usb ]; then
+	/test-fan || fail "fan simulation"
 	insmod /cdc-acm.ko || fail "USB serial test driver"
 	insmod /dummy_hcd.ko || fail "USB loopback controller"
+else
+	# Keep cooling independent of the USB shell and its connections.
+	(
+		cd /sys/class || exit 1
+		# shellcheck source=fan-control
+		. /fan-control
+		fan_supervise
+	) &
 fi
 
 tries=0

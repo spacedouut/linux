@@ -34,11 +34,13 @@ nod /dev/console 0600 0 0 c 5 1
 file /bin/busybox $busybox 0755 0 0
 slink /bin/sh busybox 0777 0 0
 file /init $here/init 0755 0 0
+file /fan-control $here/fan-control 0644 0 0
 file /bin/return-to-fastboot $work/return-to-fastboot 0755 0 0
 file /bin/check-cooling $here/check-cooling 0755 0 0
 file /bin/check-battery $here/check-battery 0755 0 0
 EOF_LIST
 	if [[ ${3-} == --qemu ]]; then
+		echo "file /test-fan $here/test-fan 0755 0 0"
 		echo "file /test-usb $here/test-usb 0755 0 0"
 		echo "file /dummy_hcd.ko $out/drivers/usb/gadget/udc/dummy_hcd.ko 0644 0 0"
 		echo "file /cdc-acm.ko $out/drivers/usb/class/cdc-acm.ko 0644 0 0"

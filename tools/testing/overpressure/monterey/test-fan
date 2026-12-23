@@ -1,0 +1,106 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# QEMU only. Exercise the real controller against files in RAM.
+set -eu
+# shellcheck source=fan-control
+. /fan-control
+mkdir /mock
+cd /mock
+fan=hwmon/hwmon3
+mkdir -p "$fan" hwmon/hwmon0
+echo unrelated > hwmon/hwmon0/name
+echo pwmfan > "$fan/name"
+echo 3900 > "$fan/fan1_input"
+echo 255 > "$fan/pwm1"
+index=7
+for sensor in pmi8998-bms mem-thermal cpu4-thermal gpu-top-thermal \
+		gpu-bottom-thermal cpu0-thermal unrelated; do
+	zone=thermal/thermal_zone$index
+	mkdir -p "$zone"
+	echo "$sensor" > "$zone/type"
+	echo 30000 > "$zone/temp"
+	index=$((index + 1))
+done
+
+cool=0
+last=
+checks=0
+expect()
+{
+	fan_update
+	read -r actual < "$fan/pwm1"
+	if [ "$actual" != "$1" ]; then
+		echo "Fan check $checks expected $1, got $actual ($reason)" >&2
+		exit 1
+	fi
+	checks=$((checks + 1))
+}
+
+recover()
+{
+	expect 255
+	expect 255
+	expect 255
+	expect 255
+	expect 120
+}
+
+recover
+for sensor in thermal/thermal_zone*; do
+	read -r type < "$sensor/type"
+	case "$type" in
+	unrelated) continue ;;
+	pmi8998-bms) trip=48000; release=46000 ;;
+	*) trip=85000; release=84000 ;;
+	esac
+	echo $((trip - 1)) > "$sensor/temp"
+	expect 120
+	echo "$trip" > "$sensor/temp"
+	expect 255
+	echo $((release + 1)) > "$sensor/temp"
+	expect 255
+	echo "$release" > "$sensor/temp"
+	recover
+	echo 30000 > "$sensor/temp"
+done
+
+echo invalid > "$fan/pwm1"
+expect 255
+recover
+for bad in 0 351 999 invalid ''; do
+	echo "$bad" > "$fan/fan1_input"
+	expect 255
+	echo 2100 > "$fan/fan1_input"
+	recover
+done
+for bad in -274000 garbage ''; do
+	echo "$bad" > thermal/thermal_zone7/temp
+	expect 255
+	echo 29000 > thermal/thermal_zone7/temp
+	recover
+done
+mv thermal/thermal_zone8 missing
+expect 255
+mv missing thermal/thermal_zone8
+recover
+echo cpu0-thermal > thermal/thermal_zone13/type
+expect 255
+echo unrelated > thermal/thermal_zone13/type
+recover
+
+# Run the background loop too. Kill only the worker, then check the
+# supervisor restores full speed and starts a new worker.
+fan_supervise &
+supervisor=$!
+sleep 7
+read -r worker < /fan-pid
+[ "$(cat "$fan/pwm1")" = 120 ]
+kill -KILL "$worker"
+sleep 2
+[ "$(cat "$fan/pwm1")" = 255 ]
+read -r replacement < /fan-pid
+[ "$worker" != "$replacement" ]
+kill "$supervisor"
+kill "$replacement"
+[ ! -e hwmon/hwmon0/pwm1 ]
+echo "Monterey fan simulation passed ($checks samples and worker restart)"
