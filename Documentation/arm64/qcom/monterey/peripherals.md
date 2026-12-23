@@ -2,7 +2,7 @@
 
 The [radio test](#radio-results) reached a Wi-Fi router while Bluetooth was scanning.
 The volume buttons can be tested independently of sound.
-For the wear sensor we need a way to talk to the headset’s sensor controller.
+The [wear sensor](#wear-sensor) reports changes through the SyncBoss sensor hub.
 For sound we need both Qualcomm’s audio processor and the C-Media chip.
 
 These notes cover the Samsung [PVT](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-pvt-sdc.dts#L16) (0x0e).
@@ -22,7 +22,7 @@ copies of the required firmware while internal storage stays disabled.
 | --- | --- |
 | Radios | The running firmware build, modem loader and image, WLAN chip and board IDs, matching board data, Bluetooth ROM version and patch names |
 | Sound | `adsp.mdt` and its segments, `CM710X.bin` with this capitalization, ALSA card name, mixer settings and audio profiles for speakers, headphones and capture |
-| Wear sensor | The four `PROX_PS_*` files below from the **target headset itself**. The reference can tell us where to look. |
+| Wear sensor | The four [calibration files](#sensor-ram-test) from the **target headset itself**. |
 
 Record names and hashes by board revision. For split Qualcomm images keep
 the matching `.bNN` files together with each `.mdt`. Check what 7.2 requests
@@ -401,24 +401,85 @@ selection in the ALSA profiles and session manager.
 
 [Meta disables the direct CM36687 connection](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-dvt.dtsi#L65)
 and [enables proximity on SyncBoss](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-dvt.dtsi#L254).
-Linux 7.2 needs a driver to talk to that controller. It also handles motion
-data, so we can reuse the communication code for tracking.
+The [Linux driver](../../../../drivers/iio/proximity/oculus-syncboss.c)
+reads this one sensor and reports changes through the Industrial I/O
+(IIO) interface. A value of 1 means covered and 0 means clear. The
+driver waits for a real reading before reporting either. The decision
+to put the headset to sleep belongs to userspace. Tracking needs
+separate work, including time sync on GPIO 10.
 
-1. Bring up [SPI 12](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1.dtsi#L1040) (`blsp2_spi6`, CS0, mode 3,
-   up to 8 MHz), reset GPIO 126, time sync 10 and wake 119. L28 also feeds
-   the microphone. Keep both consumers on the same regulator. Use the
-   firmware already on the controller. `syncboss.bin` belongs to the flash
-   programmer and can stay out of the test image.
-2. Check packet lengths, headers and checksums. Load the target’s
-   [calibration](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/staging/oculus/mcu/syncboss/syncboss_spi.c#L241)
-   from `PROX_PS_CAL_VERSION`, `PROX_PS_CANC`, `PROX_PS_THDL` and
-   `PROX_PS_THDH`. Follow [Meta’s sequence](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/staging/oculus/mcu/syncboss/syncboss_spi.c#L1381).
-   Send version and thresholds as subtypes 212 and 205 of message 3,
-   then enable with 203. Disable with 204.
-3. Watch for [message 207](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/staging/oculus/mcu/syncboss/syncboss_spi.c#L982)
-   with sequence zero. Its first data byte reports covered or clear.
-   [System up and down](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/staging/oculus/include/uapi/linux/syncboss.h#L55)
-   are separate events. With the displays off, cover and uncover several
-   times, then retry while toggling microphone capture. Check for one
-   transition each way. Expose proximity through Linux’s sensor interface
-   and leave the decision to blank the screens to userspace.
+On test45 the sensor started clear. Covering it three times produced
+exactly three covered and three clear events, in order. On a second
+boot, putting the headset on and taking it off produced a single pair
+of events 7.9 seconds apart. A muted microphone stream ran for eight
+seconds through a driver unload and reload. The hub went into reset,
+the microphone kept power, and the sensor came back clear.
+
+The wearer saw the boot logo during that test. The updated RAM image
+[clears the boot picture](samsung-display.md#first-picture-on-the-headset)
+on startup. Linux verified the black pixels and the wearer confirmed
+both lenses were black. The panels remain powered.
+
+### How SyncBoss starts
+
+The [sensor board](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-sdc-sensors.dts)
+uses [SPI 12](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1.dtsi#L1040),
+chip select 0, mode 3, at 8 MHz. Horizon on Samsung PVT reported
+248-byte transfers. The wear test waits at least 10 ms between polls.
+Horizon uses a 1 ms interval for its full sensor stream.
+
+The hub runs its existing firmware. This test never loads the flash
+programmer or supplies `syncboss.bin`.
+
+* The base board reserves GPIOs 81–84, which blocked SPI 12. Only the
+  sensor board releases these pins. Keep GPIOs 0–3 reserved.
+* With the unused UART and programming pins pulled down, the hub stayed
+  asleep after reset. With [Meta’s idle pin settings](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1.dtsi#L951)
+  GPIO 119 went high after the driver released reset on GPIO 126.
+* The driver checks the header, checksum and packet boundaries before
+  accepting a reading. Following [Meta’s sequence](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/staging/oculus/mcu/syncboss/syncboss_spi.c#L1381),
+  message 3 carries the calibration version (212) and thresholds (205).
+  Commands 203 and 204 enable and disable the sensor. Only
+  [message 207 with sequence zero](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/staging/oculus/mcu/syncboss/syncboss_spi.c#L982)
+  supplies the wear state. Other messages include tracking data and
+  wake reasons.
+
+### Sensor RAM test
+
+Use the [audio RAM test](#audio-ram-test) setup, including its private
+audio firmware. Set `PROX_CAL` to a private directory containing the
+target headset’s decimal `PROX_PS_CAL_VERSION`, `PROX_PS_CANC`,
+`PROX_PS_THDL` and `PROX_PS_THDH` files. On the test unit Horizon links
+these from `/vendor/firmware` to `/persist`. Keep them and the resulting
+image private. Never copy calibration between headsets.
+
+For test45 the Android shell could not read the files directly. Its
+kernel log showed three matching sets of thresholds and cancellation
+values. It omitted the version. We used the [4.4 driver’s initial value
+of 1](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/staging/oculus/mcu/syncboss/syncboss_spi.c#L126).
+The actual version on this unit remains unverified. The Linux driver
+requires all four inputs and supplies no defaults.
+
+Use a fresh output directory. After setting the audio build variables,
+replace the commands starting at the configuration fragment with these.
+
+```sh
+grep -hv '^CONFIG_LOCALVERSION=' arch/arm64/configs/monterey.config "$testdir/audio.config" > "$KBUILD_OUTPUT/fragment"
+cat "$testdir/sensors.config" >> "$KBUILD_OUTPUT/fragment"
+make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/fragment" alldefconfig
+make -j4 Image.gz modules qcom/msm8998-oculus-monterey-pvt-sdc-sensors.dtb
+"$testdir/run.sh" "$KBUILD_OUTPUT" "$busybox"
+"$testdir/ramdisk.sh" "$KBUILD_OUTPUT" "$busybox" > "$KBUILD_OUTPUT/monterey.cpio.gz"
+"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-sensors "$KBUILD_OUTPUT/sensors.img"
+```
+
+Use a temporary boot on the matching Samsung PVT. Run
+`insmod /oculus-syncboss.ko` at the USB prompt. Find the IIO device
+whose `name` is `syncboss` under `/sys/bus/iio/devices` and check
+`in_proximity_raw`. Run `iio_event_monitor -a syncboss` and cover
+the sensor between the lenses for two seconds, then uncover it for
+two seconds. Repeat three times. Check for one rising and one falling
+event each time. Stop the monitor before unloading the module.
+The microphone and hub share L28. Try `load-audio` and
+`test-audio mic muted` while watching for changes. Finish with
+`return-to-fastboot`.
