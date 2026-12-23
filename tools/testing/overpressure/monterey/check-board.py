@@ -85,6 +85,13 @@ def check_display(board, panels):
     def handle(path):
         return board.get_phandle(board.path_offset(path))
 
+    mdss = "/soc@0/display-subsystem@c900000"
+    splash = "/reserved-memory/memory@9d400000"
+    check(splash, "reg", 0, 0x9d400000, 0, 0x2400000)
+    check(splash, "iommu-addresses", handle(mdss), 0x9d400000, 0x2400000)
+    check(mdss, "memory-region", handle(splash))
+    check(mdss, "resets", handle("/soc@0/clock-controller@c8c0000"), 5)
+
     rpm = "/remoteproc/glink-edge/rpm-requests/"
     pmic = rpm + "regulators-0/"
     for name, pin, voltage in (("vddio", 35, 1800000), ("vci", 36, 3300000)):
@@ -95,7 +102,7 @@ def check_display(board, panels):
             check(rail, f"regulator-{limit}-microvolt", voltage)
             check(pmic + "l14", f"regulator-{limit}-microvolt", 1880000)
     for port, base in enumerate((0xc994000, 0xc996000)):
-        bus = "/soc@0/display-subsystem@c900000/"
+        bus = mdss + "/"
         host = bus + f"dsi@{base:x}"
         phy = bus + f"phy@{base + 0x400:x}"
         panel = host + "/panel@0"
