@@ -23,6 +23,7 @@
 #define TYPE V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE
 
 static int media;
+static int video = -1;
 static struct media_link_desc links[3];
 static int enabled;
 
@@ -74,6 +75,9 @@ static int node(struct media_entity_desc e, const char *prefix)
 
 static void disconnect(void)
 {
+	/* Release the streaming queue before removing its links on errors. */
+	if (video >= 0)
+		close(video);
 	while (enabled) {
 		struct media_link_desc *link = &links[--enabled];
 
@@ -147,14 +151,16 @@ static int grab(int fd, unsigned int stride, const char *path)
 	unsigned int size[BUFS];
 	unsigned char *best = calloc(HEIGHT, stride);
 	unsigned int score = 0, sequence = 0;
-	int result = 1;
+	int i, result = 1, valid = 0;
 
 	if (!best)
 		fail("Allocate image");
 
 	check(fd, VIDIOC_REQBUFS, &req, "Request buffers");
-	if (req.count < 3 || req.count > BUFS)
+	if (req.count < 3 || req.count > BUFS) {
+		free(best);
 		return 1;
+	}
 	for (buf.index = 0; buf.index < req.count; buf.index++) {
 		check(fd, VIDIOC_QUERYBUF, &buf, "Query buffer");
 		size[buf.index] = plane.length;
@@ -166,7 +172,7 @@ static int grab(int fd, unsigned int stride, const char *path)
 	}
 	puts("Starting capture");
 	check(fd, VIDIOC_STREAMON, &type, "Start");
-	for (int i = 0; i < 14; i++) {
+	for (i = 0; i < 14; i++) {
 		if (poll(&wait, 1, 1500) <= 0 || !(wait.revents & POLLIN)) {
 			fprintf(stderr, "No frame at %d, events %#x\n", i, wait.revents);
 			break;
@@ -186,8 +192,9 @@ static int grab(int fd, unsigned int stride, const char *path)
 			for (unsigned int y = 1; y < HEIGHT; y += 8)
 				for (unsigned int x = 0; x < WIDTH; x += 8)
 					light += pixels[y * stride + x];
-			printf("Frame %u mean %u\\n", buf.sequence, light / 4800);
-			if (light > score) {
+			printf("Frame %u mean %u\n", buf.sequence, light / 4800);
+			if (!valid || light > score) {
+				valid = 1;
 				memcpy(best, pixels, stride * HEIGHT);
 				score = light;
 				sequence = buf.sequence;
@@ -196,9 +203,9 @@ static int grab(int fd, unsigned int stride, const char *path)
 		check(fd, VIDIOC_QBUF, &buf, "Recycle");
 	}
 	check(fd, VIDIOC_STREAMOFF, &type, "Stop");
-	if (score) {
+	if (valid && i == 14) {
 		save(path, best, stride);
-		printf("Saved frame %u\\n", sequence);
+		printf("Saved frame %u\n", sequence);
 		result = 0;
 	}
 	free(best);
@@ -212,7 +219,7 @@ int main(int argc, char **argv)
 	struct media_entity_desc phy, csid, ispif, vfe;
 	struct v4l2_format fmt = { .type = TYPE };
 	struct v4l2_pix_format_mplane *pix = &fmt.fmt.pix_mp;
-	int fd, n, ret = 0;
+	int n, ret = 0;
 
 	setbuf(stdout, NULL);
 	umask(077);
@@ -238,12 +245,12 @@ int main(int argc, char **argv)
 	set_format(csid, 0);
 	set_format(ispif, 0);
 	set_format(vfe, 0);
-	fd = node(entity("msm_vfe0_video%d", 0), "video");
+	video = node(entity("msm_vfe0_video%d", 0), "video");
 	pix->width = WIDTH;
 	pix->height = HEIGHT;
 	pix->pixelformat = V4L2_PIX_FMT_GREY;
 	pix->field = V4L2_FIELD_NONE;
-	check(fd, VIDIOC_S_FMT, &fmt, "Set video format");
+	check(video, VIDIOC_S_FMT, &fmt, "Set video format");
 	printf("Camera %d: %ux%u, stride %u, buffer %u\n", n, pix->width, pix->height,
 	       pix->plane_fmt[0].bytesperline, pix->plane_fmt[0].sizeimage);
 	if (pix->pixelformat != V4L2_PIX_FMT_GREY || pix->width != WIDTH ||
@@ -251,7 +258,6 @@ int main(int argc, char **argv)
 	    pix->plane_fmt[0].bytesperline < WIDTH || pix->plane_fmt[0].bytesperline > 8192)
 		ret = 1;
 	else if (argc == 3)
-		ret = grab(fd, pix->plane_fmt[0].bytesperline, argv[2]);
-	close(fd);
+		ret = grab(video, pix->plane_fmt[0].bytesperline, argv[2]);
 	return ret;
 }
