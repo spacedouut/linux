@@ -1,0 +1,116 @@
+Quest 1 Samsung PVT, Linux 7.2 CPU speed control over USB
+cbc1fd8b74a644fbb3d43bbec619d8443bc96f37fabb8c00a5517c8e69b2015e  monterey-pvt-sdc-test7.img
+
+2026-12-23T00:57:20Z
+affected_cpus 0 1 2 3
+scaling_driver qcom-cpufreq-osm
+scaling_governor powersave
+scaling_min_freq 300000
+scaling_max_freq 1900800
+affected_cpus 4 5 6 7
+scaling_driver qcom-cpufreq-osm
+scaling_governor powersave
+scaling_min_freq 300000
+scaling_max_freq 2208000
+Cooling cpufreq-cpu0 0/21
+Cooling cpufreq-cpu4 0/25
+CPU0: 300 MHz (6004414 cycles in 20015469 ns)
+CPU4: 300 MHz (6002914 cycles in 20010781 ns)
+Thermal check at idle. Temperatures in thousandths of a degree C, limits in kHz.
+Core 0 temp 33800 passive 75000 state 0 max 1900800
+Core 0 temp 33800 passive 29800 state 20 max 364800
+Core 0 temp 33500 passive 29800 state 21 max 300000
+Core 0 temp 33800 passive 29800 state 21 max 300000
+Core 0 temp 33800 passive 29800 state 20 max 364800
+Core 0 temp 33500 passive 75000 state 20 max 364800
+Core 4 temp 34100 passive 75000 state 0 max 2208000
+Core 4 temp 34100 passive 30400 state 25 max 300000
+Core 4 temp 34100 passive 30400 state 24 max 345600
+Core 4 temp 34100 passive 30400 state 25 max 300000
+Core 4 temp 34100 passive 30400 state 24 max 345600
+Core 4 temp 34400 passive 75000 state 0 max 2208000
+The cap on CPU0-3 persisted after restoring the threshold.
+Requested minimum for CPU0-3 and CPU4-7 in kHz, followed by measured rates.
+Request 672000-652800
+CPU0: 365 MHz (7301444 cycles in 20015834 ns)
+CPU1: 365 MHz (7300294 cycles in 20011823 ns)
+CPU2: 365 MHz (7299921 cycles in 20010990 ns)
+CPU3: 365 MHz (7300385 cycles in 20012084 ns)
+CPU4: 653 MHz (13059393 cycles in 20005781 ns)
+CPU5: 653 MHz (13058773 cycles in 20004479 ns)
+CPU6: 653 MHz (13058924 cycles in 20004636 ns)
+CPU7: 653 MHz (13058881 cycles in 20004583 ns)
+Request 960000-979200
+CPU0: 365 MHz (7299729 cycles in 20010417 ns)
+CPU1: 365 MHz (7299501 cycles in 20009688 ns)
+CPU2: 365 MHz (7300029 cycles in 20010990 ns)
+CPU3: 365 MHz (7299656 cycles in 20010156 ns)
+CPU4: 979 MHz (19587031 cycles in 20003073 ns)
+CPU5: 979 MHz (19587575 cycles in 20003437 ns)
+CPU6: 979 MHz (19563738 cycles in 19981563 ns)
+CPU7: 979 MHz (19586414 cycles in 20002552 ns)
+Request 300000-300000
+CPU0: 300 MHz (5982213 cycles in 19959010 ns)
+CPU1: 300 MHz (6003985 cycles in 20013437 ns)
+CPU2: 300 MHz (6003526 cycles in 20011771 ns)
+CPU3: 300 MHz (6003404 cycles in 20011510 ns)
+CPU4: 300 MHz (6002654 cycles in 20009270 ns)
+CPU5: 300 MHz (6002712 cycles in 20009532 ns)
+CPU6: 300 MHz (6002711 cycles in 20009219 ns)
+CPU7: 300 MHz (6002568 cycles in 20008855 ns)
+Sample 3, 2052 RPM, fan setting 120/255
+Back in fastboot, same slot and retry counts.
+
+2026-12-23T00:58:31Z
+affected_cpus 0 1 2 3
+scaling_driver qcom-cpufreq-osm
+scaling_governor powersave
+scaling_min_freq 300000
+scaling_max_freq 1900800
+affected_cpus 4 5 6 7
+scaling_driver qcom-cpufreq-osm
+scaling_governor powersave
+scaling_min_freq 300000
+scaling_max_freq 2208000
+Cooling cpufreq-cpu0 0/21
+Cooling cpufreq-cpu4 0/25
+CPU0: 300 MHz (5981093 cycles in 19949011 ns)
+CPU4: 300 MHz (6003244 cycles in 20011667 ns)
+Requested minimum for CPU0-3 and CPU4-7 in kHz, followed by measured rates.
+Request 672000-652800
+CPU0: 672 MHz (13445300 cycles in 20008490 ns)
+CPU1: 672 MHz (13444319 cycles in 20006614 ns)
+CPU2: 672 MHz (13443971 cycles in 20005938 ns)
+CPU3: 672 MHz (13443796 cycles in 20005729 ns)
+CPU4: 653 MHz (13059467 cycles in 20005781 ns)
+CPU5: 653 MHz (13058472 cycles in 20004479 ns)
+CPU6: 653 MHz (13058920 cycles in 20004531 ns)
+CPU7: 653 MHz (13058497 cycles in 20004063 ns)
+Request 960000-979200
+CPU0: 960 MHz (19204195 cycles in 20004427 ns)
+CPU1: 960 MHz (19204077 cycles in 20004271 ns)
+CPU2: 960 MHz (19204108 cycles in 20004271 ns)
+CPU3: 960 MHz (19203762 cycles in 20003958 ns)
+CPU4: 979 MHz (19586522 cycles in 20002657 ns)
+CPU5: 979 MHz (19586713 cycles in 20002813 ns)
+CPU6: 979 MHz (19586662 cycles in 20002916 ns)
+CPU7: 979 MHz (19586483 cycles in 20002604 ns)
+Request 300000-300000
+CPU0: 300 MHz (6004168 cycles in 20014011 ns)
+CPU1: 300 MHz (6003916 cycles in 20013177 ns)
+CPU2: 300 MHz (6003663 cycles in 20012344 ns)
+CPU3: 300 MHz (6003552 cycles in 20012188 ns)
+CPU4: 300 MHz (6002441 cycles in 20008177 ns)
+CPU5: 300 MHz (6002404 cycles in 20008177 ns)
+CPU6: 300 MHz (6002827 cycles in 20010000 ns)
+CPU7: 300 MHz (6002806 cycles in 20009584 ns)
+Sample 3, 2074 RPM, fan setting 120/255
+Automatic control with 960000 and 979200 kHz ceilings.
+CPU0: 960 MHz (19205372 cycles in 20006197 ns)
+CPU4: 979 MHz (19587077 cycles in 20005521 ns)
+CPU0: 960 MHz (19202338 cycles in 20004791 ns)
+CPU4: 979 MHz (19581413 cycles in 20004479 ns)
+policy0 schedutil 300000
+policy4 schedutil 902400
+Sample 3, 2082 RPM, fan setting 120/255
+Back in fastboot, same slot and retry counts.
