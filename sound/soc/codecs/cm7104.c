@@ -362,16 +362,19 @@ static const struct snd_kcontrol_new cm7104_controls[] = {
 	SOC_DOUBLE_TLV("Speaker Playback Volume", CM7104_SPK_VOL, 9, 1, 31, 0, cm7104_gain),
 };
 
-static const struct snd_kcontrol_new cm7104_switch =
+static const struct snd_kcontrol_new cm7104_spk_switch =
+	SOC_DAPM_SINGLE("Switch", SND_SOC_NOPM, 0, 1, 0);
+
+static const struct snd_kcontrol_new cm7104_hp_switch =
 	SOC_DAPM_SINGLE("Switch", SND_SOC_NOPM, 0, 1, 0);
 
 static const struct snd_soc_dapm_widget cm7104_widgets[] = {
 	SND_SOC_DAPM_AIF_IN("AIF1RX", "AIF1 Playback", 0, SND_SOC_NOPM, 0, 0),
-	SND_SOC_DAPM_SWITCH("Speaker", SND_SOC_NOPM, 0, 0, &cm7104_switch),
+	SND_SOC_DAPM_SWITCH("Speaker", SND_SOC_NOPM, 0, 0, &cm7104_spk_switch),
 	SND_SOC_DAPM_OUT_DRV_E("Speaker Amp", CM7104_POWER, 14, 0, NULL, 0,
 			       cm7104_amp_event, SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
 	SND_SOC_DAPM_OUTPUT("SPK"),
-	SND_SOC_DAPM_SWITCH("Headphone", SND_SOC_NOPM, 0, 0, &cm7104_switch),
+	SND_SOC_DAPM_SWITCH("Headphone", SND_SOC_NOPM, 0, 0, &cm7104_hp_switch),
 	SND_SOC_DAPM_OUT_DRV_E("Headphone Amp", SND_SOC_NOPM, 0, 0, NULL, 0,
 			       cm7104_amp_event, SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
 	SND_SOC_DAPM_OUTPUT("HP"),
