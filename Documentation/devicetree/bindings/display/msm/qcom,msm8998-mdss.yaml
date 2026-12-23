@@ -32,6 +32,12 @@ properties:
       - const: bus
       - const: core
 
+  iommu-defer-attach:
+    type: boolean
+    description:
+      Firmware left the display reading physical addresses. Defer attaching
+      the default IOMMU domain until the display driver takes over.
+
   iommus:
     maxItems: 1
 
