@@ -323,6 +323,14 @@ stereo capture has not been demonstrated. The test muted the mic
 again when it finished. In a separate run the muted stream continued
 through four seconds of silent playback and after playback stopped.
 
+The listener heard the lower tone on the left and the higher tone on
+the right through each socket with one pair of headphones. Linux saw
+the left plug, then no plug, then the right plug and finally no plug.
+Only the headphone amplifier came on during headphone playback. After
+unplugging, four seconds of silent speaker playback enabled only the
+speaker amplifier. Both amplifiers were off after every test. The
+headset returned to fastboot with unchanged boot slots and retry counts.
+
 The test44 image adds capture on GPIO 67 (primary MI2S data line 0).
 The codec gets microphone power from L28. Playback and capture share a
 clock, so stopping one stream must leave the other running. The two
@@ -350,8 +358,8 @@ uses GPIO 51 and the speakers use GPIO 54.
 
 ### Remaining audio checks
 
-Test with two plugs and remove one at a time. The speakers should stay
-off until the last plug comes out. Keep default levels and route
+Only one plug was available. The case where both sockets are occupied
+and one plug comes out remains untested. Keep default levels and route
 selection in the ALSA profiles and session manager.
 
 ## Wear sensor
