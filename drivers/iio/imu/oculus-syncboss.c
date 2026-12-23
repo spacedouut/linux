@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Oculus Quest 1 SyncBoss motion and proximity sensors.
+ * Oculus Quest 1 SyncBoss motion, camera timing and proximity sensors.
  * Wire format from Oculus' 4.4 syncboss_spi.c and syncboss_protocol.h.
  */
 #include <linux/delay.h>
@@ -35,6 +35,8 @@
 #define SB_PROX_CAL		205
 #define SB_PROX_STATE		207
 #define SB_PROX_VERSION		212
+#define SB_FRAME_SYNC		224
+#define SB_FRAME_SYNC_SIZE	14
 
 struct syncboss {
 	struct spi_device *spi;
@@ -44,11 +46,14 @@ struct syncboss {
 	struct hrtimer timer;
 	struct mutex lock; /* Serializes SPI transfers and buffer transitions. */
 	struct iio_dev *imu;
+	struct iio_dev *sync;
 	s64 offset;
 	u64 last_us;
+	u64 last_sync_us;
 	u8 sequence;
 	const u8 *response; /* Valid until the next transfer, under lock. */
 	bool motion;
+	bool timing;
 	u8 *tx;
 	u8 *rx;
 	int proximity;
@@ -60,6 +65,8 @@ struct syncboss {
 struct syncboss_batch {
 	const u8 *samples[(SB_FRAME_SIZE - SB_HEADER_SIZE) / (3 + SB_IMU_SIZE)];
 	unsigned int count;
+	const u8 *pulses[(SB_FRAME_SIZE - SB_HEADER_SIZE) / (3 + SB_FRAME_SYNC_SIZE)];
+	unsigned int pulse_count;
 	int proximity;
 	u8 sequence;
 	const u8 *response;
@@ -96,6 +103,10 @@ static int syncboss_parse(const u8 *frame, struct syncboss_batch *batch)
 			if (msg[2] != SB_IMU_SIZE)
 				return -EBADMSG;
 			batch->samples[batch->count++] = msg + 3;
+		} else if (msg[0] == SB_FRAME_SYNC && !msg[1]) {
+			if (msg[2] != SB_FRAME_SYNC_SIZE)
+				return -EBADMSG;
+			batch->pulses[batch->pulse_count++] = msg + 3;
 		} else if (msg[1] && msg[1] == batch->sequence) {
 			batch->response = msg;
 		}
@@ -135,18 +146,8 @@ static void syncboss_push(struct syncboss *sb, const struct syncboss_batch *batc
 		s32 axis[6];
 		s64 timestamp;
 	} scan;
-	s64 now = iio_get_time_ns(sb->imu);
 	u64 newest = get_unaligned_le64(batch->samples[batch->count - 1]);
 	unsigned int i, j;
-
-	/*
-	 * Align the last sample in the first batch with its host arrival.
-	 * Preserve the hub's microsecond spacing, including in batched reads.
-	 */
-	if (!newest || newest > S64_MAX / NSEC_PER_USEC / 2)
-		return;
-	if (!sb->last_us)
-		sb->offset = now - (s64)newest * NSEC_PER_USEC;
 
 	for (i = 0; i < batch->count; i++) {
 		const u8 *sample = batch->samples[i];
@@ -168,6 +169,56 @@ static void syncboss_push(struct syncboss *sb, const struct syncboss_batch *batc
 		if (iio_push_to_buffers_with_ts(sb->imu, &scan, sizeof(scan), timestamp))
 			dev_warn_ratelimited(&sb->spi->dev, "Motion buffer full\n");
 	}
+}
+
+static void syncboss_push_pulses(struct syncboss *sb, const struct syncboss_batch *batch)
+{
+	struct {
+		u32 counter;
+		u32 id;
+		s64 timestamp;
+	} scan;
+	unsigned int i;
+
+	for (i = 0; i < batch->pulse_count; i++) {
+		const u8 *p = batch->pulses[i];
+		u64 us = get_unaligned_le64(p + 1);
+		s64 timestamp;
+
+		if (us <= sb->last_sync_us || us > S64_MAX / NSEC_PER_USEC / 2)
+			continue;
+		scan.counter = get_unaligned_le32(p + 9);
+		scan.id = p[13] & 0xf;
+		timestamp = sb->offset + (s64)us * NSEC_PER_USEC;
+		sb->last_sync_us = us;
+		if (iio_push_to_buffers_with_ts(sb->sync, &scan, sizeof(scan), timestamp))
+			dev_warn_ratelimited(&sb->spi->dev, "Frame sync buffer full\n");
+	}
+}
+
+static void syncboss_push_batch(struct syncboss *sb, const struct syncboss_batch *batch)
+{
+	u64 motion = 0, pulse = 0, newest;
+
+	if (sb->motion && batch->count)
+		motion = get_unaligned_le64(batch->samples[batch->count - 1]);
+	if (sb->timing && batch->pulse_count)
+		pulse = get_unaligned_le64(batch->pulses[batch->pulse_count - 1] + 1);
+	newest = max(motion, pulse);
+	if (!newest || newest > S64_MAX / NSEC_PER_USEC / 2)
+		return;
+
+	/*
+	 * Both streams use one microsecond counter. Anchor the newest sample
+	 * to its arrival once, retaining the offset while either stream runs.
+	 */
+	if (!sb->last_us && !sb->last_sync_us)
+		sb->offset = iio_get_time_ns(motion ? sb->imu : sb->sync) -
+			     (s64)newest * NSEC_PER_USEC;
+	if (motion)
+		syncboss_push(sb, batch);
+	if (pulse)
+		syncboss_push_pulses(sb, batch);
 }
 
 static void syncboss_report(struct syncboss *sb, int state)
@@ -213,8 +264,7 @@ static int syncboss_transfer(struct syncboss *sb, const u8 *messages, size_t len
 	if (batch.proximity >= 0)
 		syncboss_report(sb, batch.proximity);
 	sb->response = batch.response;
-	if (sb->motion && batch.count)
-		syncboss_push(sb, &batch);
+	syncboss_push_batch(sb, &batch);
 	return 0;
 }
 
@@ -352,7 +402,8 @@ static enum hrtimer_restart syncboss_tick(struct hrtimer *timer)
 	struct syncboss *sb = container_of(timer, struct syncboss, timer);
 
 	queue_work(system_highpri_wq, &sb->poll);
-	hrtimer_forward_now(timer, ms_to_ktime(READ_ONCE(sb->motion) ? 1 : 10));
+	hrtimer_forward_now(timer,
+			    ms_to_ktime(READ_ONCE(sb->motion) || READ_ONCE(sb->timing) ? 1 : 10));
 	return HRTIMER_RESTART;
 }
 
@@ -387,32 +438,47 @@ static int syncboss_enable_motion(struct syncboss *sb)
 static int syncboss_disable_motion(struct syncboss *sb)
 {
 	WRITE_ONCE(sb->motion, false);
+	sb->last_us = 0;
 	return syncboss_command(sb, SB_IMU_DISABLE, NULL, 0, 0, NULL, 0);
 }
 
-static int syncboss_post_enable(struct iio_dev *imu)
+static int syncboss_post_enable(struct iio_dev *dev)
 {
-	struct syncboss *sb = iio_device_get_drvdata(imu);
+	struct syncboss *sb = iio_device_get_drvdata(dev);
 	int ret;
 
 	guard(mutex)(&sb->lock);
-	sb->last_us = 0;
-	ret = syncboss_enable_motion(sb);
-	if (ret) {
-		syncboss_disable_motion(sb);
-		return ret;
+	if (!sb->streaming)
+		return -ENODEV;
+	if ((sb->motion || sb->timing) &&
+	    iio_device_get_clock(sb->imu) != iio_device_get_clock(sb->sync))
+		return -EINVAL;
+
+	if (dev == sb->imu) {
+		ret = syncboss_enable_motion(sb);
+		if (ret) {
+			syncboss_disable_motion(sb);
+			return ret;
+		}
+		WRITE_ONCE(sb->motion, true);
+	} else {
+		/* The hub sends frame sync pulses without a start command. */
+		WRITE_ONCE(sb->timing, true);
 	}
-	WRITE_ONCE(sb->motion, true);
 	hrtimer_start(&sb->timer, ms_to_ktime(1), HRTIMER_MODE_REL);
 	return 0;
 }
 
-static int syncboss_pre_disable(struct iio_dev *imu)
+static int syncboss_pre_disable(struct iio_dev *dev)
 {
-	struct syncboss *sb = iio_device_get_drvdata(imu);
+	struct syncboss *sb = iio_device_get_drvdata(dev);
 
 	guard(mutex)(&sb->lock);
-	return sb->motion ? syncboss_disable_motion(sb) : 0;
+	if (dev == sb->imu)
+		return sb->motion ? syncboss_disable_motion(sb) : 0;
+	WRITE_ONCE(sb->timing, false);
+	sb->last_sync_us = 0;
+	return 0;
 }
 
 static const struct iio_buffer_setup_ops syncboss_buffer_ops = {
@@ -446,6 +512,21 @@ static const struct iio_chan_spec syncboss_axes[] = {
 };
 
 static const unsigned long syncboss_masks[] = { GENMASK(5, 0), 0 };
+
+static const struct iio_info syncboss_sync_info = {};
+
+static const struct iio_chan_spec syncboss_counts[] = {
+	{
+		.type = IIO_COUNT, .indexed = 1, .channel = 0, .scan_index = 0,
+		.scan_type = { .sign = 'u', .realbits = 32, .storagebits = 32 },
+	}, {
+		.type = IIO_COUNT, .indexed = 1, .channel = 1, .scan_index = 1,
+		.scan_type = { .sign = 'u', .realbits = 4, .storagebits = 32 },
+	},
+	IIO_CHAN_SOFT_TIMESTAMP(2),
+};
+
+static const unsigned long syncboss_sync_masks[] = { GENMASK(1, 0), 0 };
 
 static int syncboss_read_raw(struct iio_dev *indio_dev, const struct iio_chan_spec *chan,
 			     int *val, int *val2, long mask)
@@ -502,6 +583,7 @@ static void syncboss_stop(void *data)
 
 	scoped_guard(mutex, &sb->lock) {
 		hrtimer_cancel(&sb->timer);
+		WRITE_ONCE(sb->timing, false);
 		if (sb->motion)
 			syncboss_disable_motion(sb);
 		if (sb->streaming) {
@@ -564,7 +646,26 @@ static int syncboss_probe(struct spi_device *spi)
 	sb->imu->channels = syncboss_axes;
 	sb->imu->num_channels = ARRAY_SIZE(syncboss_axes);
 	sb->imu->available_scan_masks = syncboss_masks;
+	ret = iio_device_set_clock(sb->imu, CLOCK_MONOTONIC);
+	if (ret)
+		return ret;
 	ret = devm_iio_kfifo_buffer_setup(dev, sb->imu, &syncboss_buffer_ops);
+	if (ret)
+		return ret;
+
+	sb->sync = devm_iio_device_alloc(dev, 0);
+	if (!sb->sync)
+		return -ENOMEM;
+	iio_device_set_drvdata(sb->sync, sb);
+	sb->sync->name = "syncboss-frame-sync";
+	sb->sync->info = &syncboss_sync_info;
+	sb->sync->channels = syncboss_counts;
+	sb->sync->num_channels = ARRAY_SIZE(syncboss_counts);
+	sb->sync->available_scan_masks = syncboss_sync_masks;
+	ret = iio_device_set_clock(sb->sync, CLOCK_MONOTONIC);
+	if (ret)
+		return ret;
+	ret = devm_iio_kfifo_buffer_setup(dev, sb->sync, &syncboss_buffer_ops);
 	if (ret)
 		return ret;
 
@@ -604,6 +705,9 @@ static int syncboss_probe(struct spi_device *spi)
 	if (ret)
 		return ret;
 
+	ret = devm_iio_device_register(dev, sb->sync);
+	if (ret)
+		return ret;
 	return devm_of_platform_populate(dev);
 }
 
@@ -635,5 +739,5 @@ static struct spi_driver syncboss_driver = {
 };
 module_spi_driver(syncboss_driver);
 
-MODULE_DESCRIPTION("Oculus Quest 1 SyncBoss motion and proximity sensors");
+MODULE_DESCRIPTION("Oculus Quest 1 SyncBoss motion, camera timing and proximity sensors");
 MODULE_LICENSE("GPL");
