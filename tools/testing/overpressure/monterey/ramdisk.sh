@@ -49,6 +49,15 @@ EOF_LIST
 	if [[ -x $work/cycle-panels ]]; then
 		echo "file /bin/cycle-panels $work/cycle-panels 0755 0 0"
 	fi
+	if grep -qx CONFIG_DRM_MSM=m "$out/.config"; then
+		echo "dir /display 0755 0 0"
+		for module in soc/qcom/{mdt_loader,ubwc_config} gpu/drm/{drm_exec,drm_gpuvm,scheduler/gpu-sched,msm/msm}; do
+			echo "file /display/${module##*/}.ko $out/drivers/$module.ko 0644 0 0"
+		done
+	fi
+	if grep -qx CONFIG_ARM_SMMU=m "$out/.config"; then
+		echo "file /arm_smmu.ko $out/drivers/iommu/arm/arm-smmu/arm_smmu.ko 0644 0 0"
+	fi
 	if [[ ${3-} == --qemu ]]; then
 		echo "file /test-usb $here/test-usb 0755 0 0"
 		echo "file /dummy_hcd.ko $out/drivers/usb/gadget/udc/dummy_hcd.ko 0644 0 0"

@@ -27,6 +27,15 @@ if [ -x /test-usb ]; then
 	check-speed || fail "CPU cycle counters"
 	# The load worker exits when orphaned to PID 1. Give it a parent.
 	sh -c 'check-speed --load 0 1; exit $?' || fail "CPU load test"
+	if [ -f /arm_smmu.ko ]; then
+		insmod /arm_smmu.ko || fail "SMMU module"
+	fi
+	if [ -f /display/msm.ko ]; then
+		for module in mdt_loader ubwc_config drm_exec drm_gpuvm gpu-sched msm; do
+			insmod "/display/$module.ko" || fail "$module module"
+		done
+		echo "Monterey display modules loaded"
+	fi
 	insmod /cdc-acm.ko || fail "USB serial test driver"
 	insmod /dummy_hcd.ko || fail "USB loopback controller"
 fi

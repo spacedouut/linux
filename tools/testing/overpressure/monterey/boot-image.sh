@@ -15,8 +15,11 @@ case "$2" in
 	pvt-sdc-panels)
 		dtb="$dtb-pvt-sdc-panels.dtb"
 		args=(--pvt-sdc --panels)
-		for option in DRM_MSM_DPU DRM_MSM_DSI DRM_MSM_DSI_10NM_PHY DRM_PANEL_SAMSUNG_LIGHTMAN ARM_SMMU_QCOM; do
+		for option in DRM_MSM_DPU DRM_MSM_DSI DRM_MSM_DSI_10NM_PHY DRM_PANEL_SAMSUNG_LIGHTMAN; do
 			grep -qx "CONFIG_$option=y" "$1/.config" || { echo "Need CONFIG_$option=y"; exit 1; }
+		done
+		for option in ARM_SMMU_QCOM DRM_MSM; do
+			grep -Eq "^CONFIG_$option=[ym]$" "$1/.config" || { echo "Need CONFIG_$option"; exit 1; }
 		done
 		;;
 	*) echo "Unknown board revision" >&2; exit 2 ;;
