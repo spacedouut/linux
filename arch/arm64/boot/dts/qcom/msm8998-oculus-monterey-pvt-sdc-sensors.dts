@@ -24,6 +24,29 @@
 	gpio-reserved-ranges = <0 4>;
 
 	syncboss_default: syncboss-default-state {
+		/* Leave the unused UART idle and the programming pins floating. */
+		uart-tx-pins {
+			pins = "gpio31";
+			function = "gpio";
+			bias-pull-up;
+			input-enable;
+		};
+
+		uart-rx-pins {
+			pins = "gpio34";
+			function = "gpio";
+			bias-disable;
+			input-enable;
+		};
+
+		swd-pins {
+			pins = "gpio58", "gpio59";
+			function = "gpio";
+			drive-strength = <6>;
+			bias-disable;
+			input-enable;
+		};
+
 		reset-pins {
 			pins = "gpio126";
 			function = "gpio";
