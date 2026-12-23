@@ -108,15 +108,16 @@ int main(int argc, char **argv)
 	unsigned long signals = (1UL << (SIGHUP - 1)) | (1UL << (SIGINT - 1)) |
 				(1UL << (SIGTERM - 1)) | (1UL << (SIGQUIT - 1));
 	int fd, i, failed, seconds = 15;
+	int black = argc == 2 && !strcmp(argv[1], "--black");
 	char *end;
 
-	if (argc == 2) {
+	if (argc == 2 && !black) {
 		long duration = strtol(argv[1], &end, 10);
 
 		if (*end || duration < 1 || duration > 90)
 			goto usage;
 		seconds = duration;
-	} else if (argc != 1) {
+	} else if (argc != 1 && !black) {
 		goto usage;
 	}
 
@@ -129,16 +130,15 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	saved = malloc(BYTES);
 	image = malloc(BYTES);
-	if (!saved || !image)
+	if (!image)
 		return 1;
 
 	for (i = 0; i < PIXELS; i++) {
 		int x = i % WIDTH, y = i / (2 * WIDTH);
 		int eye = (i / WIDTH) & 1;
 
-		image[i] = 0xff000000 | pixel(x, y, eye);
+		image[i] = 0xff000000 | (black ? 0 : pixel(x, y, eye));
 	}
 
 	fd = open("/dev/mem", O_RDWR | O_SYNC);
@@ -151,6 +151,18 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	fb = map(fd, FB, BYTES, PROT_READ | PROT_WRITE);
+	if (black) {
+		if (paint(fb, image)) {
+			puts("Black pixel readback failed");
+			return 1;
+		}
+		puts("Verified black pixels in both halves of the boot framebuffer");
+		return 0;
+	}
+
+	saved = malloc(BYTES);
+	if (!saved)
+		return 1;
 	for (i = 0; i < PIXELS; i++)
 		saved[i] = fb[i];
 
@@ -172,6 +184,6 @@ int main(int argc, char **argv)
 	return failed;
 
 usage:
-	puts("Usage: show-eyes [seconds from 1 to 90]");
+	puts("Usage: show-eyes [--black | seconds from 1 to 90]");
 	return 1;
 }
