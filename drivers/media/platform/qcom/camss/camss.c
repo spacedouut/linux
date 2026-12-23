@@ -4756,7 +4756,8 @@ void camss_pm_domain_off(struct camss *camss, int id)
 
 static int vfe_parent_dev_ops_get(struct camss *camss, int id)
 {
-	int ret = -EINVAL;
+	/* On ISPIF hardware, CSIDs are routed independently of VFE IDs. */
+	int ret = camss->ispif ? 0 : -EINVAL;
 
 	if (id < camss->res->vfe_num) {
 		struct vfe_device *vfe = &camss->vfe[id];

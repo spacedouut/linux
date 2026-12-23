@@ -1343,7 +1343,7 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 	writel_relaxed(0, csiphy->base + CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 34));
 
 	if (csiphy->camss->res->version == CAMSS_8998) {
-		csiphy_8998_enable(csiphy, settle_cnt);
+		csiphy_8998_enable(csiphy, settle_cnt + 1);
 		goto mask_irqs;
 	}
 
