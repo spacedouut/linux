@@ -4,6 +4,7 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/module.h>
+#include <linux/monterey-camera.h>
 #include <linux/oculus-syncboss.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -46,6 +47,8 @@ struct monterey_cameras {
 	struct monterey_sensor sensors[MONTEREY_CAMERAS];
 	struct mutex lock; /* Protects the shared streaming state. */
 	unsigned long active;
+	bool group_start;
+	bool running;
 	struct device *dev;
 	struct clk_bulk_data clks[MONTEREY_CAMERAS];
 	struct regulator_bulk_data supplies[3];
@@ -211,6 +214,32 @@ release:
 	return ret;
 }
 
+static int monterey_control(struct v4l2_ctrl *ctrl)
+{
+	struct monterey_sensor *sensor = container_of(ctrl->handler, struct monterey_sensor,
+						     ctrls);
+	struct monterey_cameras *cams = v4l2_get_subdevdata(&sensor->sd);
+
+	guard(mutex)(&cams->lock);
+	if (cams->active)
+		return -EBUSY;
+	cams->group_start = ctrl->val;
+	return 0;
+}
+
+static const struct v4l2_ctrl_ops monterey_ctrl_ops = {
+	.s_ctrl = monterey_control,
+};
+
+static const struct v4l2_ctrl_config monterey_group_start = {
+	.ops = &monterey_ctrl_ops,
+	.id = V4L2_CID_MONTEREY_GROUP_START,
+	.name = "Synchronized Array Start",
+	.type = V4L2_CTRL_TYPE_BOOLEAN,
+	.max = 1,
+	.step = 1,
+};
+
 static int monterey_stream(struct v4l2_subdev *sd, int enable)
 {
 	struct monterey_cameras *cams = v4l2_get_subdevdata(sd);
@@ -219,14 +248,23 @@ static int monterey_stream(struct v4l2_subdev *sd, int enable)
 
 	guard(mutex)(&cams->lock);
 	if (enable) {
-		if (!cams->active)
-			ret = monterey_start(cams);
-		if (!ret)
-			cams->active |= bit;
+		/* SyncBoss triggers the whole array with one command. */
+		cams->active |= bit;
+		if (cams->running || (cams->group_start &&
+		    cams->active != GENMASK(MONTEREY_CAMERAS - 1, 0)))
+			return 0;
+
+		ret = monterey_start(cams);
+		if (ret)
+			cams->active &= ~bit;
+		else
+			cams->running = true;
 	} else if (cams->active & bit) {
 		cams->active &= ~bit;
-		if (!cams->active)
+		if (!cams->active && cams->running) {
 			ret = monterey_stop(cams);
+			cams->running = false;
+		}
 	}
 	return ret;
 }
@@ -300,7 +338,9 @@ static int monterey_register(struct monterey_cameras *cams, unsigned int i)
 	v4l2_set_subdevdata(sd, cams);
 	snprintf(sd->name, sizeof(sd->name), "monterey-ov7251-%u", i);
 	sensor->pad.flags = MEDIA_PAD_FL_SOURCE;
-	v4l2_ctrl_handler_init(&sensor->ctrls, 2);
+	v4l2_ctrl_handler_init(&sensor->ctrls, 3);
+	if (!i)
+		v4l2_ctrl_new_custom(&sensor->ctrls, &monterey_group_start, NULL);
 	freq = v4l2_ctrl_new_int_menu(&sensor->ctrls, NULL, V4L2_CID_LINK_FREQ,
 				      0, 0, frequencies);
 	if (freq)
