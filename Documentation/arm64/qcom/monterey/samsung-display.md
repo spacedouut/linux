@@ -59,8 +59,9 @@ and the shared supply enable went low between runs and after the test.
 Both display engines ended inactive. This worked without the extra power
 status reads in test18.
 
-The CPU drew each picture once. Graphics acceleration, brightness control,
-sharpness and longer tests with both panels running are still ahead.
+The wearer also checked sharpness and found the picture clear. The CPU
+drew each picture once. Graphics acceleration and longer tests with both
+panels running are still ahead.
 
 ### Why the order matters
 
@@ -106,7 +107,7 @@ make -j4 Image.gz modules
 make CHECK_DTBS=y qcom/msm8998-oculus-monterey-pvt-sdc-panels.dtb
 "$testdir/ramdisk.sh" "$KBUILD_OUTPUT" "$busybox" > "$KBUILD_OUTPUT/monterey.cpio.gz"
 "$testdir/run.sh" "$KBUILD_OUTPUT" "$busybox"
-"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-panels "$KBUILD_OUTPUT/monterey-pvt-sdc-test19.img"
+"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-panels "$KBUILD_OUTPUT/monterey-pvt-sdc-test20.img"
 ```
 
 On a fresh boot of this experimental image, run `load-panels` once
@@ -122,6 +123,42 @@ It checks the frame counters and that both outputs stop. A person still
 needs to check both lenses for the right picture and a dark interval.
 The pictures and times belong to the test program. Run
 `return-to-fastboot` when done.
+
+## Brightness
+
+On the Samsung PVT, run `load-panels` once after booting test20. Then
+use [set-brightness](../../../../tools/testing/overpressure/monterey/set-brightness)
+in the USB shell. For example, `set-brightness 128` sets both eyes to
+128 on a scale from 0 to 255. The setting survives switching the screens
+off and on. A new boot starts at the Samsung default of 255. These are
+control values. We haven't measured light output in nits.
+
+To repeat the [headset test](pvt-sdc-native-display.txt) after loading the
+panels, run the following commands together in the USB shell.
+
+```sh
+set-brightness 255
+cycle-panels & test_pid=$!
+sleep 3
+set-brightness 32
+sleep 9
+set-brightness 255
+wait "$test_pid"
+```
+
+Both eyes dimmed during the first picture, went dark, came back dim and
+brightened during the second picture. Each display counted 360 refreshes
+in each five-second pass. The second link reported a pixel clock update
+warning before the first picture. We saw that warning on earlier builds too.
+Both outputs ended off. Run `return-to-fastboot` when done.
+
+Linux exposes one control per panel under `/sys/class/backlight/`.
+These OLEDs have no separate backlight. Each accepts command 0x51 with
+one brightness byte, as in the 4.4 driver's `mdss_dsi_panel_bklt_dcs()`.
+While asleep, each panel's driver saves the level without sending anything.
+It uses that value in the startup sequence before switching the picture on.
+The test command writes the two controls in sequence. Use the display
+controls to power off the panels even if brightness is set to zero.
 
 ## Two screens in QEMU
 
@@ -140,6 +177,10 @@ shutdown commands against the 4.4 tree, including the 88 compression
 bytes calculated by Linux, the link speed mode and the minimum waits.
 One early run caught a 119.9 ms shutdown wait. The driver now uses a
 high-resolution timer for both 120 ms waits.
+
+The test also checks brightness commands at 0, 1 and 255, rejects 256,
+and verifies that the two panels can wake at different saved levels.
+Changing the setting while off must send no commands or switch on power.
 
 The test turns on the left screen first, deliberately rejects the
 compression settings on the right, then retries. Expect one I/O error.

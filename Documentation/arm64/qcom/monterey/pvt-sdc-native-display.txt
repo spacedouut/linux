@@ -164,3 +164,23 @@ No pixel clock update warning or sleep command timeout in this run.
 MSM logged a deprecated workqueue warning for vblank_ctrl_worker.
 The GPU was disabled. The CPU drew each test picture once.
 Returned to fastboot with unchanged slot and retry counts.
+
+03:40:34  test20, live brightness and wake at the saved level
+4c0361e1eb16b971bd27e17a3ad53f25f011d986b8c12f602ef713c8c812470b
+Both panels reported a maximum and initial brightness of 255.
+With both outputs disabled, set 128 then 255. GPIO 5, 25 and 133 stayed low
+at the final check. Both panels passed the atomic check.
+
+First picture     255 to 32, both writes succeeded
+Pass 1 off, frames 360 360
+Both outputs disabled, requested brightness 32 on both
+Second picture    woke at 32, raised to 255, both writes succeeded
+Pass 2 off, frames 360 360
+Both display cycles passed
+
+The wearer confirmed both eyes dimmed, went dark, woke dim and then
+brightened together. Both brightness settings finished at 255. Both
+outputs finished disabled, GPIO 5, 8, 9, 25, 35, 36 and 133 low.
+One pclk1_clk_src update warning during initial link setup, before the
+first picture. No brightness transfer errors or sleep command timeouts.
+Returned to fastboot with unchanged slot and retry counts.
