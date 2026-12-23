@@ -53,7 +53,7 @@ failure on this headset. It does not establish a safe operating temperature.
 ## Still to test
 
 There is no automatic temperature-based speed adjustment in this build.
-The old system used processor and battery readings. Verify which sensors
-correspond to those readings, especially the battery, before enabling a
-fan curve. We also need to check overheating protection, fan failure,
+The old system used processor and battery readings. The [battery zone](README.md#battery-monitor)
+is available in test4. Verify the processor sensor mapping before enabling
+a fan curve. We also need to check overheating protection, fan failure,
 sleep and resume before long sessions.

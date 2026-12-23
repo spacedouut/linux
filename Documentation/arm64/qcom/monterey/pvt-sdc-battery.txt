@@ -1,0 +1,40 @@
+Quest 1 Samsung PVT, Linux 7.2 battery monitor over USB
+d11a474e6be0771fb2c8ec87a23b2c4a0dc2fa836ad4be0b962da8a20630e21a  monterey-pvt-sdc-test4.img
+
+2026-12-23T00:30:32Z
+Charge (%)   Voltage (uV)   Current (uA)   Temp (0.1 C)   Raw charge / temp / voltage and current
+100          4251209        128906         289            ff ff / b8 04 / 0a 88 f8 fe
+100          4251209        130859         289            ff ff / b8 04 / 0a 88 f4 fe
+100          4251698        130859         289            ff ff / b8 04 / 0e 88 f4 fe
+
+Battery 100%, 4.251 V, 28.9 C
+121.6 mA into the battery
+Battery zone 28900
+Sample 1, 3900 RPM, fan setting 255/255
+21 sensors, hottest cpu7-thermal at 34.7 C
+Sample 2, 3900 RPM, fan setting 255/255
+21 sensors, hottest cpu3-thermal at 35.1 C
+Sample 3, 3900 RPM, fan setting 255/255
+21 sensors, hottest cpu3-thermal at 34.7 C
+Battery 100%, 4.252 V, 28.9 C
+131.8 mA into the battery
+Fastboot before and after, 4257 mV. Same slot and retry counts.
+
+2026-12-23T00:31:21Z
+Charge (%)   Voltage (uV)   Current (uA)   Temp (0.1 C)   Raw charge / temp / voltage and current
+100          4252186        130859         286            ff ff / b7 04 / 12 88 f4 fe
+100          4252186        131835         289            ff ff / b8 04 / 12 88 f2 fe
+100          4251942        131835         289            ff ff / b8 04 / 10 88 f2 fe
+
+Battery 100%, 4.252 V, 28.6 C
+130.9 mA into the battery
+Battery zone 28600
+Sample 1, 3900 RPM, fan setting 255/255
+21 sensors, hottest cpu3-thermal at 35.1 C
+Sample 2, 3929 RPM, fan setting 255/255
+21 sensors, hottest cpu3-thermal at 34.7 C
+Sample 3, 3929 RPM, fan setting 255/255
+21 sensors, hottest cpu3-thermal at 34.7 C
+Battery 100%, 4.251 V, 28.6 C
+129.4 mA into the battery
+Fastboot before and after, 4257 mV. Same slot and retry counts.

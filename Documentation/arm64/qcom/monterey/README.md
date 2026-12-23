@@ -18,8 +18,9 @@ device tree and 7.2 configuration.
 ## Linux 7.2 RAM test
 
 The first USB and cold start logs are from `monterey-test1`. The current
-configuration builds `monterey-test3`. Its [fan controls](fan.md) worked on
-the Samsung PVT headset. The [shared OLED supply driver](samsung-display.md)
+configuration builds `monterey-test4`. Its [battery monitor](#battery-monitor)
+and [fan controls](fan.md) worked on the Samsung PVT headset.
+The [shared OLED supply driver](samsung-display.md)
 has passed simulated tests. Its device tree node stays disabled on both boards.
 
 The test runs from memory and starts a command prompt over a USB cable.
@@ -41,6 +42,39 @@ boot. The 4.4 tree contains several misleading addresses in node names. Use
 the values in `reg` when comparing the ranges. The 7.2 file also keeps the
 SoC's existing reservations for remote storage services and wireless firmware.
 The modem, other remote processors and display remain disabled.
+
+### Battery monitor
+
+Run `check-battery` in the USB shell to see the battery percentage, voltage,
+temperature and current direction. Run `check-cooling` to see fan speed and
+the hottest of the 21 sensors, including the battery.
+
+The [driver](../../../../drivers/power/supply/qcom_pmi8998_fg.c) reads the
+PMI8998 gauge that the firmware already started. Linux exposes the readings
+under `/sys/class/power_supply/pmi8998-bms/`. The battery also has a thermal
+zone called `pmi8998-bms`. Find it by its type because the zone number can
+change at boot.
+
+| File | Meaning |
+|---|---|
+| `present` | 1 when a battery is detected |
+| `capacity` | Gauge estimate in percent |
+| `voltage_now` | Microvolts |
+| `current_now` | Microamps, positive into the battery and negative out |
+| `temp` | Tenths of a degree Celsius |
+
+The driver reads the charge estimate only when the gauge is running and
+ready. It retries if the two hardware copies disagree. If they still differ,
+the percentage is unavailable. It leaves the battery profile and charger
+settings untouched. Current direction describes the measured flow of power.
+The driver does not report whether the charger has finished its cycle.
+
+Across [two RAM boots](pvt-sdc-battery.txt), six sets of readings matched
+the gauge registers. The headset was plugged in at 100% and reported
+4.251–4.252 V and 28.6–28.9 °C. The battery thermal zone agreed with the
+power supply readings. These tests check the conversion of the hardware
+values. Battery calibration, unplugged operation, low charge and charging
+limits still need separate tests.
 
 ### Rebuild and check on a computer
 
