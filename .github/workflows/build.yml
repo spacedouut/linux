@@ -126,8 +126,10 @@ jobs:
           github.ref_type != 'tag' && contains(fromJSON('["common/7.2","msm8998/7.2","monterey/7.2"]'), github.base_ref || github.ref_name)
         env:
           ARCH: arm64
-          LLVM: "1"
+          LLVM: "-18"
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 flex bison
           git sparse-checkout disable
           make -s defconfig
           sources=(arch/arm64/boot/dts/qcom/msm8998-*.dts)
