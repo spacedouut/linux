@@ -14,6 +14,39 @@
 			dovdd-supply = <&vreg_s4a>;
 			avdd-supply = <&vreg_l22a>;
 			dvdd-supply = <&vreg_l14a_1p88>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					eye0: endpoint {
+						remote-endpoint = <&csi_eye0>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+					eye1: endpoint {
+						remote-endpoint = <&csi_eye1>;
+					};
+				};
+
+				port@2 {
+					reg = <2>;
+					eye2: endpoint {
+						remote-endpoint = <&csi_eye2>;
+					};
+				};
+
+				port@3 {
+					reg = <3>;
+					eye3: endpoint {
+						remote-endpoint = <&csi_eye3>;
+					};
+				};
+			};
 		};
 	};
 };
@@ -52,6 +85,57 @@
 			input-enable;
 			drive-strength = <2>;
 			bias-disable;
+		};
+	};
+};
+
+&camss {
+	vdd-sec-supply = <&vreg_l1a_0p875>;
+	status = "okay";
+
+	ports {
+		port@0 {
+			reg = <0>;
+
+			csi_eye0: endpoint {
+				bus-type = <4>;
+				clock-lanes = <1>;
+				data-lanes = <0>;
+				remote-endpoint = <&eye0>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+
+			csi_eye1: endpoint {
+				bus-type = <4>;
+				clock-lanes = <1>;
+				data-lanes = <0>;
+				remote-endpoint = <&eye1>;
+			};
+		};
+
+		port@2 {
+			reg = <2>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			csi_eye2: endpoint@0 {
+				reg = <0>;
+				bus-type = <4>;
+				clock-lanes = <1>;
+				data-lanes = <0>;
+				remote-endpoint = <&eye2>;
+			};
+
+			csi_eye3: endpoint@1 {
+				reg = <1>;
+				bus-type = <4>;
+				clock-lanes = <3>;
+				data-lanes = <2>;
+				remote-endpoint = <&eye3>;
+			};
 		};
 	};
 };
