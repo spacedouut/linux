@@ -1646,8 +1646,7 @@ static void cpr_pd_detach_dev(struct generic_pm_domain *domain,
 }
 
 static int cpr_pd_attach_dev(struct generic_pm_domain *domain,
-			     struct device *dev,
-			     const struct of_phandle_args *genpdspec);
+			     struct device *dev);
 
 /**
  * cprh_init_corners() - Initialise the corners of an attached CPRh thread
@@ -1706,8 +1705,7 @@ int cprh_init_corners(struct device *pd_dev, struct device *cpu_dev,
 EXPORT_SYMBOL_GPL(cprh_init_corners);
 
 static int cpr_pd_attach_dev(struct generic_pm_domain *domain,
-			     struct device *dev,
-			     const struct of_phandle_args *genpdspec)
+			     struct device *dev)
 {
 	struct cpr_thread *thread = container_of(domain, struct cpr_thread, pd);
 	struct cpr_drv *drv = thread->drv;

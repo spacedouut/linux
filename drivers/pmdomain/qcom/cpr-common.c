@@ -70,7 +70,7 @@ const struct cpr_fuse *cpr_get_fuses(struct device *dev, int tid,
 	char cpr_name[11]; /* length of "cpr" + length of UINT_MAX (7) + \0 */
 	unsigned int i;
 
-	fuses = devm_kzalloc_objs(dev, *fuses, num_fuse_corners);
+	fuses = devm_kcalloc(dev, num_fuse_corners, sizeof(*fuses), GFP_KERNEL);
 	if (!fuses)
 		return ERR_PTR(-ENOMEM);
 
