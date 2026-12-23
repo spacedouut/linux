@@ -41,6 +41,38 @@ properties:
   vdd-supply:
     description: Supply shared by the tracking sensors and microphone.
 
+  camera-array:
+    type: object
+    description: |
+      Four tracking sensors with individual reference clocks and a common
+      power sequence. SyncBoss controls sensor configuration and triggering.
+    additionalProperties: false
+    properties:
+      compatible:
+        const: oculus,monterey-cameras
+      clocks:
+        minItems: 4
+        maxItems: 4
+      clock-names:
+        items:
+          - const: mclk0
+          - const: mclk1
+          - const: mclk2
+          - const: mclk3
+      dovdd-supply:
+        description: Camera I/O supply.
+      avdd-supply:
+        description: Camera analog supply.
+      dvdd-supply:
+        description: Digital supply shared with the OLED panels.
+    required:
+      - compatible
+      - clocks
+      - clock-names
+      - dovdd-supply
+      - avdd-supply
+      - dvdd-supply
+
 required:
   - compatible
   - reg
