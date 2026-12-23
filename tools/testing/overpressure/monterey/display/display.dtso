@@ -11,8 +11,18 @@
 		pins: bank {
 			gpio-controller;
 			#gpio-cells = <2>;
-			ngpios = <9>;
+			ngpios = <10>;
 		};
+	};
+
+	/* Stand in for the shared buck-boost supply, separate from VDD. */
+	bob: regulator-bob {
+		compatible = "regulator-fixed";
+		regulator-name = "bob";
+		regulator-min-microvolt = <3312000>;
+		regulator-max-microvolt = <3312000>;
+		enable-active-high;
+		gpio = <&pins 9 GPIO_ACTIVE_HIGH>;
 	};
 
 	vdd: regulator-vdd {
@@ -29,7 +39,7 @@
 		regulator-name = "avdd";
 		regulator-min-microvolt = <1800000>;
 		regulator-max-microvolt = <1800000>;
-		vin-supply = <&vdd>;
+		vin-supply = <&bob>;
 		request-gpios = <&pins 0 GPIO_ACTIVE_HIGH>, <&pins 1 GPIO_ACTIVE_HIGH>;
 		pmi-en-gpios = <&pins 2 GPIO_ACTIVE_LOW>;
 		avdd-en-gpios = <&pins 3 GPIO_ACTIVE_HIGH>;
@@ -38,6 +48,7 @@
 	vddio: regulator-vddio {
 		compatible = "regulator-fixed";
 		regulator-name = "vddio";
+		vin-supply = <&bob>;
 		regulator-min-microvolt = <1800000>;
 		regulator-max-microvolt = <1800000>;
 		enable-active-high;
@@ -47,6 +58,7 @@
 	vci: regulator-vci {
 		compatible = "regulator-fixed";
 		regulator-name = "vci";
+		vin-supply = <&bob>;
 		regulator-min-microvolt = <3300000>;
 		regulator-max-microvolt = <3300000>;
 		enable-active-high;

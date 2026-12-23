@@ -53,12 +53,17 @@ def main():
     log = (out / "display.log").read_text()
     if "Monterey display simulation passed" not in log or "WARNING:" in log or "BUG:" in log:
         sys.exit("Guest did not complete cleanly")
+    previous = None
     for eye in ("left", "right"):
         ppm = (work / f"{eye}.ppm").read_bytes()
         header, pixels = ppm.split(b"\n255\n", 1)
         if header != b"P6\n1440 1600" or len(pixels) != 1440 * 1600 * 3:
             sys.exit(f"Wrong {eye} scanout dimensions")
-        if hashlib.sha256(pixels).hexdigest() + f"  /{eye}.rgb" not in log:
+        digest = hashlib.sha256(pixels).hexdigest()
+        if digest == previous:
+            sys.exit("Both displays show the same pattern")
+        previous = digest
+        if digest + f"  /{eye}.rgb" not in log:
             sys.exit(f"Incorrect pixels in {eye} scanout")
         (out / f"{eye}.png").write_bytes((work / f"{eye}.png").read_bytes())
         print(f"PASS {eye} scanout matches all 2,304,000 pixels")

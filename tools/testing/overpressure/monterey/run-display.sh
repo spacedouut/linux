@@ -23,10 +23,12 @@ make -C "$out" M="$work" W=1 modules
 	-I"$root/tools/include/nolibc" "$here/display/scanout.c" -o "$work/scanout"
 
 args=(-machine "virt,gic-version=3" -cpu cortex-a72 -m 512 -smp 2 -nodefaults -display none
-      -no-reboot -global virtio-mmio.force-legacy=false -device "virtio-gpu-device,id=left,bus=virtio-mmio-bus.0,xres=1440,yres=1600"
+      -no-reboot -global virtio-mmio.force-legacy=false
+      -device "virtio-gpu-device,id=left,bus=virtio-mmio-bus.0,xres=1440,yres=1600"
       -device "virtio-gpu-device,id=right,bus=virtio-mmio-bus.1,xres=1440,yres=1600")
 qemu-system-aarch64 "${args[@]}" -machine dumpdtb="$work/virt.dtb"
-cpp -nostdinc -I "$root/include" -undef -D__DTS__ -x assembler-with-cpp "$here/display/display.dtso" |
+cpp -nostdinc -I "$root/include" -undef -D__DTS__ -x assembler-with-cpp \
+	"$here/display/display.dtso" |
 	dtc -I dts -O dtb -o "$work/display.dtbo"
 fdtoverlay -i "$work/virt.dtb" -o "$work/test.dtb" "$work/display.dtbo"
 "$out/usr/gen_init_cpio" -t 0 - <<EOF_LIST | gzip -n > "$work/test.cpio.gz"

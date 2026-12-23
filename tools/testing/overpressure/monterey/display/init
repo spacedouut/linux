@@ -9,6 +9,8 @@ mount -t devtmpfs none /dev
 mount -t sysfs none /sys
 mount -t proc none /proc
 insmod /mock-dsi.ko
+# Keep kernel and shell messages from interleaving on the serial port.
+dmesg -n 5
 cd /sys/bus/platform/devices
 set -- gpio-sim/gpiochip*
 pins=$1
@@ -18,11 +20,11 @@ timing=$(cat "$left/timing")
 test "$timing" = "$(cat "$right/timing")"
 echo "Panel timing $timing"
 
-# Raw levels in order: inverted PMI enable, AVDD, I/O, VCI, resets, VDD.
+# Raw levels in order: inverted PMI enable, AVDD, I/O, VCI, resets, VDD, BOB.
 expect()
 {
 	levels=
-	for pin in 2 3 4 5 6 7 8; do
+	for pin in 2 3 4 5 6 7 8 9; do
 		levels=$levels$(cat "$pins/sim_gpio$pin/value")
 	done
 	if [ "$levels" != "$1" ]; then
@@ -32,18 +34,18 @@ expect()
 	echo "PASS $2"
 }
 
-expect 1000000 "cold state"
+expect 10000000 "cold state"
 echo pull-up > "$pins/sim_gpio0/pull"
 echo pull-up > "$pins/sim_gpio1/pull"
 echo on > "$left/state"
-expect 0111101 "left on"
-if echo fault > "$right/state"; then
+expect 01111011 "left on"
+if echo fault > "$right/state" 2>/dev/null; then
 	echo "Expected a failed transfer"
 	exit 1
 fi
-expect 0111101 "right startup failed without disturbing left"
+expect 01111011 "right startup failed without disturbing left"
 echo on > "$right/state"
-expect 0111111 "both on after retry"
+expect 01111111 "both on after retry"
 
 # QEMU virtio-mmio buses 0 and 1, regardless of card probe order.
 for card in /sys/class/drm/card[0-9]; do
@@ -57,15 +59,16 @@ done
 sha256sum /left.rgb /right.rgb
 
 echo off > "$left/state"
-expect 0111011 "right stays on"
+expect 01110111 "right stays on"
 echo off > "$right/state"
-expect 1000000 "last panel off"
+expect 10000000 "last panel off"
 echo on > "$right/state"
 echo on > "$left/state"
-expect 0111111 "reverse startup"
+expect 01111111 "reverse startup"
 echo off > "$right/state"
 echo off > "$left/state"
-expect 1000000 "reverse shutdown"
+expect 10000000 "reverse shutdown"
+dmesg | sed -n 's/^.*mock-dsi dsi-/mock-dsi dsi-/p'
 echo "Monterey display simulation passed"
 trap - EXIT
 poweroff -f
