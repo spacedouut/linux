@@ -23,6 +23,7 @@
 
 #include "../../../../include/uapi/linux/monterey-camera.h"
 
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define CAMERAS 4
 #define WIDTH 640
 #define HEIGHT 481 /* Hub metadata header followed by 480 image rows. */
@@ -33,6 +34,13 @@
 #define MAX_SPREAD_NS UINT64_C(8000000)
 #define FRAME_COUNTER 89
 #define TYPE V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE
+
+struct metadata {
+	uint16_t exposure;
+	uint8_t gain;
+	uint8_t id;
+	uint8_t tag;
+};
 
 struct camera {
 	unsigned int sensor;
@@ -56,6 +64,7 @@ struct camera {
 	size_t map_size[BUFS];
 	uint64_t *timestamps;
 	uint8_t counters[MAX_TIMESTAMPS];
+	struct metadata meta[MAX_TIMESTAMPS];
 	unsigned int counter_jumps;
 	size_t timestamp_count;
 	bool timestamp_overflow;
@@ -505,6 +514,12 @@ static int receive_one(struct camera *cam)
 
 				cam->timestamps[n] = timestamp;
 				cam->counters[n] = header[FRAME_COUNTER];
+				cam->meta[n] = (struct metadata) {
+					.exposure = (header[6] << 8) | header[7],
+					.gain = header[3],
+					.id = header[82] >> 4,
+					.tag = header[80] & 2 ? 0 : header[82] & 15,
+				};
 				if (n && (uint8_t)(cam->counters[n] - cam->counters[n - 1]) != 1)
 					cam->counter_jumps++;
 			} else
@@ -522,6 +537,22 @@ static void print_timestamp(uint64_t ns)
 	printf("%" PRIu64 ".%06" PRIu64,
 	       ns / UINT64_C(1000000000),
 	       (ns % UINT64_C(1000000000)) / 1000);
+}
+
+static void report_settings(const struct camera *cam)
+{
+	const struct metadata *last = NULL;
+
+	for (size_t n = 0; n < cam->timestamp_count; n++) {
+		const struct metadata *m = &cam->meta[n];
+
+		if (m->tag != 1)
+			continue;
+		if (!last || m->exposure != last->exposure || m->gain != last->gain)
+			printf("sensor %u frame %zu: tag 1 exposure %u ticks, gain %u/16\n",
+			       cam->sensor, n, m->exposure, m->gain);
+		last = m;
+	}
 }
 
 static void report_camera(const struct camera *cam, double elapsed)
@@ -579,8 +610,99 @@ static void report_camera(const struct camera *cam, double elapsed)
  * Match only complete sets within less than half a 60 Hz frame period.
  * Consume each sample once, including across counter wraps.
  */
+/* Full scan of syncboss-frame-sync with both counters and the timestamp. */
+struct pulse {
+	uint32_t counter;
+	uint32_t id;
+	uint64_t timestamp;
+};
+
+static struct pulse pulses[2048];
+static size_t pulse_count;
+
+/* The kfifo holds the entire bounded run. Read it before stopping the cameras. */
+static int read_pulses(const char *path)
+{
+	int fd = open(path, O_RDONLY | O_NONBLOCK);
+
+	if (fd < 0) {
+		perror(path);
+		return -1;
+	}
+	while (pulse_count < ARRAY_SIZE(pulses)) {
+		ssize_t n = read(fd, pulses + pulse_count,
+				 (ARRAY_SIZE(pulses) - pulse_count) * sizeof(*pulses));
+
+		if (n < 0 && errno == EAGAIN)
+			break;
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0 || n % sizeof(*pulses)) {
+			fprintf(stderr, "Cannot read complete sync samples\n");
+			close(fd);
+			return -1;
+		}
+		pulse_count += n / sizeof(*pulses);
+	}
+	close(fd);
+	if (!pulse_count || pulse_count == ARRAY_SIZE(pulses)) {
+		fprintf(stderr, "Missing or full sync buffer\n");
+		return -1;
+	}
+	for (size_t n = 1; n < pulse_count; n++) {
+		uint64_t dt = pulses[n].timestamp - pulses[n - 1].timestamp;
+
+		if (pulses[n].counter != pulses[n - 1].counter + 1 ||
+		    dt < 32000000 || dt > 35000000) {
+			fprintf(stderr, "Discontinuous sync at sample %zu\n", n);
+			return -1;
+		}
+	}
+	return 0;
+}
+
+struct timing {
+	size_t cursor;
+	size_t matches[2];
+	uint64_t age[2];
+	unsigned int next_tag;
+};
+
+/* Each pulse labels two consecutive frames. The ID repeats every 16 pulses. */
+static bool match_pulse(struct timing *t, const size_t *next, uint64_t earliest)
+{
+	const struct metadata *m = &cameras[0].meta[next[0]];
+	const struct pulse *p;
+
+	for (unsigned int i = 1; i < CAMERAS; i++) {
+		const struct metadata *other = &cameras[i].meta[next[i]];
+
+		if (m->id != other->id || m->tag != other->tag)
+			return false;
+	}
+	if (!t->matches[0] && !t->matches[1]) {
+		while (t->cursor < pulse_count && pulses[t->cursor].timestamp <= earliest &&
+		       (pulses[t->cursor].id != m->id ||
+			earliest - pulses[t->cursor].timestamp > 50000000))
+			t->cursor++;
+		t->next_tag = m->tag;
+	}
+	if (t->cursor >= pulse_count || m->tag > 1 || t->next_tag != m->tag)
+		return false;
+	p = &pulses[t->cursor];
+	if (p->id != m->id || p->timestamp > earliest || earliest - p->timestamp > 50000000)
+		return false;
+	t->age[m->tag] += earliest - p->timestamp;
+	t->matches[m->tag]++;
+	t->next_tag ^= 1;
+	if (m->tag)
+		t->cursor++;
+	return true;
+}
+
 static size_t report_synchronization(void)
 {
+	struct timing t = {};
 	size_t next[CAMERAS] = { 0 }, sets = 0, unmatched = 0;
 	uint64_t sum = 0, worst = 0;
 	unsigned int i;
@@ -610,6 +732,12 @@ static size_t report_synchronization(void)
 			next[oldest]++;
 			continue;
 		}
+		if (pulse_count && !match_pulse(&t, next, earliest)) {
+			fprintf(stderr, "Sync mismatch at set %zu, pulse %zu, id %u tag %u\n",
+				sets, t.cursor, cameras[0].meta[next[0]].id,
+				cameras[0].meta[next[0]].tag);
+			return 0;
+		}
 		sum += latest - earliest;
 		if (latest - earliest > worst)
 			worst = latest - earliest;
@@ -629,7 +757,14 @@ done:
 	printf("Matched sets=%zu unmatched frames=%zu, four-way completion spread "
 	       "mean=%.1f us max=%.1f us\n", sets, unmatched,
 	       sets ? (double)sum / sets / 1000.0 : 0, (double)worst / 1000.0);
-	puts("Completion timing measures kernel delivery. Exposure times are unknown.");
+	if (pulse_count) {
+		for (i = 0; i < 2; i++) {
+			if (!t.matches[i])
+				return 0;
+			printf("Sync tag %u: %zu sets, mean pulse to first delivery %.1f us\n",
+			       i, t.matches[i], (double)t.age[i] / t.matches[i] / 1000.0);
+		}
+	}
 	return sets;
 }
 
@@ -712,7 +847,7 @@ static int parse_duration(const char *arg, unsigned int *duration)
 static void usage(FILE *out)
 {
 	fprintf(out,
-		"Usage: quad-stream [seconds]\n"
+		"Usage: quad-stream [seconds [frame-sync-device]]\n"
 		"Run after load-cameras.\n"
 		"Stream all four Quest tracking cameras concurrently for 5 seconds "
 		"by default (1..%d).\n"
@@ -737,7 +872,7 @@ int main(int argc, char **argv)
 		usage(stdout);
 		return EXIT_SUCCESS;
 	}
-	if (argc > 2 || (argc == 2 && parse_duration(argv[1], &duration))) {
+	if (argc > 3 || (argc >= 2 && parse_duration(argv[1], &duration))) {
 		usage(stderr);
 		return 2;
 	}
@@ -827,8 +962,12 @@ int main(int argc, char **argv)
 	elapsed = (double)(run_end - run_start) / 1e9;
 	printf("\nCapture ran for %.3f seconds%s.\n", elapsed,
 	       stop_requested ? " (interrupted)" : "");
-	for (i = 0; i < CAMERAS; i++)
+	for (i = 0; i < CAMERAS; i++) {
 		report_camera(&cameras[i], elapsed);
+		report_settings(&cameras[i]);
+	}
+	if (argc == 3 && read_pulses(argv[2]))
+		goto out;
 	/* Allow startup time and a partial set at the end of the timed run. */
 	if (report_synchronization() >= duration * 54U)
 		result = EXIT_SUCCESS;
