@@ -2,6 +2,7 @@
 /* Draw with Mesa on the same DRM device that drives the two panels. */
 #include <fcntl.h>
 #include <stdint.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -248,15 +249,141 @@ static void exercise(void)
 	glDeleteFramebuffers(1, &fbo);
 }
 
-static void show(void)
+static volatile sig_atomic_t interrupted;
+
+static void interrupt(int sig)
+{
+	interrupted = 1;
+}
+
+/* Keep every pixel busy with moving, folded waves. */
+static GLuint stress_program(void)
+{
+	GLuint program = glCreateProgram();
+	GLint ok;
+
+	glAttachShader(program, shader(GL_VERTEX_SHADER,
+		"attribute vec2 pos; varying highp vec2 uv;"
+		"void main(){ uv=pos; gl_Position=vec4(pos,0.,1.); }"));
+	glAttachShader(program, shader(GL_FRAGMENT_SHADER,
+		"precision highp float; varying highp vec2 uv;"
+		"uniform float t; uniform vec3 ink;"
+		"void main(){"
+		" vec2 p=uv*vec2(2.7,3.0);"
+		" float glow=0.;"
+		" for(int i=0;i<72;i++){"
+		"   float k=float(i)*0.087;"
+		"   p+=0.024*vec2(sin(p.y*2.+t+k),cos(p.x*1.9-t+k));"
+		"   float d=p.y+0.42*sin(2.*p.x+k+t);"
+		"   glow+=1./(1.+110.*d*d);"
+		" }"
+		" float wave=0.5+0.5*cos(4.*p.x+3.*p.y+t);"
+		" gl_FragColor=vec4(ink*(0.055+0.12*wave+0.8*glow/72.),1.);"
+		"}"));
+	glBindAttribLocation(program, 0, "pos");
+	glLinkProgram(program);
+	glGetProgramiv(program, GL_LINK_STATUS, &ok);
+	require(ok, "link stress shaders");
+	return program;
+}
+
+/* The supervisor updates this file atomically after checking all sensors. */
+static int temperature(void)
+{
+	struct timespec now;
+	FILE *file = fopen("/gpu-stress/temperature", "r");
+	int bottom, top;
+	double stamp, age;
+
+	require(file && fscanf(file, "%lf %d %d", &stamp, &bottom, &top) == 3,
+		"run stress-gpu from the USB shell");
+	fclose(file);
+	require(!clock_gettime(CLOCK_BOOTTIME, &now), "uptime");
+	age = now.tv_sec + now.tv_nsec / 1e9 - stamp;
+	require(age >= 0 && age < 3 && bottom > 0 && bottom < 82000 &&
+		top > 0 && top < 82000, "fresh GPU temperature");
+	return ((bottom > top ? bottom : top) + 500) / 1000;
+}
+
+/* Move the readout across the panel to avoid leaving bright pixels fixed. */
+static void readout(int x, int y, int degrees)
+{
+	static const unsigned char digits[] = {
+		0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f,
+	};
+	static const int bars[][4] = {
+		{ 1, 10, 4, 1 }, { 5, 6, 1, 4 }, { 5, 1, 1, 4 },
+		{ 1, 0, 4, 1 }, { 0, 1, 1, 4 }, { 0, 6, 1, 4 }, { 1, 5, 4, 1 },
+	};
+	int glyphs[] = { digits[degrees / 10], digits[degrees % 10], 0x63, 0x39 };
+
+	glEnable(GL_SCISSOR_TEST);
+	glClearColor(0.72f, 0.85f, 0.94f, 1);
+	for (int i = 0; i < 4; i++) {
+		int scale = i == 2 ? 6 : 10;
+
+		for (int j = 0; j < 7; j++) {
+			if (!(glyphs[i] & (1 << j)))
+				continue;
+			glScissor(x + bars[j][0] * scale, y + (11 - bars[j][1] - bars[j][3]) * scale,
+				  bars[j][2] * scale, bars[j][3] * scale);
+			glClear(GL_COLOR_BUFFER_BIT);
+		}
+		x += 6 * scale + 16;
+	}
+	glDisable(GL_SCISSOR_TEST);
+}
+
+static void stress_frame(GLuint program, GLuint fbo, int size, int right, int64_t elapsed,
+			 int degrees)
+{
+	int shift = (elapsed / 10000) % 800;
+
+	glUseProgram(program);
+	glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+	glViewport(0, 0, size ? size : WIDTH, size ? size : HEIGHT);
+	glUniform1f(glGetUniformLocation(program, "t"), elapsed / 1300000.0f);
+	glUniform3f(glGetUniformLocation(program, "ink"), right ? 1 : 0.08f,
+		    right ? 0.46f : 0.9f, right ? 0.18f : 0.85f);
+	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	if (!size)
+		readout(WIDTH / 2 - 140 + abs(shift - 400) - 200, HEIGHT / 2 - 55, degrees);
+}
+
+static void check_stress_shader(void)
+{
+	GLuint program = stress_program();
+	GLuint fbo = offscreen(64);
+	unsigned char rgba[4];
+
+	for (int i = 0; i < 2; i++) {
+		stress_frame(program, fbo, 64, i, 1000000, 0);
+		glReadPixels(32, 32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+		require(glGetError() == GL_NO_ERROR && rgba[!i] > rgba[i], "stress colors");
+	}
+	glDeleteFramebuffers(1, &fbo);
+	glDeleteProgram(program);
+	puts("Stress shader passed");
+}
+
+static void show(int seconds)
 {
 	struct drm_set_client_cap cap = { .capability = DRM_CLIENT_CAP_ATOMIC, .value = 1 };
 	struct target targets[2][2] = {};
 	struct commit on[2] = {};
 	struct eye eyes[2] = {};
 	uint64_t first[2] = {};
-	int64_t start, elapsed;
-	int count = 0;
+	int64_t start, elapsed = 0, next = 1000000;
+	GLuint program = seconds ? stress_program() : 0;
+	GLint original;
+	int count = 0, degrees = 0;
+
+	glGetIntegerv(GL_CURRENT_PROGRAM, &original);
+	signal(SIGTERM, interrupt);
+	signal(SIGINT, interrupt);
+	signal(SIGHUP, interrupt);
+	if (seconds)
+		degrees = temperature();
 
 	request(SET_CLIENT_CAP, cap);
 	discover(eyes);
@@ -277,8 +404,15 @@ static void show(void)
 		float phase = ((usec() - start) % 4000000) / 2000000.0f;
 		float x = phase < 1 ? phase - 0.5f : 1.5f - phase;
 
-		for (int i = 0; i < 2; i++)
-			draw(targets[slot][i].fbo, 0, i, x);
+		require(!interrupted, "render interrupted");
+		for (int i = 0; i < 2; i++) {
+			GLuint fbo = targets[slot][i].fbo;
+
+			if (seconds)
+				stress_frame(program, fbo, 0, i, elapsed, degrees);
+			else
+				draw(fbo, 0, i, x);
+		}
 		glFinish();
 		require(glGetError() == GL_NO_ERROR, "render both eyes");
 		apply(&on[slot], 0);
@@ -292,7 +426,19 @@ static void show(void)
 		}
 		count++;
 		elapsed = usec() - start;
-	} while (elapsed < 8000000);
+		if (seconds && elapsed >= next) {
+			uint64_t refresh[2];
+
+			degrees = temperature();
+			for (int i = 0; i < 2; i++) {
+				eyes[i].fb = targets[slot][i].fb;
+				refresh[i] = frames(&eyes[i], 1) - first[i];
+			}
+			printf("FRAME %lld %d %llu %llu %d\n", (long long)elapsed, count - 1,
+			       (unsigned long long)refresh[0], (unsigned long long)refresh[1], degrees);
+			next += 1000000;
+		}
+	} while (elapsed < (seconds ? seconds : 8) * 1000000LL);
 	for (int i = 0; i < 2; i++) {
 		eyes[i].fb = targets[(count - 1) & 1][i].fb;
 		uint64_t last = frames(&eyes[i], 1);
@@ -301,6 +447,9 @@ static void show(void)
 		printf("Output %u: %llu refreshes\n", i, (unsigned long long)(last - first[i]));
 	}
 	stop();
+	glUseProgram(original);
+	if (program)
+		glDeleteProgram(program);
 	for (int i = 0; i < 2; i++)
 		frames(&eyes[i], 0);
 	printf("%d paired flips in %.3f seconds, %.1f per second\n",
@@ -312,17 +461,28 @@ int main(int argc, char **argv)
 	int simulated = argc == 2 && !strcmp(argv[1], "--simulate");
 	int load = argc == 2 && !strcmp(argv[1], "--load");
 	int visible = argc == 2 && !strcmp(argv[1], "--show");
+	int seconds = 0;
 
 	setbuf(stdout, NULL);
-	require(argc == 1 || simulated || visible || load,
-		"usage: gpu-eyes [--simulate|--show|--load]");
+	if (argc == 3 && !strcmp(argv[1], "--stress")) {
+		if (!strcmp(argv[2], "12"))
+			seconds = 12;
+		if (!strcmp(argv[2], "240"))
+			seconds = 240;
+	}
+	require(argc == 1 || simulated || visible || load || seconds,
+		"usage: gpu-eyes [--simulate|--show|--load] or use stress-gpu");
 	start_gl(simulated);
 	check_pixels();
 	if (load) {
 		exercise();
 		check_pixels();
 	}
-	if (visible)
-		show();
+	if (simulated)
+		check_stress_shader();
+	if (visible || seconds)
+		show(seconds);
+	if (seconds)
+		check_pixels();
 	return 0;
 }

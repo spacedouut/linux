@@ -24,4 +24,5 @@ grep -q '^Monterey USB loopback passed' "$work/console.log"
 if grep -qx CONFIG_MSM_GPUCC_8998=y "$1/.config" && [[ -n ${GPU_SYSROOT:-} ]]; then
 	grep -q '^Simulation renderer: softpipe' "$work/console.log"
 	grep -q '^Shader readback passed' "$work/console.log"
+	grep -q '^Stress shader passed' "$work/console.log"
 fi
