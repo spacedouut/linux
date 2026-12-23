@@ -28,3 +28,11 @@ The test14 kernel loaded the modules in QEMU and passed USB loopback.
 On two virtual outputs the simultaneous display check and both cycles passed.
 Pass 1 off, frames 360 360
 Pass 2 off, frames 360 360
+
+Additional memory check on the computer
+A temporary QEMU test copied the address and size cells, ranges, memory
+reservation and display mapping into the virtual board, using new node
+references. The test14 kernel read them through of_iommu_get_resv_regions().
+It returned one IOMMU_RESV_DIRECT region at 0x9d400000, size 36 MiB.
+This checks how Linux reads the mapping. It cannot test the actual handoff.
+Both standard USB board files still passed the board checks.
