@@ -80,6 +80,7 @@ struct corner_data {
 struct acc_desc {
 	unsigned int	enable_reg;
 	u32		enable_mask;
+	u32		settings_mask;
 
 	const struct reg_sequence	*config;
 	const struct reg_sequence	*settings;

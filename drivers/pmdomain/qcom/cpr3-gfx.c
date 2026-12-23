@@ -223,17 +223,26 @@ struct cpr_drv {
  * @drv: Main driver structure
  * @f:   Fuse level
  */
-static void cpr_set_acc(struct cpr_drv *drv, int f)
+static int cpr_set_acc(struct cpr_drv *drv, int f)
 {
 	const struct acc_desc *desc = drv->acc_desc;
 	const struct reg_sequence *s = desc->settings;
 	int n = desc->num_regs_per_fuse;
+	int ret;
 
 	if (!s || f == drv->fuse_level_set)
-		return;
+		return 0;
 
-	regmap_multi_reg_write(drv->tcsr, s + (n * f), n);
+	s += n * f;
+	if (desc->settings_mask)
+		ret = regmap_update_bits(drv->tcsr, s->reg, desc->settings_mask, s->def);
+	else
+		ret = regmap_multi_reg_write(drv->tcsr, s, n);
+	if (ret)
+		return ret;
+
 	drv->fuse_level_set = f;
+	return 0;
 }
 
 /*
@@ -266,7 +275,7 @@ static int cpr_pre_voltage(struct cpr_thread *thread,
 	struct cpr_drv *drv = thread->drv;
 
 	if (drv->tcsr && dir == DOWN)
-		cpr_set_acc(drv, fuse_level);
+		return cpr_set_acc(drv, fuse_level);
 
 	return 0;
 }
@@ -278,7 +287,7 @@ static int cpr_post_voltage(struct cpr_thread *thread,
 	struct cpr_drv *drv = thread->drv;
 
 	if (drv->tcsr && dir == UP)
-		cpr_set_acc(drv, fuse_level);
+		return cpr_set_acc(drv, fuse_level);
 
 	return 0;
 }
@@ -310,13 +319,9 @@ static int cpr_gfx_set_vdd(struct cpr_thread *thread, int new_uV,
 		return ret;
 	}
 
-	ret = cpr_post_voltage(thread, dir, fuse_level);
-	if (ret)
-		return ret;
-
 	drv->last_uV = new_uV;
 
-	return 0;
+	return cpr_post_voltage(thread, dir, fuse_level);
 }
 
 /**
@@ -1376,6 +1381,7 @@ static const struct reg_sequence msm8998_gfx_acc_settings[] = {
 
 static const struct acc_desc msm8998_gfx_acc_desc = {
 	.settings = msm8998_gfx_acc_settings,
+	.settings_mask = BIT(0),
 	.num_regs_per_fuse = 1,
 };
 
