@@ -50,3 +50,29 @@ Battery 100%, 4.268 V, 29.4 C
 6.3 mA into the battery
 
 Back in fastboot, same device and slots.
+
+Second test30 boot, same image
+2026-12-23T04:46:22Z
+Viewer confirmed smooth motion, teal on the left and orange on the right.
+Headset renderer: FD540, OpenGL ES 3.1 Mesa 26.0.3-1ubuntu1
+Shader readback passed
+active
+gpu_gx on 0
+gpu_cx on 0
+vdd_gfx 1 1 0 fast 716mV 0mA 716mV 716mV
+Output 0: 577 refreshes
+Output 1: 577 refreshes
+574 paired flips in 8.014 seconds, 71.6 per second
+status=0
+disabled
+disabled
+
+After the screens turned off
+disabled
+disabled
+suspended
+gpu_gx off-0 0
+gpu_cx off-0 0
+vdd_gfx 0 1 0 fast 716mV 0mA 716mV 716mV
+
+Back in fastboot, same device and slots.

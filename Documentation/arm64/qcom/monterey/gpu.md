@@ -1,7 +1,7 @@
 # Quest 1 graphics
 
 The Adreno 540 on the Samsung PVT headset drew **71.5 to 71.6 new picture pairs
-per second** in two eight-second tests. This is a simple moving ball at
+per second** in three eight-second tests. This is a simple moving ball at
 1440 × 1600 per eye. A game will have much more work to do.
 
 ## Hardware rendering
@@ -38,9 +38,13 @@ The [test30 console log](pvt-sdc-gpu.txt) shows 573 paired swaps in
 power state during the pause between two offscreen draws. It was
 suspended, woke to draw the second color correctly, then suspended
 again. No GPU faults or display underruns appeared. Both screens
-switched off. All four firmware test boots returned to fastboot with
-the same slots. We still need a person to confirm the motion and eye
-assignment through the lenses.
+switched off.
+
+On a second test30 boot, the viewer confirmed smooth motion, with a
+teal ball in the left eye and an orange ball in the right. Linux
+completed 574 paired swaps in 8.014 seconds. Each screen refreshed
+577 times. Both screens switched off and the GPU went back to sleep.
+All five firmware test boots returned to fastboot with the same slots.
 
 ## First tests without firmware
 
