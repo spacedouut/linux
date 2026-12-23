@@ -271,6 +271,18 @@
 	reg = <0 0x8cc00000 0 0x3000000>;
 };
 
+&pm8998_adc {
+	/* The lens slider uses AMUX6. The digital GPIO6 is Volume Up. */
+	channel@17 {
+		reg = <ADC5_GPIO6>;
+		label = "ipd_sensor";
+		qcom,pre-scaling = <1 1>;
+		qcom,decimation = <1024>;
+		qcom,hw-settle-time = <200>;
+		qcom,avg-samples = <1>;
+	};
+};
+
 &pm8998_gpios {
 	vol_up_default: volume-up-state {
 		pins = "gpio6";
