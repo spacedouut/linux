@@ -21,7 +21,8 @@ boards to Linux drivers, firmware requirements and first hardware tests.
 ## Linux 7.2 RAM test
 
 The first USB and cold start logs are from `monterey-test1`. The current
-configuration builds `monterey-test11`. On the Samsung PVT headset, Linux
+configuration builds `monterey-test41` with [volume button support](peripherals.md#volume-buttons).
+On the Samsung PVT headset, Linux
 controls [CPU speed](cpu-speed.md) and [fan speed](fan.md) from boot.
 [Two RAM boots](pvt-sdc-kernel-cooling.txt) used no startup scripts for either.
 
@@ -125,7 +126,7 @@ make CHECK_DTBS=y qcom/msm8998-oculus-monterey-pvt-sdc.dtb
 ```
 
 The board check compares the compiled description with the 4.4 snapshot.
-It checks memory coverage and overlaps, board IDs, storage, USB mode,
+It checks memory coverage and overlaps, board IDs, storage, USB mode, button mappings,
 display wiring, battery monitoring, all six fan sensors and the CPU speed tables.
 
 The emulator boots the same kernel on a virtual ARM computer with its own

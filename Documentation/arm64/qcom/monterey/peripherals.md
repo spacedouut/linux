@@ -8,8 +8,8 @@ For sound we need both Qualcomm’s audio processor and the C-Media chip.
 This is a plan for the Samsung [PVT](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-pvt-sdc.dts#L16) (0x0e).
 The [4.4 capture](live-fdt.dts) came from a [PVT B](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-pvt-b-sdc.dts#L16)
 (0x0c). Both inherit [Meta’s DVT changes](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-dvt.dtsi#L14).
-The 4.4 driver bindings confirm which drivers attached on PVT B. None of
-these features has passed a 7.2 hardware test yet.
+The 4.4 driver bindings confirm which drivers attached on PVT B. The
+7.2 results below apply to Samsung PVT only.
 
 ## What to collect
 
@@ -34,20 +34,25 @@ Enable each feature separately and keep USB recovery working throughout.
 
 ## Volume buttons
 
-* **Up** is [PM8998 GPIO 6](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm/boot/dts/qcom/msm8998-mtp.dtsi#L580),
-  active low, with 15 ms debounce. Enable `CONFIG_KEYBOARD_GPIO` and describe
-  just this button under `gpio-keys` with `KEY_VOLUMEUP` (115). Meta marks
-  it as a wake source. The other entries there are camera keys from the
-  development board.
-* **Down** goes to the power chip’s [RESIN input](live-fdt.dts#L716).
-  Enable [pm8998_resin](../../../../arch/arm64/boot/dts/qcom/pm8998.dtsi#L55)
-  and explicitly set `linux,code` to `KEY_VOLUMEDOWN` (114). The existing
-  [driver](../../../../drivers/input/misc/pm8941-pwrkey.c#L342) defaults to Power.
-  Leave Power and [long-press reset](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-misc.dtsi#L48) alone.
+The [Quest board description](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey.dtsi)
+uses the standard Linux input drivers. A desktop or audio service can use
+these events to change the volume when sound is available.
 
-Watch all input devices over USB. Tap each key several times and check one
-press and release per tap, including Power (116). Later, let the desktop
-turn the two volume events into mixer changes.
+| Button | Wiring | Linux input device | Key code |
+| --- | --- | --- | --- |
+| Volume Up | [PM8998 GPIO 6](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm/boot/dts/qcom/msm8998-mtp.dtsi#L585), active low with 15 ms debounce | `gpio-keys` | `KEY_VOLUMEUP` (115) |
+| Volume Down | [PM8998 RESIN](live-fdt.dts#L716) | `pm8941_resin` | `KEY_VOLUMEDOWN` (114) |
+| Power | [PM8998 power input](live-fdt.dts#L707) | `pm8941_pwrkey` | `KEY_POWER` (116) |
+
+Volume Down needs an explicit key code because its [driver](../../../../drivers/input/misc/pm8941-pwrkey.c#L342)
+defaults to Power. The [long-press reset](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-misc.dtsi#L48)
+settings are unchanged.
+
+To repeat the test, find the input devices in `/proc/bus/input/devices`
+and record their `/dev/input/event*` streams together. The event numbers
+can change between boots. Tap Up three times, Down three times and Power
+once briefly. Check for one press (1) and one release (0) on the right
+device per tap, with no events from the other buttons.
 
 ## Bluetooth and Wi-Fi
 
