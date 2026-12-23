@@ -111,12 +111,16 @@ These tests used temporary boots with internal storage disabled.
   Bluetooth scanning arrived, then all 26 with Wi-Fi power saving on.
   All 36 larger pings (1,400 bytes each) arrived while Bluetooth switched
   off and on. Linux chose a random Wi-Fi address at startup.
-* **Disconnecting** stalled for three seconds on key removal and crashed
-  the modem. Test39 included a separate [driver experiment](https://github.com/spacedouut/linux/commit/5d4f084a15fcbd82960b34925d2553d3e050a583)
-  based on [Michael Auer’s WCN3990 series](https://lore.kernel.org/linux-wireless/20261210205251.1753951-1-mick@yoxcu.de/).
-  It still needs a real disconnect, reconnect and router ping on an
-  authenticated network. Bringing an unconnected interface down tests
-  only part of that path.
+* **Reconnecting** failed on test38. Removing a key took three seconds
+  and the modem crashed. We tested test39 with the separate
+  [Snapdragon driver fix](https://github.com/spacedouut/linux/pull/6)
+  at `5d4f084a15fc`, based on [Michael Auer’s WCN3990 series](https://lore.kernel.org/linux-wireless/20261210205251.1753951-1-mick@yoxcu.de/).
+  The four disconnect commands returned in 0.16–0.22 seconds. All four
+  reconnects to the 5 GHz WPA2 network succeeded and all 20 router pings
+  returned. One round ran with Bluetooth scanning. We also cancelled a
+  scan and a connection during authentication and left Wi-Fi disconnected
+  for over a minute before the last retry. The modem stayed up through
+  shutdown of both radios. There were no key timeouts or memory faults.
 * **Bluetooth** used the test headset’s own address. Disabling the serial
   sleep handshake on both ends kept the controller responsive after idle.
   Check idle power use and pair a real accessory before calling it ready.
@@ -181,6 +185,28 @@ and `iw dev wlan0 scan passive`. No network is selected automatically.
 Provide network settings privately in RAM for an association test. Keep
 scan output and network identifiers out of public logs. Check for modem
 crashes and memory faults in `dmesg` and use `return-to-fastboot` to finish.
+
+### Repeat the Wi-Fi disconnect test
+
+Use the radio image with the [WCN3990 fix](https://github.com/spacedouut/linux/pull/6).
+Start `wpa_supplicant` with its control socket in `/tmp/wpa`. Join a known
+network, get a DHCP lease and confirm the router responds to pings. Keep
+the lease during the test. Run these commands from the USB console.
+
+```sh
+wifi() { wpa_cli -p /tmp/wpa -i wlan0 "$@"; }
+wifi status | grep '^wpa_state='
+wifi disconnect
+sleep 5
+wifi status | grep '^wpa_state='
+cat /sys/class/remoteproc/remoteproc0/state
+```
+
+Expect `COMPLETED`, then `DISCONNECTED` with the modem still `running`.
+Stop if the modem crashed. Otherwise run `wifi reconnect`, wait for
+`COMPLETED` again and ping the router five times. Repeat while Bluetooth
+is scanning. Check the kernel log for key removal timeouts, modem crashes
+and memory faults after each round.
 
 ## Speakers, microphone and headphones
 
