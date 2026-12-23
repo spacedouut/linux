@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "msm8998-oculus-monterey-pvt-sdc-audio.dts"
+
+&blsp2_spi6 {
+	status = "okay";
+
+	sensor-hub@0 {
+		compatible = "oculus,monterey-syncboss";
+		reg = <0>;
+		spi-max-frequency = <8000000>;
+		spi-cpol;
+		spi-cpha;
+		pinctrl-names = "default";
+		pinctrl-0 = <&syncboss_default>;
+		reset-gpios = <&tlmm 126 GPIO_ACTIVE_LOW>;
+		ready-gpios = <&tlmm 119 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&vreg_l28a>;
+	};
+};
+
+&tlmm {
+	syncboss_default: syncboss-default-state {
+		reset-pins {
+			pins = "gpio126";
+			function = "gpio";
+			drive-strength = <6>;
+			output-low;
+		};
+
+		ready-pins {
+			pins = "gpio119";
+			function = "gpio";
+			bias-pull-down;
+			input-enable;
+		};
+	};
+};
