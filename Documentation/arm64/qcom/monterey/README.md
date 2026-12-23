@@ -15,6 +15,9 @@ defconfig, and the decompiled tree has not been adapted to Linux 7.2 device-tree
 bindings. Use them to compare hardware details while writing the upstream-style
 device tree and 7.2 configuration.
 
+The [radios, sound and controls plan](peripherals.md) maps the two Samsung
+boards to Linux drivers, firmware requirements and first hardware tests.
+
 ## Linux 7.2 RAM test
 
 The first USB and cold start logs are from `monterey-test1`. The current
