@@ -1,10 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Standalone RAM image. Extract only the named camera libraries for inspection.
+# Standalone RAM image. Copy camera libraries or one factory calibration file.
 set -eu
 umask 077
 case "$1" in
 system_a|system_b) label=$1 ;;
+calibration) label=private ;;
 *) exit 1 ;;
 esac
 
@@ -35,18 +36,33 @@ mkdir /system-ro /camera-libs
 mount -t ext4 -o ro,noload,nodev,nosuid,noexec "$dev" /system-ro
 trap 'umount /system-ro' EXIT
 grep -q ' /system-ro ext4 ro,' /proc/mounts
-for lib in libsyncboss.so libqcameraoculushal.so libqcameradriver.so libqcamerahal.so; do
-	for root in /system-ro/system/vendor /system-ro/vendor; do
-		src=$root/lib64/$lib
-		[ -f "$src" ] || continue
-		[ "$(readlink -f "$src")" = "$src" ] || continue
-		[ "$(stat -c %s "$src")" -le 16777216 ] || exit 1
-		cp "$src" "/camera-libs/$lib"
-		echo "Copied $lib to RAM"
-		break
+if [ "$label" = private ]; then
+	# Horizon mounts this partition at /persist. Exclude online adjustments.
+	name=camera_calibration_v2.json
+	src=/system-ro/calibration/$name
+	[ -f "$src" ] && [ -s "$src" ] || exit 1
+	[ "$(readlink -f "$src")" = "$src" ] || exit 1
+	[ "$(stat -c %s "$src")" -le 1048576 ] || exit 1
+	cp "$src" "/camera-libs/$name"
+	echo "Copied $name to RAM"
+else
+	for lib in libsyncboss.so libqcameraoculushal.so libqcameradriver.so libqcamerahal.so; do
+		for root in /system-ro/system/vendor /system-ro/vendor; do
+			src=$root/lib64/$lib
+			[ -f "$src" ] || continue
+			[ "$(readlink -f "$src")" = "$src" ] || continue
+			[ "$(stat -c %s "$src")" -le 16777216 ] || exit 1
+			cp "$src" "/camera-libs/$lib"
+			echo "Copied $lib to RAM"
+			break
+		done
 	done
-done
-[ -s /camera-libs/libsyncboss.so ]
+	[ -s /camera-libs/libsyncboss.so ]
+fi
 umount /system-ro
 trap - EXIT
-echo "System unmounted"
+if [ "$label" = private ]; then
+	echo "Calibration unmounted"
+else
+	echo "System unmounted"
+fi
