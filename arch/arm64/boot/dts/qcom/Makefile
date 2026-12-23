@@ -160,6 +160,7 @@ dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oculus-monterey-pvt-sdc-sensors.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oculus-monterey-pvt-sdc-panels.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oculus-monterey-pvt-sdc-gpu.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oculus-monterey-pvt-sdc-radios.dtb
+dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oculus-monterey-pvt-sdc-reader.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oneplus-cheeseburger.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oneplus-dumpling.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-sony-xperia-yoshino-lilac.dtb
