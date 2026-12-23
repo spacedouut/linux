@@ -151,8 +151,8 @@ These tests used temporary boots with internal storage disabled.
   64 Space presses and 64 releases. Switching Bluetooth off disconnected
   the keyboard but kept the pairing. Once Bluetooth was on and the keyboard
   woke up, it reconnected without a command or another code. Three more
-  taps gave exactly three presses and three releases. Idle power use and
-  Touch controllers still need separate tests.
+  taps gave exactly three presses and three releases.
+  Touch controllers have a separate test.
 * **Both together** on test39 saw 38 Wi-Fi access points and 350 Bluetooth
   Low Energy reports in the first scan. After three Bluetooth power cycles
   and three Wi-Fi interface cycles, the next scan saw 36 and 295. Reports
