@@ -18,8 +18,15 @@ device tree and 7.2 configuration.
 ## Linux 7.2 RAM test
 
 The first USB and cold start logs are from `monterey-test1`. The current
-configuration builds `monterey-test10`. The Samsung PVT headset now adjusts
-[CPU speed](cpu-speed.md) and [fan speed](fan.md) automatically.
+configuration builds `monterey-test11`. On the Samsung PVT headset, Linux
+controls [CPU speed](cpu-speed.md) and [fan speed](fan.md) from boot.
+[Two RAM boots](pvt-sdc-kernel-cooling.txt) used no startup scripts for either.
+
+Keep the headset usable with another Linux distribution. Put the wiring
+and operating limits in the board description. Use Linux drivers to run
+the hardware and handle faults. Keep test commands, pictures and choices
+about what the user sees in the test image.
+
 Run `check-speed`, `check-cooling` and [`check-battery`](#battery-monitor)
 in the USB shell to see the readings. The [CPU stress test](cpu-speed.md#cpu-stress-test)
 runs only when you start it.
@@ -57,8 +64,8 @@ the hottest of the 21 sensors, including the battery.
 The [driver](../../../../drivers/power/supply/qcom_pmi8998_fg.c) reads the
 PMI8998 gauge that the firmware already started. Linux exposes the readings
 under `/sys/class/power_supply/pmi8998-bms/`. The battery also has a thermal
-zone called `pmi8998-bms`. Find it by its type because the zone number can
-change at boot.
+zone called `battery-thermal` (called `pmi8998-bms` through test10).
+Find it by its type because the zone number can change at boot.
 
 | File | Meaning |
 |---|---|
@@ -104,16 +111,18 @@ make CHECK_DTBS=y qcom/msm8998-oculus-monterey-pvt-sdc.dtb
 "$testdir/check-board.py" --pvt-sdc "$dtb"
 "$testdir/ramdisk.sh" "$KBUILD_OUTPUT" "$busybox" > "$KBUILD_OUTPUT/monterey.cpio.gz"
 "$testdir/run.sh" "$KBUILD_OUTPUT" "$busybox"
+"$testdir/run-fan.sh" "$KBUILD_OUTPUT" "$busybox"
 ```
 
 The board check compares the compiled description with the 4.4 snapshot.
 It checks memory coverage and overlaps, board IDs, storage, USB mode,
-display wiring, battery monitoring and the CPU speed tables.
+display wiring, battery monitoring, all six fan sensors and the CPU speed tables.
 
 The emulator boots the same kernel on a virtual ARM computer with its own
-hardware description. It measures both virtual CPUs, verifies that startup
-preserves existing CPU limits and tests the fan with simulated temperatures and RPM.
-It adds a simulated USB cable and a test client to
+hardware description. The [fan test](fan.md#automatic-control) supplies
+simulated sensor readings, fan pulses and a way to measure the speed
+command. The USB test measures both virtual CPUs and checks the configured
+default speed control. It adds a simulated USB cable and a test client to
 a separate copy of the temporary filesystem. The client asks the shell
 for the running Linux version and checks the reply before shutting down.
 A pass proves the shell and USB serial software work together in the emulator.

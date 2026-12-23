@@ -1,23 +1,32 @@
 # Quest 1 fan and temperature checks
 
-The RAM image now adjusts the fan once a second, even with the screens
-off and the USB shell disconnected. Run `check-cooling` to see the speed
-and hottest sensor. Run `dmesg | grep "Monterey fan"` for the reasons
-behind speed changes.
+Linux controls the fan from boot. Run `check-cooling` in the USB shell to
+see the fan setting, measured speed and hottest sensor. Cooling continues
+when the shell is closed. Another distribution can use the same kernel
+and board description without installing a fan service.
 
 ## Automatic control
 
-On the [first test5 boot](pvt-sdc-auto-fan.txt) the fan started at
-3,870 RPM and settled near 2,080 RPM. On the second boot we stopped
-the control process. Its supervisor immediately requested full speed.
-The fan reached 3,900 RPM and settled at 2,082 RPM after the restart.
-Both tests ran at idle with USB power and returned to fastboot.
+On [two test11 RAM boots](pvt-sdc-kernel-cooling.txt), the Samsung PVT
+headset started at full speed and settled near 2,100 RPM. We checked how
+it handled heat by changing only the temperature that requests full fan
+speed. The CPU slowdown and emergency shutdown settings stayed in place.
 
-The [controller](../../../../tools/testing/overpressure/monterey/fan-control)
-runs in the temporary filesystem. It uses the six sensors and two running
-speeds from the [4.4 hardware description](live-fdt.dts). The old driver
-stopped the fan with the screens off. Our screens stay dark throughout
-these tests, so we keep the fan running.
+* We lowered the memory threshold from 85 °C to 29.6 °C. The fan went
+  from 2,050 to 3,900 RPM. After restoring 85 °C, the sensor stayed at
+  33.6 °C for nine seconds and the fan stayed fast. Linux's default
+  cooling policy looks for a falling temperature to reduce its request.
+  Changing a threshold alone can leave a request in place.
+* We set the CPU4 fan threshold to 35.9 °C and gave that core four seconds
+  of work. It reached 41.4 °C. The fan reached 3,929 RPM. We left the
+  threshold alone while the CPU cooled. The fan went back to 2,080 RPM,
+  then we restored 85 °C and checked all six settings.
+
+The [board description](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey.dtsi)
+connects six sensors to the fan. Each can request full speed. The
+temperatures and running speeds come from the [4.4 hardware description](live-fdt.dts).
+The old driver stopped the fan when the screens were off. We keep it
+running while Linux is awake.
 
 | 4.4 sensor | Linux 7.2 temperature name | Full speed at | Can slow down at |
 |---|---|---:|---:|
@@ -26,24 +35,30 @@ these tests, so we keep the fan running.
 | 12 | `gpu-bottom-thermal` | 85 °C | 84 °C |
 | 13 | `gpu-top-thermal` | 85 °C | 84 °C |
 | 21 | `mem-thermal` | 85 °C | 84 °C |
-| battery | `pmi8998-bms` | 48 °C | 46 °C |
+| battery | `battery-thermal` | 48 °C | 46 °C |
 
 Match the old client IDs to the sensor IDs on each controller. The first
 four use the same numbers on the first controller. Client 21 is input 2
 on the second controller. The [battery](README.md#battery-monitor)
 temperature uses the same units as the other five in the thermal interface.
 
-Any one high reading requests 255. Missing, invalid or duplicate readings
-and speeds under 1,000 RPM also request 255. We chose that cutoff to catch
-the earlier 350 RPM fault. At startup and after any of these triggers,
-all six readings must stay at or below the lower limits with good RPM
-for five samples before the fan drops to 120. The gap between limits
-keeps the fan from changing speed repeatedly near a threshold.
+The [fan driver](../../../../drivers/hwmon/pwm-fan.c) checks feedback
+about once a second. Any high reading, missing or invalid sensor, duplicate
+zone name or speed below 1,000 RPM requests full speed (255). We chose
+1,000 RPM to catch the earlier 350 RPM fault. At startup and after a fault,
+the fan needs five good samples with all six temperatures at or below
+the lower limits. It can slow to 120 when Linux has also released its
+full-speed request. The gap between the two limits prevents rapid switching.
+The speed and enable controls in the hardware monitor are read-only here.
 
-The [emulator test](../../../../tools/testing/overpressure/monterey/test-fan)
-checks 119 samples and a controller restart using files in RAM. It covers
-each temperature boundary, bad sensor data, a missing or repeated sensor,
-low RPM, a stopped fan and recovery. No headset was deliberately heated.
+The [QEMU test](../../../../tools/testing/overpressure/monterey/run-fan.sh)
+uses the same kernel with a virtual fan. It checks the actual speed command
+and feeds the driver pulses to measure. It covers both kinds of temperature
+limit, two hot sensors, a stopped rotor, low RPM, failed and invalid readings,
+sensor removal and recovery. It never runs on the Quest.
+
+The [test5 recordings](pvt-sdc-auto-fan.txt) document the earlier shell
+controller and its restart test. Test11 removes that controller.
 
 ## Earlier manual tests
 
@@ -64,7 +79,7 @@ automatic controller.
 ## What works
 
 The [board description](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey.dtsi)
-uses the standard Linux `pwm-fan` driver. The fan starts at full speed
+uses Linux’s `pwm-fan` driver with feedback protection enabled. The fan starts at full speed
 (255). The old kernel's normal setting is 120. Linux counts two falling
 edges on GPIO 26 per revolution. The speed control signal uses PMI8998
 GPIO 8, function 1, with a requested period of 40 microseconds. The old
@@ -82,7 +97,7 @@ Using bit 4 for the resolution on both writes and reads changed register
 
 Run `check-cooling` in the USB shell. It reads the fan setting, measured
 RPM and hottest sensor three times. It leaves the fan speed alone.
-The two temporary builds shared the `test3` version string. Use the image
+The two manual builds shared the `test3` version string. Use the image
 checksum recorded in the logs to identify the tested build.
 
 To replay the saved checks from the kernel root, run the following.
@@ -100,10 +115,8 @@ failure on this headset. It does not establish a safe operating temperature.
 
 ## Still to test
 
-The [three-minute CPU test](cpu-speed.md#cpu-stress-test) peaked at
-63.1 °C. The fan stayed on its lower setting throughout. We have only
-tested the switch to full speed under high heat with simulated readings.
-We also simulated a stopped fan. Full power cannot fix a physically
-stuck fan. Check cooling with graphics and both screens running, shutdown,
-sleep and resume before long sessions. A permanent system will also
-need to start the controller or provide equivalent cooling.
+The [three-minute CPU test](cpu-speed.md#cpu-stress-test) used test10
+and peaked at 63.1 °C. Test11 has switched speeds on hardware at a lowered
+threshold. We have yet to test sustained high heat or a physical fan fault.
+Full power cannot fix a stuck rotor. Check cooling with graphics and both
+screens running, shutdown, sleep and resume before long sessions.

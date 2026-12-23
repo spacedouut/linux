@@ -11,11 +11,16 @@ gives the CPU work to do.
 
 ## Current RAM image
 
-The kernel starts both groups at 300 MHz. The [startup script](../../../../tools/testing/overpressure/monterey/start-scaling)
-waits for the fan to settle and checks that Linux can limit both groups
-for cooling. It gives those checks up to 15 seconds. Once they pass, the
-scheduler chooses speeds based on demand. Check for
-`Monterey CPU speed follows load` in `dmesg`.
+Starting with test11, the [kernel configuration](../../../../arch/arm64/configs/monterey.config)
+selects `schedutil` by default. Linux chooses a speed for each group as
+soon as its driver starts. Both groups can speed up while the fan is
+still running at its full startup speed. Earlier images waited for a
+script to check cooling and switch both groups out of low-power mode.
+
+On [two test11 RAM boots](pvt-sdc-kernel-cooling.txt) both groups were
+already using `schedutil` within 3.4 seconds. Linux reported separate
+cooling controls for the two groups. The minimum was 300 MHz on both.
+Short measurements reached 1,901 MHz on CPU3 and 2,208 MHz on CPU5.
 
 Test9 removed the limits we set for the [first automatic tests](pvt-sdc-cpu-auto.txt).
 It left the maximum for each group to the chip's factory speed table
@@ -59,8 +64,8 @@ Both boots returned to fastboot with the same boot slot and retry counts.
 
 ### Running the test
 
-In test10, run `stress-cpu` at the USB prompt after the fan has settled
-and `dmesg` shows `Monterey CPU speed follows load`. Keep the headset
+Run `check-cooling` at the USB prompt. Once the fan has settled near
+2,100 RPM and the headset is cool, run `stress-cpu`. Keep the headset
 off your face with the vents clear. Allow about four minutes.
 
 The [test](../../../../tools/testing/overpressure/monterey/stress-cpu) records
