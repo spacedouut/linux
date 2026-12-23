@@ -82,3 +82,39 @@ GPIO 5, 8, 9, 25 and 133 low. GPIO 35 and 36 high.
 The driver reported no GPU. This test only needs the display controller.
 Returned to fastboot with the same slot and retry counts.
 No visible image or panel wake was requested during these tests.
+
+03:18:38  test14-panels, first real modeset
+The wearer saw darkness. The configuration check passed, but the first
+commit hit a NULL pointer in dpu_encoder_prepare_for_kickoff+0x33c/0x480.
+The faulting load was the check for an empty writeback job queue.
+MSM8998 has no writeback connector in its DPU catalog. Two pclk1_clk_src
+update warnings preceded the fault. The wearer helped recover fastboot.
+After recovery the slot and retry counts matched the starting state.
+
+03:21:14  test15, only use DSI-driven capture with a writeback queue
+3dcb355e219f23a4ae4aab952e374575379354bd66d81dd9753863bf06651982
+The first commit finished. No visual observation for this boot.
+Both pixel clocks ran at 53,202,149 Hz, both byte clocks at 39,901,611 Hz.
+The regulators each showed two users but both OLED request pins stayed low.
+Both shutdown commands timed out. Pass 1 counted 2 frames per eye in 5 s.
+The program stopped after this pass. Both outputs and supplies turned off.
+Returned to fastboot with unchanged slot and retry counts.
+
+03:23:39  test16, separate byte interface dividers
+6d8907e757289884f786e1db845c1708ca48c5b73bfd87cbc6a86c60832303ef
+Both lenses stayed dark. The two clock trees agreed.
+Pixel 106,404,297 Hz, byte 79,803,222 Hz, byte interface 39,901,611 Hz.
+The OLED requests stayed low. Both sleep command sequences timed out.
+The DRM test counted only four frames in five seconds, but a second run
+read both hardware frame counters at roughly one-second intervals.
+Both advanced from 34 to 107 to 179. The controller timing was running.
+The test had allowed vblank interrupts to switch off between samples.
+Returned to fastboot with the same slot and retry counts.
+
+03:26:15  test16, compare with firmware before loading display drivers
+The firmware programmed DISP_INTF_SEL to 0x00010100. Linux read back 0.
+Both DSI links had matching horizontal and vertical timing registers and
+the same compression packet control value, 0x05a00b01. Firmware ran a
+2880-pixel split picture, Linux ran two independent 1440-pixel pictures,
+yet the compression engines still had the split bit set under Linux.
+Returned to fastboot with the same slot and retry counts.
