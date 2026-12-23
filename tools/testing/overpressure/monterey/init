@@ -25,7 +25,8 @@ if [ -x /test-usb ]; then
 		fail "headset display test ran on a virtual machine"
 	fi
 	check-speed || fail "CPU cycle counters"
-	check-speed --load 0 1 || fail "CPU load test"
+	# The load worker exits when orphaned to PID 1. Give it a parent.
+	sh -c 'check-speed --load 0 1; exit $?' || fail "CPU load test"
 	insmod /cdc-acm.ko || fail "USB serial test driver"
 	insmod /dummy_hcd.ko || fail "USB loopback controller"
 fi

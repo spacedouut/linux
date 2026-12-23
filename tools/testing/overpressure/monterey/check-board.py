@@ -92,6 +92,44 @@ def check_battery(board):
     print("Battery gauge registers match, charger control disabled")
 
 
+def check_fan(board):
+    fan = board.path_offset("/pwm-fan", quiet=(libfdt.NOTFOUND,))
+    if fan == -libfdt.NOTFOUND or prop(board, fan, "fan-failsafe-rpm") is None:
+        return  # Original manual and shell-controlled images.
+
+    def expect(node, name, *values):
+        if prop(board, node, name) != struct.pack(f">{len(values)}I", *values):
+            sys.exit(f"Wrong {name} on {board.get_name(node)}")
+
+    expect(fan, "fan-failsafe-rpm", 1000)
+    expect(fan, "cooling-levels", 120, 255)
+    expect(fan, "pulses-per-revolution", 2)
+    first = board.get_phandle(board.path_offset("/soc@0/thermal@10ab000"))
+    second = board.get_phandle(board.path_offset("/soc@0/thermal@10ae000"))
+    gauge = board.path_offset("/soc@0/spmi@800f000/pmic@2/battery@4000")
+    expect(gauge, "#thermal-sensor-cells", 0)
+    sensors = {
+        "cpu0": (first, 1), "cpu4": (first, 7),
+        "gpu-bottom": (first, 12), "gpu-top": (first, 13),
+        "mem": (second, 2), "battery": (board.get_phandle(gauge),),
+    }
+    for name, sensor in sensors.items():
+        path = f"/thermal-zones/{name}-thermal"
+        zone = board.path_offset(path)
+        expect(zone, "thermal-sensors", *sensor)
+        expect(zone, "polling-delay", 1000)
+        trip = board.path_offset(path + "/trips/fan-trip")
+        if prop(board, trip, "type") != b"active\0":
+            sys.exit(f"No active cooling trip for {name}")
+        expect(trip, "temperature", 48000 if name == "battery" else 85000)
+        expect(trip, "hysteresis", 2000 if name == "battery" else 1000)
+        index = 1 if name.startswith("cpu") else 0
+        link = board.path_offset(f"{path}/cooling-maps/map{index}")
+        expect(link, "trip", board.get_phandle(trip))
+        expect(link, "cooling-device", board.get_phandle(fan), 0, 1)
+    print("All six temperature sensors control the always-on fan")
+
+
 def check_cpu_speeds(reference, board):
     # Earlier test images let the bootloader choose the CPU clocks.
     controller = board.path_offset("/soc@0/cpufreq@179c1000", quiet=(libfdt.NOTFOUND,))
@@ -141,6 +179,7 @@ def main():
     check_memory(reference, board)
     check_display(board)
     check_battery(board)
+    check_fan(board)
     check_cpu_speeds(reference, board)
     soc = "/soc@0/"
     for path in ("ufshc@1da4000", "phy@1da7000"):
