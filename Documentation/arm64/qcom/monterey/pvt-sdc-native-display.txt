@@ -65,3 +65,20 @@ GPIO 5, 8, 9, 25 and 133 low. GPIO 35 and 36 high.
 
 The two instrumented modules were built outside the tree with extra
 probe messages and short delays. The regular build omits those diagnostics.
+The test14-late boot returned to fastboot with the same slot and retry counts.
+
+03:10:24  test14-panels, regular kernel modules and packaged load-panels
+a43269c58b473a77b1a80c58dd55f9a5c52c52eb295dc7aac72f9228d399df85
+USB appeared in 1.9 seconds. Battery 100%, 4.290 V, 29.1 C.
+load-panels
+Starting display memory driver
+Starting display drivers
+Output 1 connector 36 CRTC 87 plane 39 clock 218655 kHz
+Output 2 connector 38 CRTC 89 plane 45 clock 218655 kHz
+Both panels passed the atomic check
+load-result=0
+Both outputs disabled. Both controllers reported enable=0 and active=0.
+GPIO 5, 8, 9, 25 and 133 low. GPIO 35 and 36 high.
+The driver reported no GPU. This test only needs the display controller.
+Returned to fastboot with the same slot and retry counts.
+No visible image or panel wake was requested during these tests.
