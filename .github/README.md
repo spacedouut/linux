@@ -37,6 +37,10 @@ by such pull requests with a passing `ci` check, `valve/7.2` only move forward, 
 Each week, after the Valve workflow: review and merge its pull request into `common/7.2`, then the pull requests that
 follow up the layers, each once its `ci` passes.
 
+During Quest 1 bring-up a fork may have the Monterey template and no headset build recipe yet.
+In that case Build compiles the MSM8998 device trees on the common, MSM8998 and Monterey branches.
+This checks the hardware descriptions only. The normal kernel build takes over when the recipe lands.
+
 ## Tags and releases
 
 | Tag | What |

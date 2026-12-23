@@ -65,6 +65,18 @@ while [ ${#queue[@]} -gt 0 ]; do
 	done < <(grep -v '^#' "$layers")
 done
 if [ ${#found[@]} -eq 0 ]; then
+	# A fork can have only the Monterey template while its SoC layer
+	# is being brought up. Confirm the template and missing recipe in
+	# one tree before falling back to the workflow's device tree build.
+	if [[ $owner != overpressure && $seen == *" monterey/7.2 "* ]] &&
+		gh api "repos/$owner/monterey/git/trees/HEAD?recursive=1" |
+			jq -e '(.truncated == false) and
+				([.tree[].path] | contains(["headset.json"]) and
+				(index("kernel.json") == null) and (index("kernel/build-tree.sh") == null))' >/dev/null; then
+		echo "$ref: $owner/monterey has no kernel recipe yet, checking MSM8998 device trees" >&2
+		echo '[]'
+		exit 0
+	fi
 	echo "no headset's branch is built on $ref (.github/layers): nothing to build" >&2
 	exit 1
 fi
