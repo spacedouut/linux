@@ -18,6 +18,8 @@ case "$2" in
 		if [[ $2 == pvt-sdc-gpu ]]; then
 			args+=(--gpu)
 			grep -qx CONFIG_MSM_GPUCC_8998=y "$1/.config" || exit 1
+			grep -qx CONFIG_QCOM_CPR3_GFX=y "$1/.config" || exit 1
+			grep -qx CONFIG_DEVFREQ_THERMAL=y "$1/.config" || exit 1
 		fi
 		for option in DRM_MSM_DPU DRM_MSM_DSI DRM_MSM_DSI_10NM_PHY DRM_PANEL_SAMSUNG_LIGHTMAN; do
 			grep -qx "CONFIG_$option=y" "$1/.config" || { echo "Need CONFIG_$option=y"; exit 1; }

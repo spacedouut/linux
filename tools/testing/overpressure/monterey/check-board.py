@@ -51,7 +51,7 @@ def check_memory(reference, board):
     print(f"All {len(required)} fixed 4.4 memory ranges covered without overlaps")
 
 
-def check_gpu(board, enabled):
+def check_gpu(reference, board, enabled):
     gpu = board.path_offset("/soc@0/gpu@5000000")
     if prop(board, gpu, "status") != (b"okay\0" if enabled else b"disabled\0"):
         sys.exit("Unexpected GPU state")
@@ -64,17 +64,46 @@ def check_gpu(board, enabled):
             or prop(board, zap, "firmware-name") != b"qcom/monterey/a540_zap.mdt\0"):
         sys.exit("Unexpected A540 firmware location")
     table = board.node_offset_by_phandle(board.getprop(gpu, "operating-points-v2").as_uint32())
+    stock = reference.path_offset("/soc/qcom,gfxcc@5065000")
+    data = reference.getprop(stock, "qcom,gfxfreq-speedbin0")
+    expected = list(struct.iter_unpack(">III", data))[1:]
+    actual = []
     opp = board.first_subnode(table)
-    if (board.getprop(opp, "opp-hz").as_uint64() != 257000024
-            or board.next_subnode(opp, quiet=(libfdt.NOTFOUND,)) != -libfdt.NOTFOUND):
-        sys.exit("Expected only the first GPU speed")
+    while opp >= 0:
+        hz = board.getprop(opp, "opp-hz").as_uint64()
+        levels = [board.getprop(board.node_offset_by_phandle(handle), "opp-level").as_uint32()
+                  for handle in struct.unpack(">II", board.getprop(opp, "required-opps"))]
+        if (board.getprop(opp, "opp-supported-hw").as_uint32() != 0xff
+                or prop(board, opp, "opp-level") is not None):
+            sys.exit(f"Unexpected GPU speed mask or level at {hz} Hz")
+        actual.append((hz, *levels))
+        opp = board.next_subnode(opp, quiet=(libfdt.NOTFOUND,))
+    # The PLL rounds several of the reference rates up by less than 100 Hz.
+    if len(actual) != 8 or len(expected) != 8 or any(
+            not 0 <= hz - ref < 100 or (gfx, mx) != (v, m)
+            for (hz, gfx, mx), (ref, v, m) in zip(sorted(actual), expected)):
+        sys.exit("GPU rates or voltage levels differ from the reference")
     cc = board.path_offset("/soc@0/clock-controller@5065000")
-    rail = board.node_offset_by_phandle(board.getprop(cc, "vdd-gfx-supply").as_uint32())
+    cpr = board.path_offset("/soc@0/power-controller@5061000")
+    supply = board.getprop(cc, "vdd-gfx-supply")
+    rail = board.node_offset_by_phandle(supply.as_uint32())
     if (board.get_path(rail) != "/soc@0/spmi@800f000/pmic@5/regulators/s1"
-            or any(board.getprop(rail, f"regulator-{limit}-microvolt").as_uint32() != 716000
-                   for limit in ("min", "max"))):
+            or board.getprop(cpr, "vdd-supply") != supply
+            or board.getprop(rail, "regulator-min-microvolt").as_uint32() != 524000
+            or board.getprop(rail, "regulator-max-microvolt").as_uint32() != 1052000):
         sys.exit("Unexpected GPU supply")
-    print("Adreno 540, 257 MHz, PM8005 S1, signed firmware reservation")
+    for side in ("top", "bottom"):
+        zone = f"/thermal-zones/gpu-{side}-thermal"
+        trip = board.path_offset(zone + "/trips/throttle-trip")
+        link = board.path_offset(zone + "/cooling-maps/map1")
+        if (board.getprop(trip, "temperature").as_uint32() != 75000
+                or board.getprop(trip, "hysteresis").as_uint32() != 2000
+                or board.getprop(trip, "type").as_str() != "passive"
+                or board.getprop(link, "trip").as_uint32() != board.get_phandle(trip)
+                or struct.unpack(">III", board.getprop(link, "cooling-device"))
+                != (board.get_phandle(gpu), 0, 0xffffffff)):
+            sys.exit(f"Missing GPU throttling for {side} sensor")
+    print("Adreno 540, eight stock speed and voltage levels, two thermal limits")
 
 
 def check_display(board, panels):
@@ -263,7 +292,7 @@ def main():
         if reference.getprop(0, key) != board.getprop(0, key):
             sys.exit(f"{key} differs from the selected board")
     check_memory(reference, board)
-    check_gpu(board, args.gpu)
+    check_gpu(reference, board, args.gpu)
     check_display(board, args.panels)
     check_battery(board)
     check_fan(board)
