@@ -25,6 +25,7 @@
 			regulator-max-microvolt = <1880000>;
 			/* The bootloader still drives both OLEDs from this rail. */
 			regulator-always-on;
+			regulator-allow-set-load;
 		};
 
 		vreg_l22a: l22 {

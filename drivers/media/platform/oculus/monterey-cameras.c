@@ -126,8 +126,10 @@ static int monterey_probe(struct platform_device *pdev)
 	cams->dev = dev;
 	cams->supplies[0].supply = "dovdd";
 	cams->supplies[1].supply = "avdd";
-	cams->supplies[1].init_load_uA = 80000;
+	/* Each of the four sensors draws on the same two rails. */
+	cams->supplies[1].init_load_uA = MONTEREY_CAMERAS * 80000;
 	cams->supplies[2].supply = "dvdd";
+	cams->supplies[2].init_load_uA = MONTEREY_CAMERAS * 105000;
 	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(cams->supplies), cams->supplies);
 	if (ret)
 		return dev_err_probe(dev, ret, "Missing camera supplies\n");
