@@ -51,16 +51,17 @@ def check_memory(reference, board):
     print(f"All {len(required)} fixed 4.4 memory ranges covered without overlaps")
 
 
-def check_display(board):
+def check_display(board, panels):
     # The original USB-only images predate the optional supply node.
     display = board.path_offset("/soc@0/display-subsystem@c900000")
-    if prop(board, display, "status") != b"disabled\0":
-        sys.exit("Display controller enabled in the USB-only test")
+    expected = b"okay\0" if panels else b"disabled\0"
+    if prop(board, display, "status") != expected:
+        sys.exit("Unexpected display controller state")
     node = board.path_offset("/regulator-oled-avdd", quiet=(libfdt.NOTFOUND,))
-    if node == -libfdt.NOTFOUND:
+    if node == -libfdt.NOTFOUND and not panels:
         return
-    if prop(board, node, "status") != b"disabled\0":
-        sys.exit("OLED supply enabled in the USB-only test")
+    if node < 0 or prop(board, node, "status") != expected:
+        sys.exit("Unexpected OLED supply state")
 
     tlmm = board.get_phandle(board.path_offset("/soc@0/pinctrl@3400000"))
     pmi = board.get_phandle(board.path_offset("/soc@0/spmi@800f000/pmic@2/gpio@c000"))
@@ -73,7 +74,49 @@ def check_display(board):
     }.items():
         if prop(board, node, key) != struct.pack(f">{len(cells)}I", *cells):
             sys.exit(f"Incorrect OLED wiring for {key}")
-    print("OLED wiring matches, panel supply disabled")
+    if not panels:
+        print("OLED wiring matches, panel supply disabled")
+        return
+
+    def check(path, key, *cells):
+        if prop(board, board.path_offset(path), key) != struct.pack(f">{len(cells)}I", *cells):
+            sys.exit(f"Wrong {key} on {path}")
+
+    def handle(path):
+        return board.get_phandle(board.path_offset(path))
+
+    rpm = "/remoteproc/glink-edge/rpm-requests/"
+    pmic = rpm + "regulators-0/"
+    for name, pin, voltage in (("vddio", 35, 1800000), ("vci", 36, 3300000)):
+        rail = "/regulator-oled-" + name
+        check(rail, "gpio", tlmm, pin, 0)
+        check(rail, "vin-supply", handle(rpm + "regulators-1/bob"))
+        for limit in ("min", "max"):
+            check(rail, f"regulator-{limit}-microvolt", voltage)
+            check(pmic + "l14", f"regulator-{limit}-microvolt", 1880000)
+    for port, base in enumerate((0xc994000, 0xc996000)):
+        bus = "/soc@0/display-subsystem@c900000/"
+        host = bus + f"dsi@{base:x}"
+        phy = bus + f"phy@{base + 0x400:x}"
+        panel = host + "/panel@0"
+        for path in (host, phy):
+            if board.getprop(board.path_offset(path), "status").as_str() != "okay":
+                sys.exit(f"Disabled display path {path}")
+        if board.getprop(board.path_offset(panel), "compatible").as_str() != "samsung,lightman":
+            sys.exit("Wrong panel")
+        check(host, "vdd-supply", handle(pmic + "l1"))
+        check(host, "vdda-supply", handle(pmic + "l2"))
+        check(phy, "vdds-supply", handle(pmic + "l1"))
+        check(panel, "reset-gpios", tlmm, 8 + port, 1)
+        check(panel, "vdd-supply", handle(pmic + "l14"))
+        for name in ("avdd", "vddio", "vci"):
+            check(panel, name + "-supply", handle("/regulator-oled-" + name))
+        source = host + "/ports/port@1/endpoint"
+        sink = panel + "/port/endpoint"
+        check(source, "data-lanes", 0, 1, 2, 3)
+        check(source, "remote-endpoint", handle(sink))
+        check(sink, "remote-endpoint", handle(source))
+    print("Both Samsung panels, DSI links, supplies and reset lines match")
 
 
 def check_battery(board):
@@ -169,7 +212,10 @@ def main():
     parser.add_argument("dtb", type=Path)
     parser.add_argument("--pvt-sdc", action="store_true",
                         help="expect Samsung PVT instead of PVT B")
+    parser.add_argument("--panels", action="store_true", help="expect native Samsung display")
     args = parser.parse_args()
+    if args.panels and not args.pvt_sdc:
+        parser.error("Native panel tests require --pvt-sdc")
     reference = libfdt.Fdt(subprocess.check_output(
         ["dtc", "-q", "-I", "dts", "-O", "dtb", str(REFERENCE)]))
     board = libfdt.Fdt(args.dtb.read_bytes())
@@ -180,7 +226,7 @@ def main():
         if reference.getprop(0, key) != board.getprop(0, key):
             sys.exit(f"{key} differs from the selected board")
     check_memory(reference, board)
-    check_display(board)
+    check_display(board, args.panels)
     check_battery(board)
     check_fan(board)
     check_cpu_speeds(reference, board)

@@ -3,7 +3,7 @@
 # Build the temporary Android v0 image for a Samsung Quest 1. No device I/O.
 set -euo pipefail
 if [[ $# != 3 ]]; then
-	echo "Usage: $0 kernel-output pvt-sdc|pvt-b-sdc output.img" >&2
+	echo "Usage: $0 kernel-output pvt-sdc|pvt-b-sdc|pvt-sdc-panels output.img" >&2
 	exit 2
 fi
 here=$(dirname "$(realpath "$0")")
@@ -12,6 +12,13 @@ dtb="$boot/dts/qcom/msm8998-oculus-monterey"
 case "$2" in
 	pvt-sdc) dtb="$dtb-pvt-sdc.dtb"; args=(--pvt-sdc) ;;
 	pvt-b-sdc) dtb="$dtb.dtb"; args=() ;;
+	pvt-sdc-panels)
+		dtb="$dtb-pvt-sdc-panels.dtb"
+		args=(--pvt-sdc --panels)
+		for option in DRM_MSM_DPU DRM_MSM_DSI DRM_MSM_DSI_10NM_PHY DRM_PANEL_SAMSUNG_LIGHTMAN ARM_SMMU_QCOM; do
+			grep -qx "CONFIG_$option=y" "$1/.config" || { echo "Need CONFIG_$option=y"; exit 1; }
+		done
+		;;
 	*) echo "Unknown board revision" >&2; exit 2 ;;
 esac
 "$here/check-board.py" "${args[@]}" "$dtb"

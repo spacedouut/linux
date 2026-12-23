@@ -19,7 +19,11 @@ fi
 # BusyBox reboot on the test image cannot pass a bootloader restart reason.
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for tool in return-to-fastboot check-speed display/show-eyes; do
+tools=(return-to-fastboot check-speed display/show-eyes)
+if grep -qx CONFIG_DRM_MSM_DPU=y "$out/.config"; then
+	tools+=(display/cycle-panels)
+fi
+for tool in "${tools[@]}"; do
 	"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" -Os -static -nostdlib -no-pie -s \
 		-fno-asynchronous-unwind-tables -fno-stack-protector \
 		-I"$here/../../../include/nolibc" "$here/$tool.c" -o "$work/${tool##*/}"
@@ -42,6 +46,9 @@ file /bin/stress-cpu $here/stress-cpu 0755 0 0
 file /bin/check-cooling $here/check-cooling 0755 0 0
 file /bin/check-battery $here/check-battery 0755 0 0
 EOF_LIST
+	if [[ -x $work/cycle-panels ]]; then
+		echo "file /bin/cycle-panels $work/cycle-panels 0755 0 0"
+	fi
 	if [[ ${3-} == --qemu ]]; then
 		echo "file /test-usb $here/test-usb 0755 0 0"
 		echo "file /dummy_hcd.ko $out/drivers/usb/gadget/udc/dummy_hcd.ko 0644 0 0"
