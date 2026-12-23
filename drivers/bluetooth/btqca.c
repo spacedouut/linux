@@ -438,11 +438,11 @@ static int qca_tlv_check_data(struct hci_dev *hdev,
 				if (tag_len < 3)
 					return -EINVAL;
 
-				/* HCI transport layer parameters
-				 * enabling software inband sleep
-				 * onto controller side.
-				 */
-				tlv_nvm->data[0] |= 0x80;
+				/* UART in-band sleep */
+				if (qca_no_ibs(soc_type))
+					tlv_nvm->data[0] &= ~BIT(7);
+				else
+					tlv_nvm->data[0] |= BIT(7);
 
 				/* UART Baud Rate */
 				if (soc_type >= QCA_WCN3991)
@@ -456,10 +456,10 @@ static int qca_tlv_check_data(struct hci_dev *hdev,
 				if (tag_len < 1)
 					return -EINVAL;
 
-				/* Sleep enable mask
-				 * enabling deep sleep feature on controller.
-				 */
-				tlv_nvm->data[0] |= 0x01;
+				if (qca_no_ibs(soc_type))
+					tlv_nvm->data[0] &= ~BIT(0);
+				else
+					tlv_nvm->data[0] |= BIT(0);
 
 				break;
 			}
