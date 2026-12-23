@@ -36,6 +36,7 @@ properties:
   vci-supply:
     description: 3.3 V panel supply
 
+  rotation: true
   reset-gpios: true
   port: true
 

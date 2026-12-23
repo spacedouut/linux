@@ -10,6 +10,7 @@
 #include <linux/regulator/consumer.h>
 
 #include <drm/display/drm_dsc_helper.h>
+#include <drm/drm_connector.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
@@ -35,6 +36,7 @@ static const char * const lightman_supplies[] = { "vdd", "avdd", "vddio", "vci" 
 
 struct lightman {
 	struct drm_panel panel;
+	enum drm_panel_orientation orientation;
 	struct gpio_desc *reset;
 	struct regulator_bulk_data supplies[ARRAY_SIZE(lightman_supplies)];
 	struct drm_dsc_config dsc;
@@ -196,11 +198,19 @@ static int lightman_get_modes(struct drm_panel *panel, struct drm_connector *con
 	return drm_connector_helper_get_modes_fixed(connector, &lightman_mode);
 }
 
+static enum drm_panel_orientation lightman_get_orientation(struct drm_panel *panel)
+{
+	struct lightman *ctx = container_of(panel, struct lightman, panel);
+
+	return ctx->orientation;
+}
+
 static const struct drm_panel_funcs lightman_funcs = {
 	.prepare = lightman_prepare,
 	.disable = lightman_disable,
 	.unprepare = lightman_unprepare,
 	.get_modes = lightman_get_modes,
+	.get_orientation = lightman_get_orientation,
 };
 
 static int lightman_probe(struct mipi_dsi_device *dsi)
@@ -224,6 +234,10 @@ static int lightman_probe(struct mipi_dsi_device *dsi)
 	ctx->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(ctx->reset))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset), "Failed to get reset\n");
+
+	ret = of_drm_get_panel_orientation(dev->of_node, &ctx->orientation);
+	if (ret)
+		return dev_err_probe(dev, ret, "Invalid panel orientation\n");
 
 	ret = lightman_init_dsc(&ctx->dsc);
 	if (ret)
