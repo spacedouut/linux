@@ -27,7 +27,7 @@ Both use processor ID `<319 0x20001>`. Choose the board using the revision, not 
 
 | Revision | Board ID | File | Evidence |
 |---|---|---|---|
-| Samsung PVT | `<8 0xe>` | [PVT](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-sdc.dts) | Two 7.2 tests on the second headset |
+| Samsung PVT | `<8 0xe>` | [PVT](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-sdc.dts) | [Warm starts](pvt-sdc-boot.txt) and [cold start testing](pvt-sdc-cold-boot.txt) on the second headset |
 | Samsung PVT B | `<8 0xc>` | [PVT B](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey.dts) | 4.4 snapshot and offline checks only |
 
 The firmware leaves gaps in the RAM available to Linux. The board file reserves
@@ -80,8 +80,15 @@ bootloader. [Both USB tests](pvt-sdc-boot.txt) returned the Linux version
 and all eight cores. The first run used a separate restart helper in RAM.
 The second included the same helper as `return-to-fastboot`. Both returned
 to the bootloader on slot B with unchanged retry counts. No slot was
-flashed or switched. These were warm starts. Starting from full power-off,
-booting Horizon again and recovering from a frozen kernel remain untested.
+flashed or switched. These were warm starts.
+
+The [first cold start](pvt-sdc-cold-boot.txt) also worked. With USB unplugged,
+we selected Power off in the headset menu, waited ten seconds, then held
+Volume Down and Power until the menu appeared. We reconnected USB and loaded
+the same temporary image from the computer. Linux saw all eight CPU cores
+and recorded both the press and release of the power button. The USB shell
+returned the headset to fastboot with the same slot and retry counts.
+Booting Horizon again and recovering from a frozen kernel remain untested.
 
 For this PVT unit, the computer used Android's mkbootimg and unpack_bootimg
 34.0.5 plus magiskboot 28.1 on PATH to build and verify the temporary image.
@@ -99,5 +106,5 @@ before attempting another test. Never use the test image as an installed OS.
 
 The kernel warned about image alignment, a refused processor power mode
 and the lack of an initial console. The USB shell starts later and worked
-in both tests. There was no previous console log in persistent RAM on the
+in every test. There was no previous console log in persistent RAM on the
 second run. Long-term cooling, sleep and crash recovery still need testing.
