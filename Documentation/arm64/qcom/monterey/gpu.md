@@ -49,9 +49,15 @@ software test. The QEMU test always leaves out firmware.
 
 | File | Where to get it |
 |---|---|
-| `a530_pm4.fw`, `a530_pfp.fw` | The A540 uses these two A530 files. Ubuntu's `linux-firmware-qualcomm-graphics` includes them compressed with zstd. |
-| `a540_gpmu.fw2` | Quest 1 graphics firmware |
-| `a540_zap.mdt` and any matching `a540_zap.bNN` parts | Signed Quest 1 firmware. Copy all parts from the same installation. |
+| `a530_pm4.fw`, `a530_pfp.fw` | `/vendor/firmware` on the 4.4 Quest. Its A540 uses these two A530 files. |
+| `a540_gpmu.fw2` | `/vendor/firmware` on the same Quest |
+| `a540_zap.mdt`, `a540_zap.b00`, `a540_zap.b01`, `a540_zap.b02` | `/firmware/image` on the same Quest |
+
+Test28 uses the seven files from one 4.4 installation. We compared
+their SHA-256 sums after copying them and checked the files inside the
+RAM image. Both A530 files differ from the Ubuntu 26.04 copies. The
+MDT contains the first two parts. The third holds the 4,916-byte
+program. The build checks the parts fit together and fit in memory.
 
 The 4.4 log places the signed image at 0xfcc00000 and reserves 8 KiB.
 Linux uses the same range and asks the headset to authenticate it. The

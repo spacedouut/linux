@@ -5,6 +5,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -56,9 +57,24 @@ if args.firmware and not args.simulate:
     fw = args.firmware
     for name in ("a530_pfp.fw", "a530_pm4.fw", "a540_gpmu.fw2"):
         install("lib/firmware/qcom/" + name, fw / name)
-    install("lib/firmware/qcom/monterey/a540_zap.mdt", fw / "a540_zap.mdt")
-    for part in sorted(fw.glob("a540_zap.b[0-9][0-9]")):
-        install("lib/firmware/qcom/monterey/" + part.name, part)
+    # Quest 1 ships a split image. The header and metadata are also
+    # present in the MDT. The actual program is only in b02.
+    for suffix in ("mdt", "b00", "b01", "b02"):
+        name = "a540_zap." + suffix
+        install("lib/firmware/qcom/monterey/" + name, fw / name)
+    header = (fw / "a540_zap.b00").read_bytes()
+    metadata = (fw / "a540_zap.b01").read_bytes()
+    if (fw / "a540_zap.mdt").read_bytes() != header + metadata:
+        raise SystemExit("Quest GPU metadata does not match the split files")
+    # ELF32 header followed by three program headers, as in mdt_loader.c.
+    if (len(header) != 52 + 3 * 32 or not header.startswith(b"\x7fELF\x01\x01") or
+            struct.unpack_from("<I", header, 28)[0] != 52 or
+            struct.unpack_from("<HH", header, 42) != (32, 3)):
+        raise SystemExit("Unexpected Quest GPU firmware header")
+    kind, _, _, _, size, memory, flags, _ = struct.unpack_from("<8I", header, 52 + 2 * 32)
+    if (kind != 1 or not (flags & (1 << 27)) or not 0 < size <= memory <= 8192 or
+            (fw / "a540_zap.b02").stat().st_size != size):
+        raise SystemExit("Missing, truncated or incompatible Quest GPU program")
 
 for d in sorted(dirs - {"bin"}):
     print(f"dir /{d} 0755 0 0")
