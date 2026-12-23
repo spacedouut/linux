@@ -19,10 +19,11 @@ fi
 # BusyBox reboot on the test image cannot pass a bootloader restart reason.
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" -Os -static -nostdlib -no-pie -s \
-	-fno-asynchronous-unwind-tables -fno-stack-protector \
-	-I"$here/../../../include/nolibc" "$here/return-to-fastboot.c" \
-	-o "$work/return-to-fastboot"
+for tool in return-to-fastboot check-speed; do
+	"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" -Os -static -nostdlib -no-pie -s \
+		-fno-asynchronous-unwind-tables -fno-stack-protector \
+		-I"$here/../../../include/nolibc" "$here/$tool.c" -o "$work/$tool"
+done
 
 {
 	cat <<EOF_LIST
@@ -36,6 +37,7 @@ slink /bin/sh busybox 0777 0 0
 file /init $here/init 0755 0 0
 file /fan-control $here/fan-control 0644 0 0
 file /bin/return-to-fastboot $work/return-to-fastboot 0755 0 0
+file /bin/check-speed $work/check-speed 0755 0 0
 file /bin/check-cooling $here/check-cooling 0755 0 0
 file /bin/check-battery $here/check-battery 0755 0 0
 EOF_LIST
