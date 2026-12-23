@@ -19,10 +19,10 @@ fi
 # BusyBox reboot on the test image cannot pass a bootloader restart reason.
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for tool in return-to-fastboot check-speed; do
+for tool in return-to-fastboot check-speed display/show-eyes; do
 	"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" -Os -static -nostdlib -no-pie -s \
 		-fno-asynchronous-unwind-tables -fno-stack-protector \
-		-I"$here/../../../include/nolibc" "$here/$tool.c" -o "$work/$tool"
+		-I"$here/../../../include/nolibc" "$here/$tool.c" -o "$work/${tool##*/}"
 done
 
 {
@@ -38,6 +38,7 @@ file /init $here/init 0755 0 0
 file /fan-control $here/fan-control 0644 0 0
 file /start-scaling $here/start-scaling 0755 0 0
 file /bin/return-to-fastboot $work/return-to-fastboot 0755 0 0
+file /bin/show-eyes $work/show-eyes 0755 0 0
 file /bin/check-speed $work/check-speed 0755 0 0
 file /bin/stress-cpu $here/stress-cpu 0755 0 0
 file /bin/check-cooling $here/check-cooling 0755 0 0
