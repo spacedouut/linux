@@ -37,6 +37,47 @@ The next step is for Linux to start both screens itself, then put them
 to sleep and wake them. We still need to check graphics acceleration,
 brightness control and sharpness.
 
+## Linux control of both screens
+
+**Still under test.** The [first two attempts](pvt-sdc-native-display.txt)
+didn't reach a picture drawn through the Linux display driver. On test13,
+USB worked until we loaded the driver that handles memory access for
+the display. The headset then started Horizon. We lost the last log
+lines, so we can't tell whether the kernel crashed or the hardware reset.
+Neither Samsung panel had received a command from Linux at that point.
+
+The separate Samsung PVT board file gives the display controller access
+to the same 36 MiB of memory the bootloader used for its picture. It
+also tells Linux how to reset the controller before setting up its own
+picture. The standard USB image still leaves that controller alone.
+
+To build the experimental image, use the [USB test tools](README.md)
+from the kernel root. These commands only build and test on the computer.
+
+```sh
+export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+export KBUILD_OUTPUT="$PWD/../out/handoff"
+testdir=tools/testing/overpressure/monterey
+mkdir -p "$KBUILD_OUTPUT"
+grep -v '^CONFIG_LOCALVERSION=' arch/arm64/configs/monterey.config > "$KBUILD_OUTPUT/fragment"
+cat "$testdir/panels.config" >> "$KBUILD_OUTPUT/fragment"
+make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/fragment" alldefconfig
+make -j4 Image.gz modules
+make CHECK_DTBS=y qcom/msm8998-oculus-monterey-pvt-sdc-panels.dtb
+"$testdir/ramdisk.sh" "$KBUILD_OUTPUT" "$busybox" > "$KBUILD_OUTPUT/monterey.cpio.gz"
+"$testdir/run.sh" "$KBUILD_OUTPUT" "$busybox"
+"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-panels "$KBUILD_OUTPUT/monterey-pvt-sdc-test14.img"
+```
+
+On the headset the test image waits for a USB command before loading
+the memory and display drivers. Once the drivers are running,
+`cycle-panels --check` asks Linux if both screens can run together
+without turning them on. `cycle-panels` requests both pictures for
+five seconds and switches both outputs off for three seconds, twice.
+It checks the frame counters and that both outputs stop. A person still
+needs to check both lenses for the right picture and a dark interval.
+The pictures and times belong to the test program.
+
 ## Two screens in QEMU
 
 All three QEMU boots passed. The [last recording](qemu-display.txt)
@@ -84,7 +125,13 @@ cat "$testdir/display.config" >> "$KBUILD_OUTPUT/fragment"
 make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/fragment" alldefconfig
 make -j4 Image modules
 "$testdir/run-display.sh" "$KBUILD_OUTPUT" "$busybox"
+"$testdir/run-cycles.sh" "$KBUILD_OUTPUT" "$busybox"
 ```
+
+The second command runs the same two on/off cycles on two virtual outputs.
+Each counted 360 frames in five seconds on both passes. This checks the
+test program and Linux display interface. Only the headset has the real
+display memory controller, panel cables and power supplies.
 
 Look in the build directory for `left.png`, `right.png` and `display.log`.
 The test compares the raw QEMU captures with the guest's RGB checksums.
@@ -123,8 +170,9 @@ with distinct patterns before assuming which cable serves which eye.
 The [new driver](../../../../drivers/regulator/oculus-monterey-avdd.c)
 is built into `monterey-test2`. Both Samsung boards have the
 [same wiring](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey.dtsi).
-The supply stays disabled in both headset device trees.
-The USB test checks that it stays disabled before packaging the image.
+Both standard USB board files leave the supply disabled.
+Only the experimental PVT board file enables it alongside both panels.
+The packaging check verifies the expected state for each image.
 
 The vendor driver in `drivers/regulator/ovr-oled-avdd-regulator.c` watches
 GPIO 5 and 133. When both go high it drives PMI8998 GPIO 1 low and GPIO 25
@@ -149,9 +197,8 @@ file lists that signal.
 
 The old WLED node contains a 7300 mV target but is disabled on both revisions.
 The 1.8 V value in the new binding describes the control interface. Neither
-value tells us the voltage present at startup. Before enabling this on a
-headset, verify the bootloader pin levels and integrate the other two supplies,
-panel reset and display commands. The simulator cannot measure real voltages,
+value tells us the voltage present at startup. The experimental image also describes
+the 1.8 V and 3.3 V supplies and separate reset pins. The simulator cannot measure real voltages,
 pin transitions during handoff or screen behavior.
 
 ## Test the supply in QEMU

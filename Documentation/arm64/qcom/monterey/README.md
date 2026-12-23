@@ -35,8 +35,11 @@ starts the Samsung panel driver and shows a different picture for each eye.
 On the Samsung PVT headset, [show-eyes](samsung-display.md#first-picture-on-the-headset)
 draws into the picture buffer the bootloader left running.
 
-The test runs from memory and starts a command prompt over a USB cable.
+The standard test runs from memory and starts a command prompt over a USB cable.
 It leaves the native display driver and internal storage disabled.
+The [experimental Samsung PVT image](samsung-display.md#linux-control-of-both-screens)
+tests whether Linux can take over both screens. Keep the standard image
+available for recovery.
 Use a trusted test computer. Anyone connected to this USB console has a root
 shell without a password. The test system does not start a network service.
 

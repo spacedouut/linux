@@ -1,0 +1,30 @@
+Samsung PVT, temporary RAM boots, 2026-12-23 UTC
+
+02:35:24  test12, display and memory drivers built in
+02f8ffb3cf4c1dd44b80bfde38cb4f3889d4cf00f736df6f4c1b70360c269a98
+Fastboot accepted the image. No USB console appeared within 50 seconds.
+The wearer recovered the boot menu with the buttons.
+02:40:15  test11 recovery boot
+No files in /sys/fs/pstore. Returned to fastboot with the same slot state.
+
+02:40:46  test13, display and memory drivers loaded separately
+ec278b9cc00efd890c12196ef181eecc15aaf85dff1086dbe3540ac479a137a4
+USB appeared in 1.9 seconds. Confirmed the Linux 7.2 shell.
+Battery 99%, 4.281 V, 28.9 C
+Regulator settings in mV, before loading either module
+oled-vddio 1800   oled-vci 3300   oled-avdd control 1800   l14 1880
+These are configured values, not voltage measurements.
+Deferred the other three IOMMUs and loaded arm_smmu.ko for cd00000.iommu.
+The USB console disconnected. The wearer saw Horizon starting.
+No log survived from the module load. The MSM display module was never loaded.
+02:43:03  test11 recovery attempt
+Fastboot accepted the image. No USB console appeared within 50 seconds.
+The next fastboot model query stalled before test14 could be sent.
+
+Computer tests
+The test14 device tree passed validation and the board checks.
+Removing iommu-addresses from a copy made the board check fail as expected.
+The test14 kernel loaded the modules in QEMU and passed USB loopback.
+On two virtual outputs the simultaneous display check and both cycles passed.
+Pass 1 off, frames 360 360
+Pass 2 off, frames 360 360
