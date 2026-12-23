@@ -15,7 +15,12 @@ defconfig, and the decompiled tree has not been adapted to Linux 7.2 device-tree
 bindings. Use them to compare hardware details while writing the upstream-style
 device tree and 7.2 configuration.
 
-## First 7.2 test
+## Linux 7.2 RAM test
+
+The headset logs below are from `monterey-test1`. The current configuration
+builds `monterey-test2`, which includes the [shared OLED supply driver](samsung-display.md).
+The driver has passed simulated tests. Its device tree node stays disabled
+on both boards. This build has not been tested on a headset.
 
 The test runs from memory and starts a command prompt over a USB cable.
 It leaves the display driver and internal storage disabled.

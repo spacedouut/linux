@@ -29,7 +29,13 @@ panel that the running driver selected before using any startup commands.
 The panel commands also flip the image horizontally. Check left and right
 with distinct patterns before assuming which cable serves which eye.
 
-### Power needs a separate driver
+## Shared screen power on Linux 7.2
+
+The [new driver](../../../../drivers/regulator/oculus-monterey-avdd.c)
+is built into `monterey-test2`. Both Samsung boards have the
+[same wiring](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey.dtsi).
+The supply is disabled in the device tree while we work on the panel driver.
+The USB test checks that it stays disabled before packaging the image.
 
 The vendor driver in `drivers/regulator/ovr-oled-avdd-regulator.c` watches
 GPIO 5 and 133. When both go high it drives PMI8998 GPIO 1 low and GPIO 25
@@ -37,11 +43,48 @@ high. When both go low it reverses those outputs. It leaves the outputs
 alone when the inputs disagree. Its first enable also accounts for the
 bootloader already powering the screens.
 
-The 7.2 tree has no driver for `ovr-oled-avdd`. The old WLED node contains
-a 7300 mV target but is disabled on both revisions. That number alone tells
-us nothing about the voltage present at startup. Before a hardware test,
-check how the bootloader leaves those pins and verify the power sequence,
-including what happens when only one screen requests power.
+The port uses the [new binding](../../../devicetree/bindings/regulator/oculus,monterey-oled-avdd.yaml).
+The active-low flag on the PMI pin replaces the old driver's manual inversion.
+On first enable with `regulator-boot-on`, the driver waits for the input supply
+and requests the on levels without first driving the outputs off. It assumes
+the bootloader left the screens powered. We still need to check that on the
+second headset.
+
+Enabling the regulator lets the screens control the shared supply. Disabling
+it drives both outputs to their off levels and ignores requests. Re-enabling
+it checks both requests immediately. An optional overcurrent signal locks
+the supply off for the rest of that driver instance. Neither Samsung board
+file lists that signal.
+
+The old WLED node contains a 7300 mV target but is disabled on both revisions.
+The 1.8 V value in the new binding describes the control interface. Neither
+value tells us the voltage present at startup. Before enabling this on a
+headset, verify the bootloader pin levels and integrate the other two supplies,
+panel reset and display commands. The simulator cannot measure real voltages,
+pin transitions during handoff or screen behavior.
+
+## Test the supply in QEMU
+
+Use the same tools and static BusyBox as in the [USB test](README.md).
+These commands use a separate build directory for the simulated pins and
+userspace control switches. Run them from the Linux source root.
+
+```sh
+export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+export KBUILD_OUTPUT="$PWD/../out/avdd"
+make KCONFIG_ALLCONFIG="$PWD/arch/arm64/configs/monterey.config" alldefconfig
+scripts/config --file "$KBUILD_OUTPUT/.config" -e GPIO_SIM \
+    -e REGULATOR_USERSPACE_CONSUMER --set-str LOCALVERSION "-monterey-avdd-sim"
+make olddefconfig
+make -j4 Image
+tools/testing/overpressure/monterey/run-avdd.sh "$KBUILD_OUTPUT" "$busybox"
+```
+
+The [test](../../../../tools/testing/overpressure/monterey/avdd-test)
+boots the ARM kernel with two simulated regulators. It checks both output
+pins in 20 cases, including opposite request orders, shutdown and restart.
+The last case deliberately tries to turn the supply back on after a fault.
+Expect an I/O error followed by `Monterey AVDD simulation passed`.
 
 ## Repeat the comparison
 
