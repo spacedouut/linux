@@ -194,8 +194,15 @@ struct thermal_zone_params {
 	int offset;
 };
 
+struct thermal_of_monitor;
+
 /* Function declarations */
 #ifdef CONFIG_THERMAL_OF
+struct thermal_of_monitor *
+devm_thermal_of_monitor_register(struct device *dev, struct thermal_cooling_device *cdev);
+int thermal_of_monitor_check(struct thermal_of_monitor *monitor, int minimum,
+			     bool recovering);
+
 struct thermal_zone_device *devm_thermal_of_zone_register(struct device *dev, int id, void *data,
 							  const struct thermal_zone_device_ops *ops);
 
@@ -217,6 +224,17 @@ devm_thermal_of_child_cooling_device_register(struct device *dev,
 					      const char *type, void *devdata,
 					      const struct thermal_cooling_device_ops *ops);
 #else
+static inline struct thermal_of_monitor *
+devm_thermal_of_monitor_register(struct device *dev, struct thermal_cooling_device *cdev)
+{
+	return ERR_PTR(-ENODEV);
+}
+
+static inline int thermal_of_monitor_check(struct thermal_of_monitor *monitor,
+					   int minimum, bool recovering)
+{
+	return -ENODEV;
+}
 
 static inline
 struct thermal_zone_device *devm_thermal_of_zone_register(struct device *dev, int id, void *data,
