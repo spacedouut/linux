@@ -32,6 +32,7 @@ properties:
       - enum:
           - fairphone,fp4-sndcard
           - fairphone,fp5-sndcard
+          - oculus,monterey-sound
           - qcom,apq8096-sndcard
           - qcom,glymur-sndcard
           - qcom,qcm6490-idp-sndcard
@@ -63,6 +64,11 @@ properties:
     description: |
       List of phandles pointing to auxiliary devices, such
       as amplifiers, to be added to the sound card.
+
+  hp-det-gpios:
+    description: Headphone plug detectors, left socket then right on Monterey.
+    minItems: 1
+    maxItems: 2
 
   model:
     $ref: /schemas/types.yaml#/definitions/string
@@ -119,6 +125,22 @@ patternProperties:
 required:
   - compatible
   - model
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: oculus,monterey-sound
+    then:
+      properties:
+        hp-det-gpios:
+          minItems: 2
+      required:
+        - hp-det-gpios
+    else:
+      properties:
+        hp-det-gpios: false
 
 additionalProperties: false
 

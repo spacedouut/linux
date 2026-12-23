@@ -156,6 +156,18 @@ config SND_SOC_QDSP6
 	 audio drivers. This includes q6asm, q6adm,
 	 q6afe interfaces to DSP using apr.
 
+config SND_SOC_MONTEREY
+	tristate "Oculus Quest 1 sound card"
+	depends on QCOM_APR && COMMON_CLK && I2C && SPI_MASTER && OF
+	select SND_SOC_QDSP6
+	select SND_SOC_QCOM_COMMON
+	select SND_SOC_CM7104
+	help
+	  Enable stereo playback and capture through the CM7104 on Monterey.
+	  The card reports both headphone sockets as one ALSA jack.
+	  Both processors require firmware supplied separately.
+	  To build as a module choose M here. The module is called monterey.
+
 config SND_SOC_MSM8996
 	tristate "SoC Machine driver for MSM8996 and APQ8096 boards"
 	depends on QCOM_APR

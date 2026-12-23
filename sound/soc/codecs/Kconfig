@@ -791,6 +791,17 @@ config SND_SOC_CS_AMP_LIB_TEST
 	  Documentation/dev-tools/kunit/.
 	  If in doubt, say "N".
 
+config SND_SOC_CM7104
+	tristate "C-Media CM7104 codec"
+	depends on I2C && SPI_MASTER && OF
+	select REGMAP_I2C
+	select FW_LOADER
+	help
+	  Enable stereo playback and capture on the C-Media CM7104. The codec
+	  uses I2C for controls and SPI to load its DSP firmware.
+	  The board must supply the clock, regulators and amplifier pins.
+	  The module is called cm7104 and needs CM710X.bin.
+
 config SND_SOC_CS35L32
 	tristate "Cirrus Logic CS35L32 CODEC"
 	depends on I2C

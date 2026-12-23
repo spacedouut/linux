@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: GPL-2.0-only
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/cmedia,cm7104.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: C-Media CM7104 audio codec and DSP
+
+maintainers:
+  - Mark Brown <broonie@kernel.org>
+
+description:
+  One codec occupies two buses. The SPI device receives the DSP program
+  and provides the audio interface. An I2C device handles register access.
+
+properties:
+  compatible:
+    enum:
+      - cmedia,cm7104
+      - cmedia,cm7104-control
+
+  reg:
+    maxItems: 1
+
+  cmedia,control:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: I2C control interface of the same codec.
+
+required:
+  - compatible
+  - reg
+
+if:
+  properties:
+    compatible:
+      const: cmedia,cm7104
+then:
+  allOf:
+    - $ref: dai-common.yaml#
+    - $ref: /schemas/spi/spi-peripheral-props.yaml#
+
+  properties:
+    "#sound-dai-cells":
+      const: 0
+
+    spi-max-frequency:
+      maximum: 20000000
+
+    spi-cpol: true
+    spi-cpha: true
+
+    clocks:
+      maxItems: 1
+      description: 19.2 MHz reference clock.
+
+    avdd-supply:
+      description: Analog power supply.
+
+    dvdd-supply:
+      description: Digital power supply.
+
+    amic-supply:
+      description: Analog microphone power supply.
+
+    reset-gpios:
+      maxItems: 1
+      description: Active-low codec reset.
+
+    enable-gpios:
+      maxItems: 1
+      description: Enable the internal voltage regulator.
+
+    speaker-gpios:
+      maxItems: 1
+      description: Enable the speaker amplifier.
+
+    headphone-gpios:
+      maxItems: 1
+      description: Enable the headphone amplifier.
+
+  required:
+    - "#sound-dai-cells"
+    - cmedia,control
+    - spi-max-frequency
+    - spi-cpha
+    - spi-cpol
+    - clocks
+    - avdd-supply
+    - dvdd-supply
+    - amic-supply
+    - reset-gpios
+    - enable-gpios
+    - speaker-gpios
+    - headphone-gpios
+
+else:
+  properties:
+    cmedia,control: false
+
+unevaluatedProperties: false

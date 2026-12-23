@@ -247,54 +247,120 @@ and memory faults after each round.
 
 ## Speakers, microphone and headphones
 
-One [C-Media CM710x chip](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1.dtsi#L86) serves all three. PVT B changes
-the ALSA card name to include `pvt_revB`. Check the name before reusing
-audio profiles. Two pieces can be tested separately.
+### Speaker results
 
-1. **Start Qualcomm’s audio processor.** Enable sound, ASoC and
-   [QCOM_Q6V5_PAS](../../../../drivers/remoteproc/qcom_q6v5_pas.c#L1013) for the
-   [ADSP](../../../../arch/arm64/boot/dts/qcom/msm8998.dtsi#L4051). Check that
-   `adsp.mdt` starts and the audio services answer over GLINK and APR.
-   Linux has [QDSP6 support](../../../../sound/soc/qcom/Kconfig#L137). We still
-   need to describe its services, audio ports and the Quest sound card.
-2. **Start the CM710x with both amplifiers off.** Enable QUP I²C and SPI.
-   Use [I²C bus 8](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1.dtsi#L835) (`blsp2_i2c2`, address `0x2c`)
-   for register access. Check the 19.2 MHz clock, L15 and L18 supplies,
-   package select GPIO 42, regulator enable 53 and reset 64.
-   [The production boards](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-dvt.dtsi#L80) override the original
-   firmware path. They load [CM710X.bin](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/sound/soc/codecs/cm710x.c#L972)
-   over [SPI 5](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-dvt.dtsi#L213) (`blsp1_spi5`, CS0, mode 3,
-   up to 20 MHz). The MAX98927 node is disabled.
+On the Samsung PVT Quest 1, Linux played a low tone on the left speaker
+and a higher tone on the right. The listener heard both tones and confirmed
+the sides on the replay. Each four-second run finished all 192,000 stereo
+frames at 48 kHz. The speaker amplifier switched off after each run.
+The headphone amplifier stayed off. The headset returned to fastboot
+with the same boot slot and retry counts.
 
-There is no CM710x driver in this 7.2 tree. Compare [Meta’s SPI commands](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/sound/soc/codecs/cm710x-spi.c#L23)
-with [RT5677 SPI](../../../../sound/soc/codecs/rt5677-spi.c#L34) before writing
-a new transport. Both use 240-byte bursts and the same write opcodes.
-[Meta’s default register table](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/sound/soc/codecs/cm710x.c#L291) also
-contains the [RT5677 ID](../../../../sound/soc/codecs/rt5677.c#L37) `0x6327`.
-That is a clue for code reuse. Confirm the actual chip ID and account for
-C-Media’s firmware format and mixer controls before choosing a driver.
+The [test board](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-sdc-audio.dts)
+uses the [Qualcomm audio processor](../../../../arch/arm64/boot/dts/qcom/msm8998.dtsi)
+and a [C-Media CM7104](../../../../sound/soc/codecs/cm7104.c).
+The [sound card](../../../../sound/soc/qcom/monterey.c) sends two channels
+of 16-bit audio over primary MI2S. GPIOs 65 and 66 carry the clocks.
+Meta’s [RX mask of 2](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-misc.dtsi#L80)
+selects data line 1 on GPIO 68. The driver enables GPIO 54 only when
+the speaker route is active. The test program chooses the volume.
 
-Connect the two chips over [primary MI2S](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/sound/soc/msm/msm8998.c#L8105).
-GPIOs 65 and 66 carry the clocks. Meta’s [RX 2 and TX 1](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-misc.dtsi#L80)
-are bit masks. The [7.2 binding uses line numbers](../../../../sound/soc/qcom/qdsp6/q6afe-dai.c#L1050).
-Use line 1 (GPIO 68) for playback and line 0 (GPIO 67) for capture.
-Start with [48 kHz, two channels, 16-bit samples](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/sound/soc/codecs/cm710x.c#L1983)
-in both directions.
+Three failures are worth checking if playback stops working.
 
-* **Speakers.** Keep [amplifier power](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/sound/soc/codecs/cm710x.c#L1572)
-  tied to the active audio route and successful firmware load. Start muted.
-  Test quiet left and right tones off-head with speaker enable GPIO 54.
-  Check for silence at idle and clean playback after closing and reopening.
-* **Headphones.** Detect [both sockets](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/sound/soc/msm/msm8998.c#L5057)
-  on active-low GPIOs 43 and 44 with 150 ms debounce. Either plugged in
-  means headphones present. Test each, both, then unplug one at a time.
-  Verify headphone enable GPIO 51 and that the speakers stay muted until
-  the last plug comes out. Report jack state through ALSA.
-* **Microphone.** Check the L28 supply, capture gain, mute and
-  [Mic Array Switch](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/sound/soc/codecs/cm710x.c#L1435). With the wearer
-  present and ready, check live levels on both channels, then simultaneous
-  playback and capture. Verify what each channel contains before labeling it.
-  Put default levels and route selection in the ALSA profiles and session manager.
+* The processor reported that it was running even when it stopped
+  reading messages. Opening the audio channel during boot triggered
+  the stall. Loading APR on demand after boot let the processor reply.
+  Automatic startup still needs a reliable readiness check.
+* The CM7104 identified itself as `0x6327` over I²C. With the supply
+  loads from [Meta’s driver](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/sound/soc/codecs/cm710x.c#L2083),
+  the power sequence completed. On a fresh boot SPI reported a
+  successful upload but the first program word differed. Reading back
+  the first word of each block over I²C and retrying a mismatched
+  burst once brought up firmware `0xd2201029`, matching the 4.4 headset.
+* ALSA timed out waiting for one last frame. The [Q6ASM driver](../../../../sound/soc/qcom/qdsp6/q6asm-dai.c)
+  now reports the next frame after a completed period, wrapping at the
+  buffer boundary. Four consecutive silent streams drained cleanly.
+
+### Audio RAM test
+
+Use a fresh build directory and the [usual ARM64 tools](README.md).
+Set `AUDIO_SYSROOT` to an extracted ARM64 development tree with the
+Linux userspace headers, static libc and libm. Set `AUDIO_FIRMWARE` to a
+private directory containing `CM710X.bin`, `adsp.mdt` and the matching
+`adsp.b00` through `b06`, `b08`, `b09` and `b11` files. Keep the firmware
+and image outside Git. QEMU checks USB recovery without these files.
+
+```sh
+umask 077
+export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+export KBUILD_OUTPUT="$PWD/../out/audio"
+testdir=tools/testing/overpressure/monterey
+mkdir -p "$KBUILD_OUTPUT"
+grep -v '^CONFIG_LOCALVERSION=' arch/arm64/configs/monterey.config > "$KBUILD_OUTPUT/fragment"
+cat "$testdir/audio.config" >> "$KBUILD_OUTPUT/fragment"
+make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/fragment" alldefconfig
+make -j4 Image.gz modules qcom/msm8998-oculus-monterey-pvt-sdc-audio.dtb
+"$testdir/run.sh" "$KBUILD_OUTPUT" "$busybox"
+"$testdir/ramdisk.sh" "$KBUILD_OUTPUT" "$busybox" > "$KBUILD_OUTPUT/monterey.cpio.gz"
+"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-audio "$KBUILD_OUTPUT/audio.img"
+```
+
+Use the [RAM boot procedure](README.md) on Samsung PVT only.
+Leave the headset off your head with headphones unplugged.
+At the USB prompt run `load-audio`, then `test-audio jack`. Check that
+it reports headphones absent. Try `test-audio speakers silent` first.
+Check for 192,000 drained frames and no audio errors in `dmesg`.
+When the listener is ready, run `test-audio speakers tones` and check
+for a low tone on the left and a higher tone on the right.
+
+### Microphone and headphones
+
+On Samsung PVT, the muted microphone peaked at 1 on both channels for
+eight seconds. With the array enabled and unmuted, the peak reached
+5,416 out of 32,768. Both channels gave the same RMS and peak readings
+every second. Treat this as a working microphone array. Independent
+stereo capture has not been demonstrated. The test muted the mic
+again when it finished. In a separate run the muted stream continued
+through four seconds of silent playback and after playback stopped.
+
+The listener heard the lower tone on the left and the higher tone on
+the right through each socket with one pair of headphones. Linux saw
+the left plug, then no plug, then the right plug and finally no plug.
+Only the headphone amplifier came on during headphone playback. After
+unplugging, four seconds of silent speaker playback enabled only the
+speaker amplifier. Both amplifiers were off after every test. The
+headset returned to fastboot with unchanged boot slots and retry counts.
+
+The test44 image adds capture on GPIO 67 (primary MI2S data line 0).
+The codec gets microphone power from L28. Playback and capture share a
+clock, so stopping one stream must leave the other running. The two
+[socket detectors](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/sound/soc/msm/msm8998.c#L5057)
+use active-low GPIOs 43 and 44. ALSA reports one headphone jack after
+150 ms. Either plug blocks the speaker route. The headphone amplifier
+uses GPIO 51 and the speakers use GPIO 54.
+
+* **Microphone.** Run `test-audio mic muted`. With the person at the
+  headset ready, run `test-audio mic levels`. Stay quiet for two seconds,
+  then count aloud. The [test](../../../../tools/testing/overpressure/monterey/test-audio.c)
+  prints eight one-second readings of average signal strength (RMS) and
+  peak level per channel. It saves no audio. The two channels come from
+  the codec’s [mic array](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/sound/soc/codecs/cm710x.c#L1435).
+  Channel numbers do not establish physical microphone positions.
+* **Headphones.** Insert one plug, run `test-audio jack`, then
+  `test-audio headphones silent`. Check that only the headphone amplifier
+  comes on and it goes off when playback ends. Keep the headphones off
+  your ears for the first `test-audio headphones tones` test. Check the
+  two pitches and sides. Unplug, check the jack state, then repeat in
+  the other socket.
+* **Both streams.** Run `test-audio mic muted &` and start a silent
+  playback test while it runs. Check that the full eight seconds
+  arrive even after playback stops. Finish with `return-to-fastboot`.
+
+### Remaining audio checks
+
+Only one plug was available. The case where both sockets are occupied
+and one plug comes out remains untested. Keep default levels and route
+selection in the ALSA profiles and session manager.
 
 ## Wear sensor
 

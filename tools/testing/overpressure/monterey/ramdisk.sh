@@ -20,6 +20,14 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 tools=(return-to-fastboot check-speed display/show-eyes)
+if grep -qx CONFIG_SND_SOC_MONTEREY=m "$out/.config" && [[ ${3-} != --qemu ]]; then
+	root=$(realpath "${AUDIO_SYSROOT:?Set AUDIO_SYSROOT to the arm64 development sysroot}")
+	lib=$root/usr/lib/aarch64-linux-gnu
+	"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" --sysroot="$root" -B"$lib/" \
+		-I"$root/usr/include/aarch64-linux-gnu" -I"$root/usr/include" \
+		-Os -Wall -Wextra -Werror -s -static \
+		"$here/test-audio.c" -lm -o "$work/test-audio"
+fi
 if grep -qx CONFIG_MSM_GPUCC_8998=y "$out/.config" && [[ -n ${GPU_SYSROOT:-} ]]; then
 	root=$(realpath "$GPU_SYSROOT")
 	lib=$root/usr/lib/aarch64-linux-gnu
@@ -82,6 +90,27 @@ EOF_LIST
 	fi
 	if grep -qx CONFIG_ARM_SMMU=m "$out/.config"; then
 		echo "file /arm_smmu.ko $out/drivers/iommu/arm/arm-smmu/arm_smmu.ko 0644 0 0"
+	fi
+	if grep -qx CONFIG_SND_SOC_MONTEREY=m "$out/.config" && [[ ${3-} != --qemu ]]; then
+		fw=$(realpath "${AUDIO_FIRMWARE:?Set AUDIO_FIRMWARE to the private directory}")
+		echo "file /bin/test-audio $work/test-audio 0755 0 0"
+		echo "file /bin/load-audio $here/load-audio.sh 0755 0 0"
+		echo "file /pdr_interface.ko $out/drivers/soc/qcom/pdr_interface.ko 0644 0 0"
+		echo "file /apr.ko $out/drivers/soc/qcom/apr.ko 0644 0 0"
+		for module in snd-q6dsp-common q6core q6afe q6afe-dai q6adm \
+			q6routing q6asm q6asm-dai; do
+			echo "file /$module.ko $out/sound/soc/qcom/qdsp6/$module.ko 0644 0 0"
+		done
+		for mod in qcom/snd-soc-qcom-common codecs/cm7104 qcom/monterey; do
+			echo "file /${mod##*/}.ko $out/sound/soc/$mod.ko 0644 0 0"
+		done
+		for dir in /lib /lib/firmware /lib/firmware/qcom /lib/firmware/qcom/monterey; do
+			echo "dir $dir 0755 0 0"
+		done
+		for file in adsp.mdt adsp.b{00,01,02,03,04,05,06,08,09,11}; do
+			echo "file /lib/firmware/qcom/monterey/$file $fw/$file 0400 0 0"
+		done
+		echo "file /lib/firmware/CM710X.bin $fw/CM710X.bin 0400 0 0"
 	fi
 	if grep -qx CONFIG_ATH10K_SNOC=m "$out/.config"; then
 		echo "dir /radio 0755 0 0"

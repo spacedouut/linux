@@ -51,6 +51,39 @@ def check_memory(reference, board):
     print(f"All {len(required)} fixed 4.4 memory ranges covered without overlaps")
 
 
+def check_audio(board, enabled):
+    adsp = board.path_offset("/soc@0/remoteproc@17300000")
+    iommu = board.path_offset("/soc@0/iommu@5100000")
+    expected = b"okay\0" if enabled else b"disabled\0"
+    if prop(board, adsp, "status") != expected or prop(board, iommu, "status") != expected:
+        sys.exit("Unexpected audio processor state")
+    if not enabled:
+        return
+
+    region = board.node_offset_by_phandle(board.getprop(adsp, "memory-region").as_uint32())
+    if board.getprop(region, "reg") != struct.pack(">QQ", 0x89a00000, 0x1a00000):
+        sys.exit("Unexpected audio firmware memory")
+    codec = board.path_offset("/soc@0/spi@c179000/audio-codec@0")
+    control = board.path_offset("/soc@0/i2c@c1b6000/audio-codec@2c")
+    if board.getprop(codec, "cmedia,control") != board.getprop(control, "phandle"):
+        sys.exit("Wrong CM7104 control bus")
+    for name, pin, polarity in (("speaker", 54, 0), ("headphone", 51, 0),
+                                ("reset", 64, 1), ("enable", 53, 0)):
+        if struct.unpack(">III", board.getprop(codec, name + "-gpios"))[1:] != (pin, polarity):
+            sys.exit(f"Unexpected CM7104 {name} pin")
+    sound = board.path_offset("/sound")
+    tlmm = board.get_phandle(board.path_offset("/soc@0/pinctrl@3400000"))
+    if prop(board, sound, "hp-det-gpios") != struct.pack(">6I", tlmm, 43, 1, tlmm, 44, 1):
+        sys.exit("Unexpected headphone detectors")
+    for link, port, line in (("speaker", 16, 1), ("mic", 17, 0)):
+        cpu = board.path_offset(f"/sound/{link}-dai-link/cpu")
+        handle, dai = struct.unpack(">II", board.getprop(cpu, "sound-dai"))
+        node = board.subnode_offset(board.node_offset_by_phandle(handle), f"dai@{port:x}")
+        if dai != port or board.getprop(node, "qcom,sd-lines").as_uint32() != line:
+            sys.exit(f"Unexpected {link} data line")
+    print("Audio memory, codec, MI2S lines and both jack detectors match the PVT board")
+
+
 def check_radios(reference, board, enabled):
     soc = "/soc@0/"
     uart = board.path_offset(soc + "serial@c171000")
@@ -331,7 +364,10 @@ def main():
     parser.add_argument("--panels", action="store_true", help="expect native Samsung display")
     parser.add_argument("--gpu", action="store_true", help="expect native Adreno 540")
     parser.add_argument("--radios", action="store_true", help="expect the Samsung PVT WCN3990 test")
+    parser.add_argument("--audio", action="store_true", help="expect Samsung PVT audio")
     args = parser.parse_args()
+    if args.audio and (not args.pvt_sdc or args.radios or args.panels):
+        parser.error("Audio tests require the standalone --pvt-sdc board")
     if args.radios and (not args.pvt_sdc or args.panels):
         parser.error("Radio tests require the standalone --pvt-sdc board")
     if args.gpu and not args.panels:
@@ -348,6 +384,7 @@ def main():
         if reference.getprop(0, key) != board.getprop(0, key):
             sys.exit(f"{key} differs from the selected board")
     check_memory(reference, board)
+    check_audio(board, args.audio)
     check_radios(reference, board, args.radios)
     check_gpu(reference, board, args.gpu)
     check_display(board, args.panels)
