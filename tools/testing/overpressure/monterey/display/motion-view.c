@@ -23,6 +23,9 @@
 #define GOLD 0xffefa944
 #define TEAL 0xff32bcb1
 #define BLACK 0xff000000
+#define LINES 1624
+#define LINE_COUNT 0xb0
+#define MARGIN 300
 
 struct sample {
 	int32_t a[3], g[3];
@@ -100,26 +103,75 @@ static void update(struct rotation *q, struct vec rate, struct vec a, struct vec
 	q->v = scale(q->v, 1 / norm);
 }
 
+/* The handoff buffer is live. Change only the middle rows while both
+ * panels are scanning the outer rows. Treat the end and start of two
+ * adjacent scans as one opportunity to draw the next picture.
+ */
+static int read_scan(volatile uint32_t *left, uint32_t *frame, int *line)
+{
+	volatile uint32_t *right = left + (INTF2 - INTF1) / 4;
+	uint32_t f = left[FRAMES / 4];
+	int a = left[LINE_COUNT / 4], b = right[LINE_COUNT / 4];
+
+	if (f != right[FRAMES / 4] || f != left[FRAMES / 4] ||
+	    a < 0 || a > LINES || b < 0 || b > LINES || abs(a - b) > 4)
+		return 0;
+	if (a > LINES / 2) {
+		a -= LINES;
+		f++;
+	}
+	*frame = f;
+	*line = a;
+	return 1;
+}
+
+static int window(volatile uint32_t *left, uint32_t *frame, int *line)
+{
+	/* The counters can roll over between two MMIO reads. */
+	return read_scan(left, frame, line) || read_scan(left, frame, line);
+}
+
+static uint32_t edge(uint32_t color, double coverage)
+{
+	uint32_t out = BLACK;
+	int i;
+
+	for (i = 0; i < 24; i += 8)
+		out |= (uint32_t)(((color >> i) & 255) * coverage) << i;
+	return out;
+}
+
 /* An amber center and a sparse horizon. Draw at infinity in both eyes. */
 static void mark(struct rotation q, struct vec world, int radius, uint32_t color)
 {
 	struct vec p = eye(q, world);
+	double cx, cy, outer = radius + 0.5;
 	int x, y, i, j;
 
 	if (p.z > -0.2)
 		return;
-	x = WIDTH / 2 - lround(730 * p.x / p.z);
-	y = HEIGHT / 2 + lround(730 * p.y / p.z);
-	if (x < radius || x >= WIDTH - radius || y < radius || y >= HEIGHT - radius)
+	cx = WIDTH / 2 - 730 * p.x / p.z;
+	cy = HEIGHT / 2 + 730 * p.y / p.z;
+	x = lround(cx);
+	y = lround(cy);
+	if (x < radius || x >= WIDTH - radius ||
+	    y < MARGIN + radius || y >= HEIGHT - MARGIN - radius)
 		return;
 	for (j = -radius; j <= radius; j++) {
 		int off = (y + j) * WIDTH * 2 + x;
+		double dy = y + j - cy;
 
 		for (i = -radius; i <= radius; i++) {
-			if (i*i + j*j > radius*radius)
+			double dx = x + i - cx;
+			double r2 = dx * dx + dy * dy;
+			uint32_t rgb = color;
+
+			if (r2 >= outer * outer)
 				continue;
-			screen[off + i] = color;
-			screen[off + i + WIDTH] = color;
+			if (color != BLACK && r2 > (outer - 1) * (outer - 1))
+				rgb = edge(color, outer - sqrt(r2));
+			screen[off + i] = rgb;
+			screen[off + i + WIDTH] = rgb;
 		}
 	}
 }
@@ -144,9 +196,29 @@ static int simulate(void)
 	struct vec zero = {};
 	int i, j;
 
+	uint32_t counters[(INTF2 - INTF1 + LINE_COUNT) / 4 + 1] = {};
+	uint32_t *right = counters + (INTF2 - INTF1) / 4;
+	uint32_t frame;
+	int line, center = WIDTH * HEIGHT + WIDTH / 2;
+
+	counters[LINE_COUNT / 4] = right[LINE_COUNT / 4] = LINES - 50;
+	if (!window(counters, &frame, &line) || frame != 1 || line != -50)
+		return 1;
+	counters[FRAMES / 4] = right[FRAMES / 4] = 1;
+	counters[LINE_COUNT / 4] = right[LINE_COUNT / 4] = 50;
+	if (!window(counters, &frame, &line) || frame != 1 || line != 50)
+		return 1;
+	right[LINE_COUNT / 4] = 500;
+	if (window(counters, &frame, &line))
+		return 1;
+
 	screen = calloc(PIXELS, sizeof(*screen));
 	if (!screen)
 		return 1;
+	draw(identity, 0);
+	if (screen[center] != GOLD || screen[center + WIDTH] != GOLD)
+		return 1;
+	draw(identity, 1);
 	for (i = 0; i < 3; i++) {
 		struct rotation q = identity;
 
@@ -182,7 +254,10 @@ static int64_t now(void)
 static int run(int view, const char *wear)
 {
 	struct rotation q = identity, drawn = identity;
-	struct vec sum = {}, bias = {}, up = {}, peak = {};
+	struct vec sum = {}, bias = {}, up = {}, rate = {};
+	volatile uint32_t *timing = NULL;
+	uint32_t previous = 0;
+	int missed = 0, late = 0, longest = 0;
 	struct pollfd fd = { .fd = STDIN_FILENO, .events = POLLIN };
 	struct sample samples[64];
 	int64_t first = 0, last = 0, next = 0, worst = 0, deadline;
@@ -196,7 +271,7 @@ static int run(int view, const char *wear)
 		if (!file || fscanf(file, "%lf %lf %lf", &bias.x, &bias.y, &bias.z) != 3)
 			return 1;
 		fclose(file);
-		screen = boot_display();
+		screen = boot_display(&timing);
 		if (!screen)
 			return 1;
 	}
@@ -250,32 +325,56 @@ static int run(int view, const char *wear)
 				}
 				used = 0;
 			}
-			update(&q, add(g, scale(bias, -1)), a, up, dt / 1e9);
-			peak.x = fmax(peak.x, fabs(q.v.x));
-			peak.y = fmax(peak.y, fabs(q.v.y));
-			peak.z = fmax(peak.z, fabs(q.v.z));
+			g = add(g, scale(bias, -1));
+			update(&q, g, a, up, dt / 1e9);
+			rate = add(scale(rate, 0.75), scale(g, 0.25));
 		}
 		if (view && last - first >= NS && last >= next) {
+			struct rotation pose = q;
+			uint32_t frame, end;
+			int line, finish;
+
 			if (!matches(wear, "1\n", 2))
 				break;
-			if (frames)
-				draw(drawn, 1);
-			draw(q, 0);
-			drawn = q;
-			frames++;
-			next = last + NS / 75;
+			if (window(timing, &frame, &line) && line > -245 && line < 65 &&
+			    (!frames || frame != previous)) {
+				/* Predict only the displayed pose to mid-refresh. */
+				double dt = (0.5 - (double)line / LINES) / 72;
+
+				update(&pose, rate, (struct vec){}, up, dt);
+				if (frames) {
+					missed += frame - previous - 1;
+					draw(drawn, 1);
+				}
+				draw(pose, 0);
+				__sync_synchronize();
+				if (!window(timing, &end, &finish) || end != frame ||
+				    finish > MARGIN - 50) {
+					late++;
+				} else if (finish - line > longest) {
+					longest = finish - line;
+				}
+				drawn = pose;
+				previous = frame;
+				frames++;
+				next = last + NS / 110;
+			}
 		}
 		if (last - first >= duration * NS)
 			break;
 	}
 	printf("%d samples in %.3fs, %.1f Hz, %d gaps, longest interval %.3f ms\n",
 	       count, (last - first) / 1e9, (count - 1) * 1e9 / (last - first), gaps, worst / 1e6);
-	printf("%d draws, peak rotation components %.3f %.3f %.3f, final angle %.2f deg\n",
-	       frames, peak.x, peak.y, peak.z, 2 * atan2(sqrt(dot(q.v, q.v)), fabs(q.w)) * 180 / M_PI);
+	if (view)
+		printf("%d draws, %d missed refreshes, %d late draws, max on-time draw %d lines\n",
+		       frames, missed, late, longest);
+	else
+		printf("Still drift %.2f deg\n",
+		       2 * atan2(sqrt(dot(q.v, q.v)), fabs(q.w)) * 180 / M_PI);
 	if (stopped || count < 2 || (count - 1) * NS < 950 * (last - first))
 		return 1;
 	if (view)
-		return !frames;
+		return !frames || late || missed;
 	if (last - first < duration * NS || dot(q.v, q.v) > 0.0003)
 		return 1;
 	file = fopen(ZERO, "w");

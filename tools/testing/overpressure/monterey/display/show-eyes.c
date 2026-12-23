@@ -65,7 +65,7 @@ int main(int argc, char **argv)
 		image[i] = 0xff000000 | (black ? 0 : pixel(x, y, eye));
 	}
 
-	fb = boot_display();
+	fb = boot_display(NULL);
 	if (!fb)
 		return 1;
 	if (black) {

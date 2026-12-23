@@ -49,7 +49,7 @@ static int pipe_matches(volatile uint32_t *pipe, int right)
 	       pipe[0x38 / 4] == 0x80006000;
 }
 
-static int live(int fd)
+static int live(int fd, volatile uint32_t **timing)
 {
 	volatile uint32_t *a = map(fd, VIG0, 4096, PROT_READ);
 	volatile uint32_t *b = map(fd, VIG1, 4096, PROT_READ);
@@ -60,6 +60,8 @@ static int live(int fd)
 
 	if (!pipe_matches(a, 0) || !pipe_matches(b, 1) || *left != 1 || *right != 1)
 		return 0;
+	if (timing)
+		*timing = left;
 	l = left[FRAMES / 4];
 	r = right[FRAMES / 4];
 	sleep(1);
@@ -69,7 +71,7 @@ static int live(int fd)
 	return l >= 70 && l <= 75 && r >= 70 && r <= 75;
 }
 
-static volatile uint32_t *boot_display(void)
+static volatile uint32_t *boot_display(volatile uint32_t **timing)
 {
 	static const char model[] = "Oculus Quest (PVT, Samsung)";
 	static const uint8_t range[16] = { [4] = 0x9d, [5] = 0x40, [12] = 2, [13] = 0x40 };
@@ -89,7 +91,7 @@ static volatile uint32_t *boot_display(void)
 		puts("Display memory unavailable or already in use");
 		return NULL;
 	}
-	if (!live(fd)) {
+	if (!live(fd, timing)) {
 		puts("No matching active display");
 		return NULL;
 	}
