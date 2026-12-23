@@ -38,6 +38,13 @@ if grep -qx CONFIG_SND_SOC_MONTEREY=m "$out/.config" && [[ ${3-} != --qemu ]]; t
 			-o "$work/iio_event_monitor"
 	fi
 fi
+if grep -qx CONFIG_OCULUS_SYNCBOSS=m "$out/.config" && [[ -n ${AUDIO_SYSROOT:-} ]]; then
+	root=$(realpath "$AUDIO_SYSROOT")
+	"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" --sysroot="$root" \
+		-B"$root/usr/lib/aarch64-linux-gnu/" -I"$root/usr/include/aarch64-linux-gnu" \
+		-I"$root/usr/include" -O2 -Wall -Werror -s -static \
+		"$here/display/motion-view.c" -lm -o "$work/motion-view"
+fi
 if grep -qx CONFIG_MSM_GPUCC_8998=y "$out/.config" && [[ -n ${GPU_SYSROOT:-} ]]; then
 	root=$(realpath "$GPU_SYSROOT")
 	lib=$root/usr/lib/aarch64-linux-gnu
@@ -123,6 +130,10 @@ EOF_LIST
 		echo "file /lib/firmware/CM710X.bin $fw/CM710X.bin 0400 0 0"
 	fi
 	if grep -qx CONFIG_OCULUS_SYNCBOSS=m "$out/.config"; then
+		if [[ -x $work/motion-view ]]; then
+			echo "file /bin/motion-view $work/motion-view 0755 0 0"
+			echo "file /bin/test-motion $here/test-motion 0755 0 0"
+		fi
 		module=$out/drivers/iio/imu/oculus-syncboss.ko
 		echo "file /oculus-syncboss.ko $module 0644 0 0"
 		if [[ ${3-} != --qemu ]]; then

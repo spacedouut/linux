@@ -1,0 +1,43 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Collect the six motion channels and their common sample timestamp.
+set -eu
+
+case "${1-}" in
+--simulate) exec motion-view --simulate ;;
+--still|--view) ;;
+*) echo "Usage: test-motion --still | --view | --simulate" >&2; exit 2 ;;
+esac
+
+imu=
+wear=
+for d in /sys/bus/iio/devices/iio:device*; do
+	case "$(cat "$d/name")" in
+	syncboss-imu) imu=$d ;;
+	syncboss) wear=$d/in_proximity_raw ;;
+	esac
+done
+[ -n "$imu" ] && [ -n "$wear" ] || { echo 'Load oculus-syncboss.ko first' >&2; exit 1; }
+if [ "$1" = --view ]; then
+	[ -s /run/gyro-zero ] || { echo 'Run test-motion --still first' >&2; exit 1; }
+	echo "Waiting for the headset to be worn"
+	tries=0
+	while [ "$(cat "$wear")" != 1 ]; do
+		tries=$((tries + 1))
+		[ "$tries" -lt 20 ] || exit 1
+		sleep 1
+	done
+else
+	mkdir -p /run
+	rm -f /run/gyro-zero
+fi
+
+cd "$imu"
+[ "$(cat buffer/enable)" = 0 ] || { echo 'Motion sensor already in use' >&2; exit 1; }
+for axis in accel_x accel_y accel_z anglvel_x anglvel_y anglvel_z timestamp; do
+	echo 1 >"scan_elements/in_${axis}_en"
+done
+echo 1024 >buffer/length
+echo 1 >buffer/enable
+trap 'echo 0 >buffer/enable' EXIT
+motion-view "$1" "$wear" <"/dev/${imu##*/}"

@@ -43,6 +43,9 @@ if [ -x /test-usb ]; then
 	if [ -f /oculus-syncboss.ko ]; then
 		insmod /oculus-syncboss.ko || fail "SyncBoss module"
 		echo "Monterey SyncBoss module loaded"
+		if [ -x /bin/test-motion ]; then
+			test-motion --simulate || fail "motion test"
+		fi
 	fi
 	if [ -x /bin/load-radio ]; then
 		load-radio bt || fail "Bluetooth modules"
