@@ -146,8 +146,13 @@ These tests used temporary boots with internal storage disabled.
   shutdown of both radios. There were no key timeouts or memory faults.
 * **Bluetooth** used the test headset’s own address. Disabling the serial
   sleep handshake on both ends kept the controller responsive after idle.
-  Check idle power use and pair a real accessory before calling it ready.
-  Touch controllers require separate tests.
+  On test43, a Samsung PVT headset [paired with a Logitech MX Mechanical
+  Mini](#pair-a-bluetooth-keyboard) over Bluetooth Low Energy. Linux saw
+  64 Space presses and 64 releases. Switching Bluetooth off disconnected
+  the keyboard but kept the pairing. Once Bluetooth was on and the keyboard
+  woke up, it reconnected without a command or another code. Three more
+  taps gave exactly three presses and three releases. Idle power use and
+  Touch controllers still need separate tests.
 * **Both together** on test39 saw 38 Wi-Fi access points and 350 Bluetooth
   Low Energy reports in the first scan. After three Bluetooth power cycles
   and three Wi-Fi interface cycles, the next scan saw 36 and 295. Reports
@@ -225,9 +230,11 @@ it, so choose an unused slot on a multi-device keyboard.
 1. Run `start-bluetooth` at the USB prompt. Run `bluetoothctl --agent DisplayOnly`
    and enter `power on`, `default-agent` and `scan le`. Check the headset
    address privately against the one used to build the image.
-2. Put the keyboard into pairing mode. Wait for its name, then enter
-   `pair ADDRESS` using the matching device address. Type the displayed
-   digits on the **keyboard** and press Enter. Keep the code private.
+2. Put the keyboard into pairing mode. Wait for its name (the MX Mechanical
+   Mini showed up as `MX MCHNCL M`), then enter `pair ADDRESS` using the
+   matching device address. Type the displayed digits on the **keyboard**
+   and press Enter. Keep the code private. If it expires, start pairing
+   again and use the new code.
 3. Enter `scan off`, then `info ADDRESS`. Check that the keyboard is paired,
    bonded and connected. Use `trust ADDRESS` for that keyboard only.
    Check that a new keyboard appears in `/proc/bus/input/devices`.
