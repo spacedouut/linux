@@ -8,13 +8,19 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
+#include <linux/unaligned.h>
 
 #define MONTEREY_CAMERAS	4
 #define MONTEREY_MCLK		24000000
 #define SB_CAMERA_PROBE		40
 #define SB_CAMERA_RELEASE	41
+#define SB_CAMERA_READ		51
 #define SB_CAMERA_MASK		70
+#define SB_CAMERA_VALUE		72
 #define SB_STATUS		125
+
+#define OV7251_CHIP_ID_REG	0x300a
+#define OV7251_CHIP_ID		0x7750
 
 struct monterey_cameras {
 	struct device *dev;
@@ -35,7 +41,8 @@ static int monterey_power_on(struct monterey_cameras *cams)
 	if (ret)
 		goto disable_supplies;
 
-	usleep_range(2000, 3000);
+	/* The stock driver waits 1 ms for each of eight clock votes. */
+	usleep_range(8000, 10000);
 	return 0;
 
 disable_supplies:
@@ -50,6 +57,34 @@ static void monterey_power_off(struct monterey_cameras *cams)
 	regulator_bulk_disable(ARRAY_SIZE(cams->supplies), cams->supplies);
 }
 
+static int monterey_read(struct monterey_cameras *cams, u8 index, u16 reg, u8 *value)
+{
+	u8 request[3] = { index };
+
+	put_unaligned_le16(reg, request + 1);
+	return oculus_syncboss_command(cams->dev->parent, SB_CAMERA_READ,
+				       request, sizeof(request), SB_CAMERA_VALUE, value, 1);
+}
+
+static int monterey_check_ids(struct monterey_cameras *cams)
+{
+	u8 id[2];
+	int i, j, ret;
+
+	for (i = 0; i < MONTEREY_CAMERAS; i++) {
+		for (j = 0; j < ARRAY_SIZE(id); j++) {
+			ret = monterey_read(cams, i, OV7251_CHIP_ID_REG + j, &id[j]);
+			if (ret)
+				return ret;
+		}
+		if (get_unaligned_be16(id) != OV7251_CHIP_ID) {
+			dev_err(cams->dev, "Unexpected chip ID on sensor %d\n", i);
+			return -ENODEV;
+		}
+	}
+	return 0;
+}
+
 static int monterey_detect(struct monterey_cameras *cams)
 {
 	struct device *hub = cams->dev->parent;
@@ -62,6 +97,8 @@ static int monterey_detect(struct monterey_cameras *cams)
 		return ret;
 	ret = oculus_syncboss_command(hub, SB_CAMERA_PROBE, NULL, 0,
 				      SB_CAMERA_MASK, &mask, sizeof(mask));
+	if (!ret && mask == GENMASK(MONTEREY_CAMERAS - 1, 0))
+		ret = monterey_check_ids(cams);
 	release = oculus_syncboss_command(hub, SB_CAMERA_RELEASE, NULL, 0,
 					  SB_STATUS, &status, sizeof(status));
 	monterey_power_off(cams);
@@ -72,7 +109,7 @@ static int monterey_detect(struct monterey_cameras *cams)
 		return dev_err_probe(cams->dev, release ?: -EIO, "Camera release failed\n");
 	if (mask != GENMASK(MONTEREY_CAMERAS - 1, 0))
 		return dev_err_probe(cams->dev, -ENODEV, "Camera mask %#x\n", mask);
-	dev_info(cams->dev, "Found four tracking cameras (mask %#x)\n", mask);
+	dev_info(cams->dev, "Found four OV7251 tracking sensors\n");
 	return 0;
 }
 
@@ -89,6 +126,7 @@ static int monterey_probe(struct platform_device *pdev)
 	cams->dev = dev;
 	cams->supplies[0].supply = "dovdd";
 	cams->supplies[1].supply = "avdd";
+	cams->supplies[1].init_load_uA = 80000;
 	cams->supplies[2].supply = "dvdd";
 	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(cams->supplies), cams->supplies);
 	if (ret)
