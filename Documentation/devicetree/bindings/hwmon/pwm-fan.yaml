@@ -20,6 +20,15 @@ properties:
     items:
       maximum: 255
 
+  fan-failsafe-rpm:
+    description:
+      Minimum reliable tachometer speed for an always-running fan with
+      active cooling maps. Run at the highest cooling level on loss of
+      feedback, including a missing temperature sensor. Use a nonzero
+      first cooling level and a single tachometer.
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 1
+
   fan-supply:
     description: Phandle to the regulator that provides power to the fan.
 
@@ -69,6 +78,9 @@ properties:
 required:
   - compatible
   - pwms
+
+dependencies:
+  fan-failsafe-rpm: [interrupts, cooling-levels, "#cooling-cells"]
 
 additionalProperties: false
 

@@ -19,8 +19,10 @@
 #include <linux/sysfs.h>
 #include <linux/thermal.h>
 #include <linux/timer.h>
+#include <linux/workqueue.h>
 
 #define MAX_PWM 255
+#define PWM_FAN_GOOD_SAMPLES 5
 
 struct pwm_fan_tach {
 	int irq;
@@ -58,6 +60,13 @@ struct pwm_fan_ctx {
 	unsigned int *pwm_fan_cooling_levels;
 	struct thermal_cooling_device *cdev;
 
+	struct thermal_of_monitor *monitor;
+	struct work_struct check;
+	u32 failsafe_rpm;
+	unsigned int requested;
+	unsigned int good_samples;
+	bool suspended;
+
 	struct hwmon_chip_info info;
 	struct hwmon_channel_info fan_channel;
 
@@ -89,11 +98,13 @@ static void sample_timer(struct timer_list *t)
 
 			pulses = atomic_read(&tach->pulses);
 			atomic_sub(pulses, &tach->pulses);
-			tach->rpm = (unsigned int)(pulses * 1000 * 60) /
-				(ctx->pulses_per_revolution[i] * delta);
+			WRITE_ONCE(tach->rpm, (unsigned int)(pulses * 1000 * 60) /
+				   (ctx->pulses_per_revolution[i] * delta));
 		}
 
 		ctx->sample_start = ktime_get();
+		if (ctx->monitor)
+			queue_work(system_freezable_wq, &ctx->check);
 	}
 
 	mod_timer(&ctx->rpm_timer, jiffies + HZ);
@@ -234,7 +245,7 @@ static int  __set_pwm(struct pwm_fan_ctx *ctx, unsigned long pwm)
 		ret = pwm_fan_power_off(ctx, false);
 	}
 	if (!ret)
-		ctx->pwm_value = pwm;
+		WRITE_ONCE(ctx->pwm_value, pwm);
 
 	return ret;
 }
@@ -346,7 +357,7 @@ static int pwm_fan_read(struct device *dev, enum hwmon_sensor_types type,
 	case hwmon_pwm:
 		switch (attr) {
 		case hwmon_pwm_input:
-			*val = ctx->pwm_value;
+			*val = READ_ONCE(ctx->pwm_value);
 			return 0;
 		case hwmon_pwm_enable:
 			*val = ctx->enable_mode;
@@ -354,7 +365,7 @@ static int pwm_fan_read(struct device *dev, enum hwmon_sensor_types type,
 		}
 		return -EOPNOTSUPP;
 	case hwmon_fan:
-		*val = ctx->tachs[channel].rpm;
+		*val = READ_ONCE(ctx->tachs[channel].rpm);
 		return 0;
 
 	default:
@@ -366,9 +377,11 @@ static umode_t pwm_fan_is_visible(const void *data,
 				  enum hwmon_sensor_types type,
 				  u32 attr, int channel)
 {
+	const struct pwm_fan_ctx *ctx = data;
+
 	switch (type) {
 	case hwmon_pwm:
-		return 0644;
+		return ctx->failsafe_rpm ? 0444 : 0644;
 
 	case hwmon_fan:
 		return 0444;
@@ -383,6 +396,67 @@ static const struct hwmon_ops pwm_fan_hwmon_ops = {
 	.read = pwm_fan_read,
 	.write = pwm_fan_write,
 };
+
+/*
+ * Keep the governor's request separate from the applied state. The
+ * governor may not repeat a request when a failed sensor recovers.
+ */
+static int pwm_fan_apply_state(struct pwm_fan_ctx *ctx, unsigned int state)
+{
+	int ret;
+
+	lockdep_assert_held(&ctx->lock);
+	if (ctx->enabled && ctx->pwm_fan_state == state)
+		return 0;
+
+	ret = __set_pwm(ctx, ctx->pwm_fan_cooling_levels[state]);
+	if (ret) {
+		ctx->good_samples = 0;
+		dev_err_ratelimited(ctx->dev, "Failed to set fan speed: %d\n", ret);
+		return ret;
+	}
+
+	WRITE_ONCE(ctx->pwm_fan_state, state);
+	return 0;
+}
+
+static void pwm_fan_check(struct work_struct *work)
+{
+	struct pwm_fan_ctx *ctx = container_of(work, struct pwm_fan_ctx, check);
+	unsigned int target = ctx->pwm_fan_max_state;
+	bool recovering, good;
+
+	/* Thermal callbacks take the zone lock before the fan lock. */
+	scoped_guard(mutex, &ctx->lock)
+		recovering = ctx->good_samples < PWM_FAN_GOOD_SAMPLES;
+
+	good = READ_ONCE(ctx->tachs[0].rpm) >= ctx->failsafe_rpm &&
+	       !thermal_of_monitor_check(ctx->monitor, 0, recovering);
+
+	guard(mutex)(&ctx->lock);
+	if (ctx->suspended)
+		return;
+
+	if (!good || ctx->requested == target)
+		ctx->good_samples = 0;
+	else if (recovering)
+		ctx->good_samples++;
+
+	if (ctx->good_samples == PWM_FAN_GOOD_SAMPLES)
+		target = ctx->requested;
+
+	if (pwm_fan_apply_state(ctx, target) && target != ctx->pwm_fan_max_state)
+		pwm_fan_apply_state(ctx, ctx->pwm_fan_max_state);
+}
+
+static void pwm_fan_stop_check(void *data)
+{
+	struct pwm_fan_ctx *ctx = data;
+
+	timer_shutdown_sync(&ctx->rpm_timer);
+	if (ctx->monitor)
+		cancel_work_sync(&ctx->check);
+}
 
 /* thermal cooling device callbacks */
 static int pwm_fan_get_max_state(struct thermal_cooling_device *cdev,
@@ -406,7 +480,7 @@ static int pwm_fan_get_cur_state(struct thermal_cooling_device *cdev,
 	if (!ctx)
 		return -EINVAL;
 
-	*state = ctx->pwm_fan_state;
+	*state = READ_ONCE(ctx->pwm_fan_state);
 
 	return 0;
 }
@@ -419,6 +493,18 @@ pwm_fan_set_cur_state(struct thermal_cooling_device *cdev, unsigned long state)
 
 	if (!ctx || (state > ctx->pwm_fan_max_state))
 		return -EINVAL;
+
+	if (ctx->failsafe_rpm) {
+		guard(mutex)(&ctx->lock);
+		ctx->requested = state;
+		if (ctx->suspended)
+			return 0;
+		if (state == ctx->pwm_fan_max_state)
+			ctx->good_samples = 0;
+		else if (ctx->good_samples < PWM_FAN_GOOD_SAMPLES)
+			return 0;
+		return pwm_fan_apply_state(ctx, state);
+	}
 
 	if (state == ctx->pwm_fan_state)
 		return 0;
@@ -483,7 +569,6 @@ static void pwm_fan_cleanup(void *__ctx)
 {
 	struct pwm_fan_ctx *ctx = __ctx;
 
-	timer_delete_sync(&ctx->rpm_timer);
 	if (ctx->pwm_shutdown) {
 		ctx->enable_mode = pwm_enable_reg_enable;
 		__set_pwm(ctx, ctx->pwm_shutdown);
@@ -647,11 +732,14 @@ static int pwm_fan_probe(struct platform_device *pdev)
 			i, tach->irq, ctx->pulses_per_revolution[i]);
 	}
 
-	if (ctx->tach_count > 0) {
-		ctx->sample_start = ktime_get();
-		mod_timer(&ctx->rpm_timer, jiffies + HZ);
-
+	if (ctx->tach_count > 0)
 		channels[1] = &ctx->fan_channel;
+
+	if (device_property_present(dev, "fan-failsafe-rpm")) {
+		ret = device_property_read_u32(dev, "fan-failsafe-rpm", &ctx->failsafe_rpm);
+		if (ret || !ctx->failsafe_rpm || ctx->tach_count != 1 ||
+		    !ctx->pwm_fan_max_state || !ctx->pwm_fan_cooling_levels[0])
+			return dev_err_probe(dev, -EINVAL, "Invalid fan protection settings\n");
 	}
 
 	ret = device_property_read_u32(dev, "fan-shutdown-percent",
@@ -697,6 +785,26 @@ static int pwm_fan_probe(struct platform_device *pdev)
 		ctx->cdev = cdev;
 	}
 
+	if (ctx->failsafe_rpm) {
+		struct thermal_of_monitor *monitor;
+
+		monitor = devm_thermal_of_monitor_register(dev, ctx->cdev);
+		if (IS_ERR(monitor)) {
+			dev_warn(dev, "No active cooling maps, keeping maximum speed\n");
+		} else {
+			ctx->monitor = monitor;
+			INIT_WORK(&ctx->check, pwm_fan_check);
+		}
+	}
+
+	if (ctx->tach_count) {
+		ret = devm_add_action_or_reset(dev, pwm_fan_stop_check, ctx);
+		if (ret)
+			return ret;
+		ctx->sample_start = ktime_get();
+		mod_timer(&ctx->rpm_timer, jiffies + HZ);
+	}
+
 	return 0;
 }
 
@@ -704,19 +812,34 @@ static void pwm_fan_shutdown(struct platform_device *pdev)
 {
 	struct pwm_fan_ctx *ctx = platform_get_drvdata(pdev);
 
+	pwm_fan_stop_check(ctx);
 	pwm_fan_cleanup(ctx);
 }
 
 static int pwm_fan_suspend(struct device *dev)
 {
 	struct pwm_fan_ctx *ctx = dev_get_drvdata(dev);
+	int ret;
 
-	return pwm_fan_power_off(ctx, true);
+	guard(mutex)(&ctx->lock);
+	ret = pwm_fan_power_off(ctx, true);
+	if (!ret && ctx->monitor) {
+		ctx->suspended = true;
+		ctx->good_samples = 0;
+	}
+
+	return ret;
 }
 
 static int pwm_fan_resume(struct device *dev)
 {
 	struct pwm_fan_ctx *ctx = dev_get_drvdata(dev);
+
+	if (ctx->monitor) {
+		guard(mutex)(&ctx->lock);
+		ctx->suspended = false;
+		return pwm_fan_apply_state(ctx, ctx->pwm_fan_max_state);
+	}
 
 	return set_pwm(ctx, ctx->pwm_value);
 }

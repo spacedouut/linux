@@ -256,10 +256,31 @@ static void dpu_hw_dp_phy_intf_sel(struct dpu_hw_mdp *mdp,
 	DPU_REG_WRITE(c, MDP_DP_PHY_INTF_SEL, sel);
 }
 
+static void dpu_hw_setup_split_pipe_3_0(struct dpu_hw_mdp *mdp,
+				      struct split_pipe_cfg *cfg)
+{
+	u32 sel;
+
+	/*
+	 * On MSM8998 the two dedicated DSI interfaces lose their routing
+	 * on MDSS reset. Each interface occupies one byte in DISP_INTF_SEL.
+	 */
+	sel = DPU_REG_READ(&mdp->hw, DISP_INTF_SEL);
+	sel &= ~GENMASK(23, 8);
+	sel |= FIELD_PREP(GENMASK(15, 8), INTF_DSI) |
+	       FIELD_PREP(GENMASK(23, 16), INTF_DSI);
+	DPU_REG_WRITE(&mdp->hw, DISP_INTF_SEL, sel);
+
+	dpu_hw_setup_split_pipe(mdp, cfg);
+}
+
 static void _setup_mdp_ops(struct dpu_hw_mdp_ops *ops,
 			   const struct dpu_mdss_version *mdss_rev)
 {
-	ops->setup_split_pipe = dpu_hw_setup_split_pipe;
+	if (mdss_rev->core_major_ver == 3 && !mdss_rev->core_minor_ver)
+		ops->setup_split_pipe = dpu_hw_setup_split_pipe_3_0;
+	else
+		ops->setup_split_pipe = dpu_hw_setup_split_pipe;
 	ops->setup_clk_force_ctrl = dpu_hw_setup_clk_force_ctrl;
 	ops->get_danger_status = dpu_hw_get_danger_status;
 
