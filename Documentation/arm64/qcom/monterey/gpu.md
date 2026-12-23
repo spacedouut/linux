@@ -1,10 +1,72 @@
 # Quest 1 graphics
 
-The Adreno 540 on the Samsung PVT headset drew **71.5 to 71.6 new picture pairs
-per second** in three eight-second tests. This is a simple moving ball at
-1440 × 1600 per eye. A game will have much more work to do.
+The Adreno 540 on the Samsung PVT Quest now changes speed automatically
+from **180 to 710 MHz**. Linux runs the clock and voltage controls as soon
+as the graphics driver loads. The test image supplies the drawing program.
 
-## Hardware rendering
+## Automatic speed and cooling
+
+On the [test33 RAM boot](pvt-sdc-gpu-speed.txt), occasional drawing ran at
+180 MHz. Five seconds of continuous drawing took the GPU to 710 MHz.
+The clock dropped back to 180 MHz when the work eased. The color checks
+passed before and after the load, then the GPU went to sleep.
+
+In a separate run we changed the speed limit one step at a time while
+the GPU was busy. The graphics clock matched all eight requests.
+The voltage readings below came from the regulator driver on this headset.
+They can vary with the chip and conditions.
+
+| GPU clock (MHz, rounded) | Supply (mV) |
+| ---: | ---: |
+| 180 | 608 |
+| 257 | 612 |
+| 342 | 624 |
+| 414 | 680 |
+| 515 | 764 |
+| 596 | 828 |
+| 670 | 876 |
+| 710 | 908 |
+
+Either GPU sensor can ask Linux to slow down at 75 °C. We tested them
+one at a time by temporarily lowering the threshold to 25 °C while the
+headset was cool. Test32 exposed a rounding error when the GPU asked for
+a boost during cooling. Linux converted 596,000,097 Hz to 596,001 kHz,
+then rounded up again to 670 MHz. Test33 [rounds down at the upper
+limit](../../../../drivers/devfreq/devfreq.c). All 15 samples per sensor
+stayed within the requested limits of 670 or 596 MHz. We restored both
+thresholds to 75 °C and verified the 710 MHz maximum returned. These short
+tests leave sustained performance at high temperatures unmeasured.
+
+With both panels on, test33 completed **575 paired swaps in 8.014 seconds**
+at 1440 × 1600 per eye. Each display refreshed 577 times. The GPU clock
+read 180 MHz during one sample. Both panels and the graphics supply
+switched off afterward. Linux counted 80 speed changes across all the
+tests on that boot, with no GPU faults, display underruns or clock
+transition warnings. The moving ball is a light workload for this GPU.
+
+### How Linux picks the voltage
+
+The [graphics voltage driver](../../../../drivers/pmdomain/qcom/cpr3-gfx.c)
+uses calibration stored in the chip. It adjusts the supply as the GPU
+runs and changes the memory setting when crossing 414 MHz. The board
+keeps the 4.4 limit of 1,052 mV. The GPU power switch still controls
+when that supply turns on and off.
+
+The driver and [clock table](../../../../arch/arm64/boot/dts/qcom/msm8998-gfx-cpr.dtsi)
+come from the [Qualcomm series used for CPU speed control](https://lore.kernel.org/all/20261219-cpr3-gfx-v16-0-34de6f321794@oss.qualcomm.com/).
+Only the experimental Samsung PVT GPU board includes the table.
+The [build check](../../../../tools/testing/overpressure/monterey/check-board.py)
+compares every graphics clock and both power levels with the 4.4 clock
+controller table. That table includes 180 MHz. The old graphics driver
+used 257 MHz as its lowest active speed.
+
+We first tested 180 through 342 MHz in test31. The first drawing check
+failed in QEMU and on the Quest because the test released a buffer too
+early. We corrected the program and copied it into RAM for the retest.
+Test32 and test33 include the corrected program. All three boots returned
+to fastboot with the same boot slots.
+
+## First hardware rendering at 257 MHz
 
 Test28 loaded the firmware, then crashed in `a7xx_reset_memstore()` when
 Mesa created a queue. The shared driver tried to clear a timestamp in
@@ -53,11 +115,11 @@ clock controller and its memory controller all attached to their drivers.
 Linux created `/dev/dri/card0` and `/dev/dri/renderD128`. The graphics
 power domains were off. All three runs returned to fastboot with the same boot slots.
 
-The [GPU board](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-sdc-gpu.dts)
-only allows 257 MHz, the lowest speed in the Linux table. The graphics
+In test27 the [GPU board](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-sdc-gpu.dts)
+only allowed 257 MHz, the lowest speed in the Linux table. The graphics
 supply on PM8005 S1 reported 716 mV. Test27 fixed a cooling registration error from
-test26. Linux now lists `devfreq-5000000.gpu` with one state. It can't
-slow the GPU further. Check voltage control before adding speeds.
+test26. Linux listed `devfreq-5000000.gpu` with one state. That version
+couldn’t slow the GPU further.
 
 In test27, Mesa 26.0.3 used its software renderer, softpipe. It drew a
 teal ball, waited one second, then drew an orange ball at a different
@@ -135,6 +197,28 @@ On a fresh boot with firmware, run `load-panels`, then
 `0x05040001`, a Mesa renderer naming the 540, and `Shader readback passed`.
 Check the kernel log for errors after the pause. Software rendering cannot
 pass this hardware test.
+
+For a speed test, keep the screens off and run the following from the
+USB shell. The test checks the colors, draws occasionally for 1.5 seconds,
+draws continuously for five seconds, then slows down and checks the colors
+again. The kernel chooses the clock and voltage throughout.
+
+```sh
+cd /sys/class/devfreq/*gpu*
+cat governor available_frequencies
+MESA_SHADER_CACHE_DISABLE=true gpu-eyes --load &
+pid=$!
+while kill -0 "$pid" 2>/dev/null; do
+    cat cur_freq
+    sleep 0.25
+done
+wait "$pid"
+sleep 1
+cat device/power/runtime_status trans_stat
+```
+
+Check for `suspended` after the test. While asleep, the clock can show
+a parked rate of 27 MHz or a saved target even though the power is off.
 
 For a visible test run `set-brightness 96` followed by
 `MESA_SHADER_CACHE_DISABLE=true gpu-eyes --show`. Look for a moving teal
