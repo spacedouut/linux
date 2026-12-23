@@ -94,7 +94,10 @@ def check_battery(board):
 
 def check_fan(board):
     fan = board.path_offset("/pwm-fan", quiet=(libfdt.NOTFOUND,))
-    if fan == -libfdt.NOTFOUND or prop(board, fan, "fan-failsafe-rpm") is None:
+    if fan == -libfdt.NOTFOUND:
+        return  # Images from before the fan was connected.
+    if (prop(board, fan, "fan-failsafe-rpm") is None and
+            prop(board, fan, "cooling-levels") == struct.pack(">3I", 0, 120, 255)):
         return  # Original manual and shell-controlled images.
 
     def expect(node, name, *values):

@@ -18,6 +18,7 @@ make -s -C "$root" O="$(realpath "$1")" M="$work" ARCH=arm64 \
 
 args=(-cpu cortex-a72 -m 512 -smp 2 -nodefaults -display none -no-reboot)
 qemu-system-aarch64 "${args[@]}" -machine virt,gic-version=3,dumpdtb="$work/virt.dtb"
+# Both simulated devices inherit interrupt-parent from the QEMU root.
 cpp -nostdinc -I "$root/include" -undef -D__DTS__ -x assembler-with-cpp "$here/fan-sim.dtso" |
 	dtc -Wno-interrupts_property -I dts -O dtb -o "$work/fan.dtbo"
 fdtoverlay -i "$work/virt.dtb" -o "$work/test.dtb" "$work/fan.dtbo"
@@ -37,4 +38,7 @@ timeout 120 qemu-system-aarch64 -icount shift=3,sleep=off "${args[@]}" -machine 
 	-serial stdio -dtb "$work/test.dtb" -kernel "$1/arch/arm64/boot/Image" \
 	-initrd "$work/test.cpio.gz" -append "console=ttyAMA0 panic=1" |
 	tee "$work/console.log"
+if grep -Eq 'WARNING:|BUG:|Oops:|Kernel panic' "$work/console.log"; then
+	exit 1
+fi
 grep -q '^Monterey fan simulation passed' "$work/console.log"

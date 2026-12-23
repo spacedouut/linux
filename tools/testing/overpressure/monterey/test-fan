@@ -56,9 +56,12 @@ recover
 echo 0 > pulse_ms
 sleep 3
 expect 255 "Stopped rotor"
+[ "$(cat "$fan/fan1_input")" -eq 0 ]
 echo 100 > pulse_ms
 sleep 7
 expect 255 "Low RPM"
+rpm=$(cat "$fan/fan1_input")
+[ "$rpm" -gt 0 ] && [ "$rpm" -lt 1000 ] || exit 1
 echo 12 > pulse_ms
 recover
 echo -274000 > cell_temp
