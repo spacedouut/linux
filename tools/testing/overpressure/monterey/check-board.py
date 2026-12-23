@@ -53,7 +53,9 @@ def check_memory(reference, board):
 
 def check_audio(board, enabled):
     adsp = board.path_offset("/soc@0/remoteproc@17300000")
-    if prop(board, adsp, "status") != (b"okay\0" if enabled else b"disabled\0"):
+    iommu = board.path_offset("/soc@0/iommu@5100000")
+    expected = b"okay\0" if enabled else b"disabled\0"
+    if prop(board, adsp, "status") != expected or prop(board, iommu, "status") != expected:
         sys.exit("Unexpected audio processor state")
     if not enabled:
         return

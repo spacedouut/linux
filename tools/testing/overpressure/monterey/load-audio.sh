@@ -17,3 +17,9 @@ for module in snd-soc-qcom-common pdr_interface apr snd-q6dsp-common q6core q6af
 	name=$(echo "$module" | tr - _)
 	[ -d "/sys/module/$name" ] || insmod "/$module.ko"
 done
+
+# Module registration alone can succeed when the codec failed to start.
+[ -c /dev/snd/pcmC0D0p ] && [ -c /dev/snd/controlC0 ] || {
+	echo 'No playback device. Check dmesg for audio firmware errors.' >&2
+	exit 1
+}
