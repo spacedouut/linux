@@ -1,8 +1,9 @@
 # Quest 1 tracking cameras
 
-Linux captured a separate 640 × 480 grayscale photo from each of the four
-tracking cameras on a Samsung PVT Quest 1. All four sensors start together.
-The test reads one at a time, so the pictures show different moments.
+Linux streams all four tracking cameras together on a Samsung PVT Quest 1.
+Each camera supplies 640 × 480 grayscale pictures at about 60 frames per
+second. You can also take one still at a time or read the headset's own
+factory calibration with a separate RAM image.
 
 ## How the parts fit together
 
@@ -113,12 +114,61 @@ Commands 46 and 44 are one-way. Commands 3, 45, 47 and 41 return a
 four-byte status in message 125. The control test also passed during a
 second seven-second motion run with 6,959 samples and no gaps.
 
+## Stream all four cameras together
+
+Use the camera RAM image from [the still test](#take-a-photo). Its startup
+script loads the camera memory driver early. Waiting for the USB prompt
+can let Linux give up on that driver. The loader checks that memory
+translation is active before it registers the sensors.
+
+Run the following at the USB prompt. The optional duration is in seconds,
+from 1 to 60. The default is five seconds. No pictures are saved.
+
+```sh
+load-cameras
+quad-stream 20
+return-to-fastboot
+```
+
+Each sensor has its own decoder and output buffer queue. Sensors 2 and 3
+share one physical input. Both use the same lane timing. The receiver uses
+the MSM8998 v2 D-PHY 5.01 settings on this headset.
+
+| Sensor | Physical input | Decoder and ISPIF line | Output |
+| --- | --- | --- | --- |
+| 0 | 0 | 0 | VFE0 RDI0 |
+| 1 | 1 | 1 | VFE0 RDI1 |
+| 2 | 2 | 2 | VFE1 RDI0 |
+| 3 | 2 | 3 | VFE1 RDI1 |
+
+The [stream test](../../../../tools/testing/overpressure/monterey/quad-stream.c)
+sets `V4L2_CID_MONTEREY_GROUP_START` on sensor 0 before starting the queues.
+This boolean control applies to the whole array and can change only while
+idle. With the control on, each start arms a receiver. The fourth starts
+SyncBoss. With the control off, the first receiver starts the array. In
+both modes the last stop powers it down. The still tool selects the latter
+mode explicitly.
+
+On this headset, header byte 89 increments once per picture and wraps
+after 255. The test consumes each frame at most once. A complete set needs
+four matching counters and at most 8 ms between the earliest and latest
+kernel timestamps. The test rejects runs under 90% of the expected 60 sets
+per second, counter jumps, queue errors and unchanged image samples.
+Check the unmatched count too. A timed stop can leave a partial set.
+
+On the final RAM build, 20 seconds produced 1,198 complete sets with no
+counter jumps or unmatched frames. The average time between the first
+and last delivery was 668 µs and the longest was 704 µs. The motion sensor
+recorded 6,959 samples over seven seconds during capture with no gaps.
+All four camera clocks stopped afterward. Five short restarts passed.
+Delaying the last two receivers by 45 ms previously left them silent.
+All four delayed starts passed with group start enabled.
+
 ## What remains
 
-Sensors 0 and 1 each have their own input. Sensors 2 and 3 share input 2
-and use separate decoders. The receiver uses the MSM8998 v2 D-PHY 5.01
-settings on this headset. Next, receive all four views at once, match the
-frame times to motion readings and apply the headset's own calibration.
+The timestamps measure delivery to Linux. We still need to line up exposure
+times with motion samples and verify the factory lens model against a known
+scene before using the pictures to track position.
 
 ## Read the camera libraries from RAM
 
