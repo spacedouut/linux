@@ -10,6 +10,20 @@
 	/* APQ8998 v2.1 */
 	qcom,msm-id = <319 0x20001>;
 
+	fan: pwm-fan {
+		compatible = "pwm-fan";
+		pinctrl-names = "default";
+		pinctrl-0 = <&fan_tach_default &fan_pwm_default>;
+		fan-supply = <&vreg_l19a_3p104>;
+		/* The vendor's PWM 6 at 0xb600 is LPG channel index 5. */
+		pwms = <&pmi8998_lpg 5 40000>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <26 IRQ_TYPE_EDGE_FALLING>;
+		pulses-per-revolution = <2>;
+		cooling-levels = <0 120 255>;
+		#cooling-cells = <2>;
+	};
+
 	reserved-memory {
 		/* The vendor firmware uses a more compact layout than the MTP. */
 		/delete-node/ memory@8ab00000;
@@ -100,6 +114,16 @@
 };
 
 &pmi8998_gpios {
+	fan_pwm_default: fan-pwm-state {
+		pins = "gpio8";
+		function = "func1";
+		bias-disable;
+		drive-push-pull;
+		output-enable;
+		power-source = <1>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
+	};
+
 	oled_pmi_en_default: oled-pmi-en-state {
 		pins = "gpio1";
 		function = "normal";
@@ -108,6 +132,10 @@
 		power-source = <0>;
 		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
 	};
+};
+
+&pmi8998_lpg {
+	status = "okay";
 };
 
 &qusb2phy {
@@ -128,6 +156,7 @@
 		vdd_l1_l27-supply = <&vreg_s7a>;
 		vdd_l2_l8_l17-supply = <&vreg_s3a>;
 		vdd_l7_l12_l14_l15-supply = <&vreg_s5a>;
+		vdd_l13_l19_l21-supply = <&vreg_bob>;
 		vdd_l20_l24-supply = <&vreg_bob>;
 		vdd_lvs1_lvs2-supply = <&vreg_s4a>;
 
@@ -166,6 +195,13 @@
 			regulator-max-microvolt = <1800000>;
 		};
 
+		vreg_l19a_3p104: l19 {
+			regulator-min-microvolt = <3104000>;
+			regulator-max-microvolt = <3104000>;
+			regulator-allow-set-load;
+			regulator-system-load = <600000>;
+		};
+
 		vreg_l24a_3p075: l24 {
 			regulator-min-microvolt = <3088000>;
 			regulator-max-microvolt = <3088000>;
@@ -194,6 +230,13 @@
 
 &tlmm {
 	gpio-reserved-ranges = <0 4>, <81 4>;
+
+	fan_tach_default: fan-tach-state {
+		pins = "gpio26";
+		function = "gpio";
+		drive-strength = <6>;
+		bias-pull-up;
+	};
 };
 
 &usb3 {
