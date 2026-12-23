@@ -17,7 +17,8 @@
 struct monterey {
 	struct snd_soc_card card;
 	struct snd_soc_jack jack;
-	struct snd_soc_jack_pin pins[2];
+	struct snd_soc_jack_pin hp;
+	struct notifier_block speaker;
 	struct snd_soc_jack_gpio detect[2];
 };
 
@@ -34,21 +35,34 @@ static int monterey_jack_status(void *data)
 	return 0;
 }
 
+/* A second jack pin would create a fictitious speaker plug in ALSA. */
+static int monterey_speaker_event(struct notifier_block *nb, unsigned long status, void *data)
+{
+	struct snd_soc_jack *jack = data;
+	struct snd_soc_dapm_context *dapm = snd_soc_card_to_dapm(jack->card);
+
+	if (status & SND_JACK_HEADPHONE)
+		snd_soc_dapm_disable_pin(dapm, "SPK");
+	else
+		snd_soc_dapm_enable_pin(dapm, "SPK");
+
+	return NOTIFY_OK;
+}
+
 static int monterey_jack_init(struct snd_soc_card *card)
 {
 	struct monterey *priv = snd_soc_card_get_drvdata(card);
 	int i, ret;
 
-	priv->pins[0].pin = "HP";
-	priv->pins[0].mask = SND_JACK_HEADPHONE;
-	priv->pins[1].pin = "SPK";
-	priv->pins[1].mask = SND_JACK_HEADPHONE;
-	priv->pins[1].invert = true;
-
+	priv->hp.pin = "HP";
+	priv->hp.mask = SND_JACK_HEADPHONE;
 	ret = snd_soc_card_jack_new_pins(card, "Headphone Jack", SND_JACK_HEADPHONE,
-					 &priv->jack, priv->pins, ARRAY_SIZE(priv->pins));
+					 &priv->jack, &priv->hp, 1);
 	if (ret)
 		return ret;
+
+	priv->speaker.notifier_call = monterey_speaker_event;
+	snd_soc_jack_notifier_register(&priv->jack, &priv->speaker);
 
 	for (i = 0; i < ARRAY_SIZE(priv->detect); i++) {
 		struct snd_soc_jack_gpio *gpio = &priv->detect[i];
