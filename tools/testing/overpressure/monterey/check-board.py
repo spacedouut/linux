@@ -92,6 +92,37 @@ def check_battery(board):
     print("Battery gauge registers match, charger control disabled")
 
 
+def check_cpu_speeds(reference, board):
+    # Earlier test images let the bootloader choose the CPU clocks.
+    controller = board.path_offset("/soc@0/cpufreq@179c1000", quiet=(libfdt.NOTFOUND,))
+    if controller == -libfdt.NOTFOUND:
+        return
+    old = reference.path_offset("/soc/qcom,cpu-clock-8998@179c0000")
+    for cpu, cluster in ((0, "pwrcl"), (4, "perfcl")):
+        table = board.path_offset(f"/opp-table-cpu{cpu}")
+        entries = []
+        node = board.first_subnode(table)
+        while node >= 0:
+            hz = board.getprop(node, "opp-hz").as_uint64()
+            mask = board.getprop(node, "opp-supported-hw").as_uint32()
+            level = board.getprop(node, "required-opps").as_uint32()
+            corner = board.node_offset_by_phandle(level)
+            entries.append((hz, board.getprop(corner, "opp-level").as_uint32(), mask))
+            node = board.next_subnode(node, quiet=(libfdt.NOTFOUND,))
+
+        for speed_bin in range(4):
+            # The efficiency cluster shares a single table across all bins.
+            key = f"qcom,{cluster}-speedbin{speed_bin if cpu else 0}-v0"
+            rows = struct.iter_unpack(">5I", reference.getprop(old, key))
+            expected = [(hz, level) for hz, config, _, _, level in rows
+                        if (config >> 16) & 7 == 4]
+            actual = sorted((hz, level) for hz, level, mask in entries
+                            if mask & (1 << speed_bin))
+            if actual != expected or not actual:
+                sys.exit(f"CPU{cpu} frequencies or voltage levels differ from {key}")
+    print("Both CPU groups match all four 4.4 speed bins, excluding single-core boost")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dtb", type=Path)
@@ -110,6 +141,7 @@ def main():
     check_memory(reference, board)
     check_display(board)
     check_battery(board)
+    check_cpu_speeds(reference, board)
     soc = "/soc@0/"
     for path in ("ufshc@1da4000", "phy@1da7000"):
         if prop(board, board.path_offset(soc + path), "status") != b"disabled\0":
