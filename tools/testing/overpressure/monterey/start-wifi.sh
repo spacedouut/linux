@@ -8,15 +8,17 @@ fail()
 	exit 1
 }
 
-[ "$(tr -d '\000' </proc/device-tree/model)" = "Oculus Quest (PVT, Samsung)" ] &&
-	[ -f /lib/firmware/qcom/monterey/modem.mdt ] &&
-	[ -f /lib/firmware/ath10k/WCN3990/hw1.0/board.bin ] ||
+if [ "$(tr -d '\000' </proc/device-tree/model)" != "Oculus Quest (PVT, Samsung)" ] ||
+	[ ! -f /lib/firmware/qcom/monterey/modem.mdt ] ||
+	[ ! -f /lib/firmware/ath10k/WCN3990/hw1.0/board.bin ]; then
 	fail "Need the Samsung PVT RAM image with Quest radio firmware"
+fi
 [ ! -e /dev/sda ] || fail "Unexpected internal storage"
 load-radio wifi
 r=/sys/class/remoteproc/remoteproc0
-[ "$(cat "$r/name")" = 4080000.remoteproc ] && [ "$(cat "$r/state")" = offline ] ||
+if [ "$(cat "$r/name")" != 4080000.remoteproc ] || [ "$(cat "$r/state")" != offline ]; then
 	fail "Expected the modem to be offline"
+fi
 [ -c /dev/qcom_rmtfs_mem1 ] || fail "No shared memory for the modem"
 
 # The processor expects these sizes even on the Wi-Fi-only APQ8998.
