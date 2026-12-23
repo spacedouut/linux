@@ -564,10 +564,12 @@ static int cpr_fuse_corner_init(struct cpr_thread *thread)
 					 fuse->min_uV, fuse->max_uV);
 		}
 
-		/* Re-check if corner voltage range is supported by regulator */
-		ret = cpr_check_vreg_constraints(drv->dev, drv->vreg, fuse);
-		if (ret)
-			return ret;
+		/* Per-level limits are checked after interpolation and binning. */
+		if (!drv->desc->ceiling) {
+			ret = cpr_check_vreg_constraints(drv->dev, drv->vreg, fuse);
+			if (ret)
+				return ret;
+		}
 
 		/* Open-loop voltages must not decrease with the corner */
 		if (fuse->uV < prev_fuse->uV)
@@ -913,6 +915,25 @@ static int cpr3_corner_init(struct cpr_thread *thread)
 
 	cpr_gfx_binning_override(thread, fmax);
 	cpr_gfx_corner_aging(thread);
+
+	/*
+	 * On MSM8998 the fuse range describes the whole SoC family. A board
+	 * may have a narrower supply range. Check the actual endpoints the
+	 * loop can request and refuse the table if either is unsupported.
+	 */
+	if (desc->ceiling) {
+		for (i = 0; i < thread->num_corners; i++) {
+			struct fuse_corner limits = {
+				.min_uV = thread->corners[i].cl_floor_uV,
+				.max_uV = thread->corners[i].corner.uV,
+			};
+			int ret;
+
+			ret = cpr_check_vreg_constraints(drv->dev, drv->vreg, &limits);
+			if (ret)
+				return ret;
+		}
+	}
 
 	return 0;
 }
@@ -1378,8 +1399,7 @@ static void cpr_pd_detach_dev(struct generic_pm_domain *domain,
 }
 
 static int cpr_pd_attach_dev(struct generic_pm_domain *domain,
-			     struct device *dev,
-			     const struct of_phandle_args *genpdspec)
+			     struct device *dev)
 {
 	struct cpr_thread *thread = container_of(domain, struct cpr_thread, pd);
 	struct cpr_drv *drv = thread->drv;
