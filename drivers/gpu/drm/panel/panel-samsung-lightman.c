@@ -103,7 +103,7 @@ static int lightman_on(struct mipi_dsi_device *dsi)
 	mipi_dsi_dcs_write_buffer_multi(&ctx, cmd, sizeof(cmd));
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0xa5, 0xa5);
 	mipi_dsi_compression_mode_multi(&ctx, true);
-	mipi_dsi_msleep(&ctx, 120);
+	mipi_dsi_usleep_range(&ctx, 120000, 121000);
 
 	/* Horizontal flip and porch adjustment. */
 	mipi_dsi_dcs_write_seq_multi(&ctx, 0xf0, 0x5a, 0x5a);
@@ -176,7 +176,7 @@ static int lightman_unprepare(struct drm_panel *panel)
 
 	mipi_dsi_dcs_set_display_off_multi(&dsi);
 	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi);
-	msleep(120);
+	usleep_range(120000, 121000);
 	lightman_power_off(ctx, ARRAY_SIZE(ctx->supplies));
 	if (dsi.accum_err)
 		dev_warn(panel->dev, "Sleep commands failed: %d\n", dsi.accum_err);
