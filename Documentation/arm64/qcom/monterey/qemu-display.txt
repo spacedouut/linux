@@ -1,0 +1,211 @@
+# Linux 7.2 Monterey display simulation, QEMU 10.2.1 ARM64 virt
+# Final run of three. Timestamps are guest microseconds. The rejected PPS is intentional.
+# 242fd95e42f66a177d1c052b2ff9401778ae0b0719a3d6dea5d16d207c69b87d  Image
+Panel timing 218655 1440 1690 1760 1870 1600 1610 1618 1624
+PASS cold state
+PASS left on
+PASS right startup failed without disturbing left
+PASS both on after retry
+KMS left 1440x1600 72 Hz 218655 kHz
+KMS right 1440x1600 72 Hz 218655 kHz
+0189e47b653049f94a94e7ec343ddcf44eb4b7154585ccba1c5ea64735fd343e  /left.rgb
+7bc1b29548d2c4a5b9913cdb8189d85b87085c68c9b2a597f1697e17f1b6d248  /right.rgb
+PASS right stays on
+PASS last panel off
+PASS reverse startup
+PASS reverse shutdown
+mock-dsi dsi-left: tx 980570 05 LP 00
+mock-dsi dsi-left: tx 981066 39 LP fc5a5a
+mock-dsi dsi-left: tx 981164 15 LP b02f
+mock-dsi dsi-left: tx 981231 15 LP fe21
+mock-dsi dsi-left: tx 981252 39 LP fca5a5
+mock-dsi dsi-left: tx 981331 05 LP 11
+mock-dsi dsi-left: tx 988343 39 LP fc5a5a
+mock-dsi dsi-left: tx 988411 15 LP b02f
+mock-dsi dsi-left: tx 988451 15 LP fe21
+mock-dsi dsi-left: tx 988495 39 LP fca5a5
+mock-dsi dsi-left: tx 988515 39 LP f05a5a
+mock-dsi dsi-left: tx 988551 15 LP f900
+mock-dsi dsi-left: tx 988570 15 LP c407
+mock-dsi dsi-left: tx 988603 39 LP f2415a
+mock-dsi dsi-left: tx 988635 39 LP c20000d8d800802b05080e070b050d0a1513201e
+mock-dsi dsi-left: tx 988670 39 LP f0a5a5
+mock-dsi dsi-left: tx 988698 39 LP f05a5a
+mock-dsi dsi-left: tx 988972 39 LP e4110000893080064005a0001005a005a0020003d0002002330014000c06670263180010f0030c2000060b0b330e1c2a38465462697077797b7d7e01020100094009be19fc19fa19f81a381a781ab62af62b342b743b746bf4
+mock-dsi dsi-left: tx 989035 39 LP f0a5a5
+mock-dsi dsi-left: tx 989107 07 LP 0100
+mock-dsi dsi-left: tx 1112319 39 LP f05a5a
+mock-dsi dsi-left: tx 1112443 15 LP cb10
+mock-dsi dsi-left: tx 1112475 15 LP f703
+mock-dsi dsi-left: tx 1112507 39 LP f0a5a5
+mock-dsi dsi-left: tx 1112535 39 LP f05a5a
+mock-dsi dsi-left: tx 1112561 15 LP b006
+mock-dsi dsi-left: tx 1112588 39 LP f21008
+mock-dsi dsi-left: tx 1112615 15 LP b00e
+mock-dsi dsi-left: tx 1112641 15 LP cb08
+mock-dsi dsi-left: tx 1112671 15 LP b017
+mock-dsi dsi-left: tx 1112698 15 LP cb14
+mock-dsi dsi-left: tx 1112724 15 LP f703
+mock-dsi dsi-left: tx 1112750 39 LP f0a5a5
+mock-dsi dsi-left: tx 1112777 15 LP 5320
+mock-dsi dsi-left: tx 1112803 15 LP 51ff
+mock-dsi dsi-left: tx 1112881 39 LP 440000
+mock-dsi dsi-left: tx 1112980 15 LP 3500
+mock-dsi dsi-left: tx 1113104 39 LP 2a0000059f
+mock-dsi dsi-left: tx 1113199 05 LP 29
+mock-dsi dsi-left: state 1120566 on
+mock-dsi dsi-right: tx 1244380 05 LP 00
+mock-dsi dsi-right: tx 1244475 39 LP fc5a5a
+mock-dsi dsi-right: tx 1244506 15 LP b02f
+mock-dsi dsi-right: tx 1244536 15 LP fe21
+mock-dsi dsi-right: tx 1244558 39 LP fca5a5
+mock-dsi dsi-right: tx 1244582 05 LP 11
+mock-dsi dsi-right: tx 1252256 39 LP fc5a5a
+mock-dsi dsi-right: tx 1252308 15 LP b02f
+mock-dsi dsi-right: tx 1252332 15 LP fe21
+mock-dsi dsi-right: tx 1252370 39 LP fca5a5
+mock-dsi dsi-right: tx 1252395 39 LP f05a5a
+mock-dsi dsi-right: tx 1252408 15 LP f900
+mock-dsi dsi-right: tx 1252440 15 LP c407
+mock-dsi dsi-right: tx 1252453 39 LP f2415a
+mock-dsi dsi-right: tx 1252487 39 LP c20000d8d800802b05080e070b050d0a1513201e
+mock-dsi dsi-right: tx 1252510 39 LP f0a5a5
+mock-dsi dsi-right: tx 1252536 39 LP f05a5a
+mock-dsi dsi-right: reject PPS
+mock-dsi dsi-right: tx 1380316 05 LP 00
+mock-dsi dsi-right: tx 1380572 39 LP fc5a5a
+mock-dsi dsi-right: tx 1380644 15 LP b02f
+mock-dsi dsi-right: tx 1380674 15 LP fe21
+mock-dsi dsi-right: tx 1380695 39 LP fca5a5
+mock-dsi dsi-right: tx 1380715 05 LP 11
+mock-dsi dsi-right: tx 1388299 39 LP fc5a5a
+mock-dsi dsi-right: tx 1388358 15 LP b02f
+mock-dsi dsi-right: tx 1388382 15 LP fe21
+mock-dsi dsi-right: tx 1388425 39 LP fca5a5
+mock-dsi dsi-right: tx 1388452 39 LP f05a5a
+mock-dsi dsi-right: tx 1388464 15 LP f900
+mock-dsi dsi-right: tx 1388482 15 LP c407
+mock-dsi dsi-right: tx 1388509 39 LP f2415a
+mock-dsi dsi-right: tx 1388547 39 LP c20000d8d800802b05080e070b050d0a1513201e
+mock-dsi dsi-right: tx 1388584 39 LP f0a5a5
+mock-dsi dsi-right: tx 1388607 39 LP f05a5a
+mock-dsi dsi-right: tx 1388636 39 LP e4110000893080064005a0001005a005a0020003d0002002330014000c06670263180010f0030c2000060b0b330e1c2a38465462697077797b7d7e01020100094009be19fc19fa19f81a381a781ab62af62b342b743b746bf4
+mock-dsi dsi-right: tx 1388659 39 LP f0a5a5
+mock-dsi dsi-right: tx 1388685 07 LP 0100
+mock-dsi dsi-right: tx 1512228 39 LP f05a5a
+mock-dsi dsi-right: tx 1512302 15 LP cb10
+mock-dsi dsi-right: tx 1512328 15 LP f703
+mock-dsi dsi-right: tx 1512341 39 LP f0a5a5
+mock-dsi dsi-right: tx 1512352 39 LP f05a5a
+mock-dsi dsi-right: tx 1512363 15 LP b006
+mock-dsi dsi-right: tx 1512397 39 LP f21008
+mock-dsi dsi-right: tx 1512420 15 LP b00e
+mock-dsi dsi-right: tx 1512432 15 LP cb08
+mock-dsi dsi-right: tx 1512456 15 LP b017
+mock-dsi dsi-right: tx 1512477 15 LP cb14
+mock-dsi dsi-right: tx 1512521 15 LP f703
+mock-dsi dsi-right: tx 1512537 39 LP f0a5a5
+mock-dsi dsi-right: tx 1512572 15 LP 5320
+mock-dsi dsi-right: tx 1512595 15 LP 51ff
+mock-dsi dsi-right: tx 1512621 39 LP 440000
+mock-dsi dsi-right: tx 1512643 15 LP 3500
+mock-dsi dsi-right: tx 1512669 39 LP 2a0000059f
+mock-dsi dsi-right: tx 1512693 05 LP 29
+mock-dsi dsi-right: state 1520274 on
+mock-dsi dsi-left: tx 2552128 05 HS 28
+mock-dsi dsi-left: tx 2552330 05 HS 10
+mock-dsi dsi-left: state 2676622 off
+mock-dsi dsi-right: tx 2731403 05 HS 28
+mock-dsi dsi-right: tx 2731679 05 HS 10
+mock-dsi dsi-right: state 2852601 off
+mock-dsi dsi-right: tx 2980330 05 LP 00
+mock-dsi dsi-right: tx 2980427 39 LP fc5a5a
+mock-dsi dsi-right: tx 2980454 15 LP b02f
+mock-dsi dsi-right: tx 2980475 15 LP fe21
+mock-dsi dsi-right: tx 2980495 39 LP fca5a5
+mock-dsi dsi-right: tx 2980514 05 LP 11
+mock-dsi dsi-right: tx 2988273 39 LP fc5a5a
+mock-dsi dsi-right: tx 2988326 15 LP b02f
+mock-dsi dsi-right: tx 2988350 15 LP fe21
+mock-dsi dsi-right: tx 2988370 39 LP fca5a5
+mock-dsi dsi-right: tx 2988390 39 LP f05a5a
+mock-dsi dsi-right: tx 2988415 15 LP f900
+mock-dsi dsi-right: tx 2988434 15 LP c407
+mock-dsi dsi-right: tx 2988453 39 LP f2415a
+mock-dsi dsi-right: tx 2988472 39 LP c20000d8d800802b05080e070b050d0a1513201e
+mock-dsi dsi-right: tx 2988491 39 LP f0a5a5
+mock-dsi dsi-right: tx 2988510 39 LP f05a5a
+mock-dsi dsi-right: tx 2988532 39 LP e4110000893080064005a0001005a005a0020003d0002002330014000c06670263180010f0030c2000060b0b330e1c2a38465462697077797b7d7e01020100094009be19fc19fa19f81a381a781ab62af62b342b743b746bf4
+mock-dsi dsi-right: tx 2988554 39 LP f0a5a5
+mock-dsi dsi-right: tx 2988574 07 LP 0100
+mock-dsi dsi-right: tx 3112379 39 LP f05a5a
+mock-dsi dsi-right: tx 3112457 15 LP cb10
+mock-dsi dsi-right: tx 3112481 15 LP f703
+mock-dsi dsi-right: tx 3112501 39 LP f0a5a5
+mock-dsi dsi-right: tx 3112520 39 LP f05a5a
+mock-dsi dsi-right: tx 3112539 15 LP b006
+mock-dsi dsi-right: tx 3112558 39 LP f21008
+mock-dsi dsi-right: tx 3112577 15 LP b00e
+mock-dsi dsi-right: tx 3112595 15 LP cb08
+mock-dsi dsi-right: tx 3112613 15 LP b017
+mock-dsi dsi-right: tx 3112632 15 LP cb14
+mock-dsi dsi-right: tx 3112650 15 LP f703
+mock-dsi dsi-right: tx 3112669 39 LP f0a5a5
+mock-dsi dsi-right: tx 3112687 15 LP 5320
+mock-dsi dsi-right: tx 3112705 15 LP 51ff
+mock-dsi dsi-right: tx 3112724 39 LP 440000
+mock-dsi dsi-right: tx 3112748 15 LP 3500
+mock-dsi dsi-right: tx 3112767 39 LP 2a0000059f
+mock-dsi dsi-right: tx 3112787 05 LP 29
+mock-dsi dsi-right: state 3120258 on
+mock-dsi dsi-left: tx 3200482 05 LP 00
+mock-dsi dsi-left: tx 3200573 39 LP fc5a5a
+mock-dsi dsi-left: tx 3200601 15 LP b02f
+mock-dsi dsi-left: tx 3200625 15 LP fe21
+mock-dsi dsi-left: tx 3200637 39 LP fca5a5
+mock-dsi dsi-left: tx 3200647 05 LP 11
+mock-dsi dsi-left: tx 3209400 39 LP fc5a5a
+mock-dsi dsi-left: tx 3209472 15 LP b02f
+mock-dsi dsi-left: tx 3209495 15 LP fe21
+mock-dsi dsi-left: tx 3209516 39 LP fca5a5
+mock-dsi dsi-left: tx 3209535 39 LP f05a5a
+mock-dsi dsi-left: tx 3209555 15 LP f900
+mock-dsi dsi-left: tx 3209574 15 LP c407
+mock-dsi dsi-left: tx 3209593 39 LP f2415a
+mock-dsi dsi-left: tx 3209612 39 LP c20000d8d800802b05080e070b050d0a1513201e
+mock-dsi dsi-left: tx 3209631 39 LP f0a5a5
+mock-dsi dsi-left: tx 3209650 39 LP f05a5a
+mock-dsi dsi-left: tx 3209679 39 LP e4110000893080064005a0001005a005a0020003d0002002330014000c06670263180010f0030c2000060b0b330e1c2a38465462697077797b7d7e01020100094009be19fc19fa19f81a381a781ab62af62b342b743b746bf4
+mock-dsi dsi-left: tx 3209700 39 LP f0a5a5
+mock-dsi dsi-left: tx 3209719 07 LP 0100
+mock-dsi dsi-left: tx 3332385 39 LP f05a5a
+mock-dsi dsi-left: tx 3332458 15 LP cb10
+mock-dsi dsi-left: tx 3332482 15 LP f703
+mock-dsi dsi-left: tx 3332503 39 LP f0a5a5
+mock-dsi dsi-left: tx 3332522 39 LP f05a5a
+mock-dsi dsi-left: tx 3332542 15 LP b006
+mock-dsi dsi-left: tx 3332560 39 LP f21008
+mock-dsi dsi-left: tx 3332579 15 LP b00e
+mock-dsi dsi-left: tx 3332597 15 LP cb08
+mock-dsi dsi-left: tx 3332616 15 LP b017
+mock-dsi dsi-left: tx 3332634 15 LP cb14
+mock-dsi dsi-left: tx 3332652 15 LP f703
+mock-dsi dsi-left: tx 3332671 39 LP f0a5a5
+mock-dsi dsi-left: tx 3332689 15 LP 5320
+mock-dsi dsi-left: tx 3332707 15 LP 51ff
+mock-dsi dsi-left: tx 3332725 39 LP 440000
+mock-dsi dsi-left: tx 3332744 15 LP 3500
+mock-dsi dsi-left: tx 3332764 39 LP 2a0000059f
+mock-dsi dsi-left: tx 3332783 05 LP 29
+mock-dsi dsi-left: state 3340279 on
+mock-dsi dsi-right: tx 3384821 05 HS 28
+mock-dsi dsi-right: tx 3384920 05 HS 10
+mock-dsi dsi-right: state 3508383 off
+mock-dsi dsi-left: tx 3508798 05 HS 28
+mock-dsi dsi-left: tx 3508854 05 HS 10
+mock-dsi dsi-left: state 3632359 off
+Monterey display simulation passed
+PASS left scanout matches all 2,304,000 pixels
+PASS right scanout matches all 2,304,000 pixels
+PASS left commands, link modes and waits match the 4.4 Samsung tree
+PASS right commands, link modes and waits match the 4.4 Samsung tree

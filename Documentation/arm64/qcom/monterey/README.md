@@ -23,8 +23,9 @@ configuration builds `monterey-test10`. The Samsung PVT headset now adjusts
 Run `check-speed`, `check-cooling` and [`check-battery`](#battery-monitor)
 in the USB shell to see the readings. The [CPU stress test](cpu-speed.md#cpu-stress-test)
 runs only when you start it.
-The [shared OLED supply driver](samsung-display.md)
-has passed simulated tests. Its device tree node stays disabled on both boards.
+The separate [QEMU display test](samsung-display.md#two-screens-in-qemu)
+starts the Samsung panel driver and shows a different picture for each eye.
+Both headset builds still leave the screens and their shared supply disabled.
 
 The test runs from memory and starts a command prompt over a USB cable.
 It leaves the display driver and internal storage disabled.
