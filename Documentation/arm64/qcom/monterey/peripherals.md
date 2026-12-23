@@ -281,7 +281,7 @@ Three failures are worth checking if playback stops working.
   now reports the next frame after a completed period, wrapping at the
   buffer boundary. Four consecutive silent streams drained cleanly.
 
-### Speaker RAM test
+### Audio RAM test
 
 Use a fresh build directory and the [usual ARM64 tools](README.md).
 Set `AUDIO_SYSROOT` to an extracted ARM64 development tree with the
@@ -307,23 +307,52 @@ make -j4 Image.gz modules qcom/msm8998-oculus-monterey-pvt-sdc-audio.dtb
 
 Use the [RAM boot procedure](README.md) on Samsung PVT only.
 Leave the headset off your head with headphones unplugged.
-At the USB prompt run `load-audio`, then `test-speakers silent`.
+At the USB prompt run `load-audio`, then `test-audio jack`. Check that
+it reports headphones absent. Try `test-audio speakers silent` first.
 Check for 192,000 drained frames and no audio errors in `dmesg`.
-When the listener is ready, run `test-speakers tones` and check left
-then right. Finish with `return-to-fastboot`.
+When the listener is ready, run `test-audio speakers tones` and check
+for a low tone on the left and a higher tone on the right.
+
+### Microphone and headphones
+
+On Samsung PVT, the muted microphone peaked at 1 on both channels for
+eight seconds. With the array enabled and unmuted, the peak reached
+5,416 out of 32,768. Both channels gave the same RMS and peak readings
+every second. Treat this as a working microphone array. Independent
+stereo capture has not been demonstrated. The test muted the mic
+again when it finished. In a separate run the muted stream continued
+through four seconds of silent playback and after playback stopped.
+
+The test44 image adds capture on GPIO 67 (primary MI2S data line 0).
+The codec gets microphone power from L28. Playback and capture share a
+clock, so stopping one stream must leave the other running. The two
+[socket detectors](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/sound/soc/msm/msm8998.c#L5057)
+use active-low GPIOs 43 and 44. ALSA reports one headphone jack after
+150 ms. Either plug blocks the speaker route. The headphone amplifier
+uses GPIO 51 and the speakers use GPIO 54.
+
+* **Microphone.** Run `test-audio mic muted`. With the person at the
+  headset ready, run `test-audio mic levels`. Stay quiet for two seconds,
+  then count aloud. The [test](../../../../tools/testing/overpressure/monterey/test-audio.c)
+  prints eight one-second readings of average signal strength (RMS) and
+  peak level per channel. It saves no audio. The two channels come from
+  the codec’s [mic array](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/sound/soc/codecs/cm710x.c#L1435).
+  Channel numbers do not establish physical microphone positions.
+* **Headphones.** Insert one plug, run `test-audio jack`, then
+  `test-audio headphones silent`. Check that only the headphone amplifier
+  comes on and it goes off when playback ends. Keep the headphones off
+  your ears for the first `test-audio headphones tones` test. Check the
+  two pitches and sides. Unplug, check the jack state, then repeat in
+  the other socket.
+* **Both streams.** Run `test-audio mic muted &` and start a silent
+  playback test while it runs. Check that the full eight seconds
+  arrive even after playback stops. Finish with `return-to-fastboot`.
 
 ### Remaining audio checks
 
-* **Headphones.** Detect [both sockets](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/sound/soc/msm/msm8998.c#L5057)
-  on active-low GPIOs 43 and 44 with 150 ms debounce. Either plugged in
-  means headphones present. Test each, both, then unplug one at a time.
-  Verify headphone enable GPIO 51 and that the speakers stay muted until
-  the last plug comes out. Report jack state through ALSA.
-* **Microphone.** Check the L28 supply, capture gain, mute and
-  [Mic Array Switch](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/sound/soc/codecs/cm710x.c#L1435). With the wearer
-  present and ready, check live levels on both channels, then simultaneous
-  playback and capture. Verify what each channel contains before labeling it.
-  Put default levels and route selection in the ALSA profiles and session manager.
+Test with two plugs and remove one at a time. The speakers should stay
+off until the last plug comes out. Keep default levels and route
+selection in the ALSA profiles and session manager.
 
 ## Wear sensor
 
