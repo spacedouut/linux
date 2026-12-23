@@ -39,19 +39,39 @@ brightness control and sharpness.
 
 ## Linux control of both screens
 
-**Still under test.** The [first two attempts](pvt-sdc-native-display.txt)
-didn't reach a picture drawn through the Linux display driver. On test13,
-USB worked until we loaded the driver that handles memory access for
-the display. We lost the last log lines, so we can't tell whether the
-kernel crashed or the hardware reset. After a recovery attempt, the
-wearer saw a stationary Meta logo. This doesn't prove Horizon finished
-starting or identify which system was running.
-Neither Samsung panel had received a command from Linux at that point.
+Linux now finds two 1440 × 1600 screens on the Samsung PVT. It accepted
+both at 72 Hz together in a [check on the headset](pvt-sdc-native-display.txt).
+That check leaves both screens off. Linux reported both display engines
+inactive and both panel reset lines low.
 
-The separate Samsung PVT board file gives the display controller access
-to the same 36 MiB of memory the bootloader used for its picture. It
-also tells Linux how to reset the controller before setting up its own
-picture. The standard USB image still leaves that controller alone.
+### Why the order matters
+
+When Linux starts, the bootloader may still be reading the picture from a
+physical address. In the Quest 4.4 source at `6929f734ce`,
+`drivers/video/fbdev/msm/mdss_mdp.c` delays attaching the display to the
+IOMMU until the boot picture handoff ends. The IOMMU translates addresses
+for hardware that reads memory. Changing those addresses while the display
+is still reading the picture can interrupt it.
+
+The experimental PVT board keeps the 36 MiB picture buffer reserved.
+It uses `iommu-defer-attach` so Linux can reset the display controller
+before the DRM driver sets up its own address space. The standard USB
+image leaves the display controller alone.
+
+The 4.4 board also sets `qcom,skip-init` in
+`arch/arm/boot/dts/qcom/msm-arm-smmu-8998.dtsi`. The old driver skips
+clearing the hardware's translation settings. The 7.2 driver still runs
+its own reset. The diagnostic log shows that reset returned successfully.
+The original USB loss happened before we had a log, so its cause is
+unconfirmed.
+
+We first tried requesting a direct mapping for the boot picture during
+the delay. QEMU confirmed that Linux read the requested address and size.
+On the headset this failed with `-ENODEV`. This memory driver only sets up
+its page tables when the device attaches. Dropping the early request let
+the driver register. USB stayed up through both tests.
+
+### Build the experimental image
 
 To build the experimental image, use the [USB test tools](README.md)
 from the kernel root. These commands only build and test on the computer.
@@ -68,7 +88,7 @@ make -j4 Image.gz modules
 make CHECK_DTBS=y qcom/msm8998-oculus-monterey-pvt-sdc-panels.dtb
 "$testdir/ramdisk.sh" "$KBUILD_OUTPUT" "$busybox" > "$KBUILD_OUTPUT/monterey.cpio.gz"
 "$testdir/run.sh" "$KBUILD_OUTPUT" "$busybox"
-"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-panels "$KBUILD_OUTPUT/monterey-pvt-sdc-test14.img"
+"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-panels "$KBUILD_OUTPUT/monterey-pvt-sdc-test14-late.img"
 ```
 
 On the headset the test image waits for a USB command before loading
