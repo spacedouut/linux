@@ -16,8 +16,12 @@ devices=/sys/bus/platform/devices
 	fail "Need the experimental Samsung PVT board"
 [ ! -d /sys/module/arm_smmu ] || fail "Memory driver already loaded"
 
-# Limit this RAM test to the display controller. Leave other clients alone.
-for id in 1680000 16c0000 5040000; do
+# Load the GPU memory driver only on the dedicated GPU board.
+gpu=$(tr -d '\000' < "$tree/soc@0/gpu@5000000/status")
+if [ "$gpu" != okay ]; then
+	echo deferred > "$devices/5040000.iommu/driver_override"
+fi
+for id in 1680000 16c0000; do
 	echo deferred > "$devices/$id.iommu/driver_override"
 done
 
@@ -26,6 +30,11 @@ insmod /arm_smmu.ko
 [ -L "$devices/cd00000.iommu/driver" ] &&
 	[ -L "$devices/c900000.display-subsystem/iommu_group" ] ||
 	fail "Display memory setup failed. Check dmesg."
+if [ "$gpu" = okay ]; then
+	[ -L "$devices/5040000.iommu/driver" ] &&
+		[ -L "$devices/5000000.gpu/iommu_group" ] ||
+		fail "GPU memory setup failed. Check dmesg."
+fi
 
 echo "Starting display drivers"
 for module in mdt_loader ubwc_config drm_exec drm_gpuvm gpu-sched msm; do
@@ -33,6 +42,9 @@ for module in mdt_loader ubwc_config drm_exec drm_gpuvm gpu-sched msm; do
 done
 for _ in 1 2 3 4 5; do
 	if [ -e /sys/class/drm/card0-DSI-2/status ]; then
+		if [ "$gpu" = okay ] && [ ! -f /lib/firmware/qcom/monterey/a540_zap.mdt ]; then
+			fail "GPU firmware absent. Stopped before opening DRM."
+		fi
 		exec cycle-panels --check
 	fi
 	sleep 1

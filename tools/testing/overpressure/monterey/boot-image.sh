@@ -3,7 +3,7 @@
 # Build the temporary Android v0 image for a Samsung Quest 1. No device I/O.
 set -euo pipefail
 if [[ $# != 3 ]]; then
-	echo "Usage: $0 kernel-output pvt-sdc|pvt-b-sdc|pvt-sdc-panels output.img" >&2
+	echo "Usage: $0 kernel-output pvt-sdc|pvt-b-sdc|pvt-sdc-panels|pvt-sdc-gpu output.img" >&2
 	exit 2
 fi
 here=$(dirname "$(realpath "$0")")
@@ -12,9 +12,13 @@ dtb="$boot/dts/qcom/msm8998-oculus-monterey"
 case "$2" in
 	pvt-sdc) dtb="$dtb-pvt-sdc.dtb"; args=(--pvt-sdc) ;;
 	pvt-b-sdc) dtb="$dtb.dtb"; args=() ;;
-	pvt-sdc-panels)
-		dtb="$dtb-pvt-sdc-panels.dtb"
+	pvt-sdc-panels|pvt-sdc-gpu)
+		dtb="$dtb-$2.dtb"
 		args=(--pvt-sdc --panels)
+		if [[ $2 == pvt-sdc-gpu ]]; then
+			args+=(--gpu)
+			grep -qx CONFIG_MSM_GPUCC_8998=y "$1/.config" || exit 1
+		fi
 		for option in DRM_MSM_DPU DRM_MSM_DSI DRM_MSM_DSI_10NM_PHY DRM_PANEL_SAMSUNG_LIGHTMAN; do
 			grep -qx "CONFIG_$option=y" "$1/.config" || { echo "Need CONFIG_$option=y"; exit 1; }
 		done

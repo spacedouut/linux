@@ -51,6 +51,32 @@ def check_memory(reference, board):
     print(f"All {len(required)} fixed 4.4 memory ranges covered without overlaps")
 
 
+def check_gpu(board, enabled):
+    gpu = board.path_offset("/soc@0/gpu@5000000")
+    if prop(board, gpu, "status") != (b"okay\0" if enabled else b"disabled\0"):
+        sys.exit("Unexpected GPU state")
+    if not enabled:
+        return
+    zap = board.path_offset("/soc@0/gpu@5000000/zap-shader")
+    region = board.node_offset_by_phandle(board.getprop(zap, "memory-region").as_uint32())
+    if (prop(board, region, "reg") != struct.pack(">QQ", 0xfcc00000, 0x2000)
+            or prop(board, region, "no-map") != b""
+            or prop(board, zap, "firmware-name") != b"qcom/monterey/a540_zap.mdt\0"):
+        sys.exit("Unexpected A540 firmware location")
+    table = board.node_offset_by_phandle(board.getprop(gpu, "operating-points-v2").as_uint32())
+    opp = board.first_subnode(table)
+    if (board.getprop(opp, "opp-hz").as_uint64() != 257000000
+            or board.next_subnode(opp, quiet=(libfdt.NOTFOUND,)) != -libfdt.NOTFOUND):
+        sys.exit("Expected only the first GPU speed")
+    cc = board.path_offset("/soc@0/clock-controller@5065000")
+    rail = board.node_offset_by_phandle(board.getprop(cc, "vdd-gfx-supply").as_uint32())
+    if (board.get_path(rail) != "/soc@0/spmi@800f000/pmic@5/regulators/s1"
+            or any(board.getprop(rail, f"regulator-{limit}-microvolt").as_uint32() != 716000
+                   for limit in ("min", "max"))):
+        sys.exit("Unexpected GPU supply")
+    print("Adreno 540, 257 MHz, PM8005 S1, signed firmware reservation")
+
+
 def check_display(board, panels):
     # The original USB-only images predate the optional supply node.
     display = board.path_offset("/soc@0/display-subsystem@c900000")
@@ -221,7 +247,10 @@ def main():
     parser.add_argument("--pvt-sdc", action="store_true",
                         help="expect Samsung PVT instead of PVT B")
     parser.add_argument("--panels", action="store_true", help="expect native Samsung display")
+    parser.add_argument("--gpu", action="store_true", help="expect native Adreno 540")
     args = parser.parse_args()
+    if args.gpu and not args.panels:
+        parser.error("GPU tests require --panels")
     if args.panels and not args.pvt_sdc:
         parser.error("Native panel tests require --pvt-sdc")
     reference = libfdt.Fdt(subprocess.check_output(
@@ -234,6 +263,7 @@ def main():
         if reference.getprop(0, key) != board.getprop(0, key):
             sys.exit(f"{key} differs from the selected board")
     check_memory(reference, board)
+    check_gpu(board, args.gpu)
     check_display(board, args.panels)
     check_battery(board)
     check_fan(board)
