@@ -78,6 +78,12 @@ elif [ ! -x /bin/cycle-panels ]; then
 	show-eyes --black >/dev/kmsg 2>&1 || echo "Boot picture may still be visible" >/dev/kmsg
 fi
 
+# Bind the camera IOMMU before the kernel gives up waiting for its driver.
+# Leave sensors off and the console available even if memory setup fails.
+if [ -x /bin/load-cameras ] && [ ! -x /test-usb ]; then
+	load-cameras --memory-only >/dev/kmsg 2>&1 || echo "Camera memory setup failed" >/dev/kmsg
+fi
+
 if [ -x /bin/read-system ]; then
 	label=
 	read -r cmdline </proc/cmdline

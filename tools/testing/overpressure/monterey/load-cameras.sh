@@ -8,9 +8,6 @@ devices=/sys/bus/platform/devices
 	echo "Boot the Samsung PVT camera test image first" >&2
 	exit 1
 }
-[ -d /sys/module/oculus_syncboss ] || insmod /oculus-syncboss.ko
-[ -d /sys/module/monterey_cameras ] || insmod /monterey-cameras.ko
-
 # Bind only multimedia memory, leaving USB and the other devices alone.
 if [ ! -d /sys/module/arm_smmu ]; then
 	for device in "$devices"/*.iommu; do
@@ -19,6 +16,16 @@ if [ ! -d /sys/module/arm_smmu ]; then
 	done
 	insmod /arm_smmu.ko
 fi
+if [ "${1:-}" = --memory-only ]; then
+	exit 0
+fi
+[ -L "$devices/ca00020.camss/iommu_group" ] || {
+	echo "Camera memory translation missing. Reboot the camera image." >&2
+	exit 1
+}
+[ -d /sys/module/oculus_syncboss ] || insmod /oculus-syncboss.ko
+[ -d /sys/module/monterey_cameras ] || insmod /monterey-cameras.ko
+
 for _ in 1 2 3 4 5; do
 	[ -c /dev/media0 ] && [ -c /dev/video0 ] && exit 0
 	sleep 1
