@@ -71,7 +71,17 @@ def check_audio(board, enabled):
                                 ("reset", 64, 1), ("enable", 53, 0)):
         if struct.unpack(">III", board.getprop(codec, name + "-gpios"))[1:] != (pin, polarity):
             sys.exit(f"Unexpected CM7104 {name} pin")
-    print("Audio memory, control bus and amplifier pins match the PVT board")
+    sound = board.path_offset("/sound")
+    tlmm = board.get_phandle(board.path_offset("/soc@0/pinctrl@3400000"))
+    if prop(board, sound, "hp-det-gpios") != struct.pack(">6I", tlmm, 43, 1, tlmm, 44, 1):
+        sys.exit("Unexpected headphone detectors")
+    for link, port, line in (("speaker", 16, 1), ("mic", 17, 0)):
+        cpu = board.path_offset(f"/sound/{link}-dai-link/cpu")
+        handle, dai = struct.unpack(">II", board.getprop(cpu, "sound-dai"))
+        node = board.subnode_offset(board.node_offset_by_phandle(handle), f"dai@{port:x}")
+        if dai != port or board.getprop(node, "qcom,sd-lines").as_uint32() != line:
+            sys.exit(f"Unexpected {link} data line")
+    print("Audio memory, codec, MI2S lines and both jack detectors match the PVT board")
 
 
 def check_radios(reference, board, enabled):
