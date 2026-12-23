@@ -32,7 +32,61 @@ static void snapshot(int fd, struct sample *data)
 	}
 }
 
-static int measure(int cpu)
+/* Four independent integer sequences, with a known result after 65536 steps. */
+static int exercise(void)
+{
+	uint32_t a = 1, b = 2, c = 3, d = 4;
+	int i;
+
+	/* Prevent the compiler from folding the entire block into a constant. */
+	asm volatile ("" : "+r" (a), "+r" (b), "+r" (c), "+r" (d));
+	for (i = 0; i < 65536; i++) {
+		a = a * 1664525U + 1013904223U;
+		b = b * 22695477U + 1;
+		c = c * 1103515245U + 12345;
+		d = d * 214013U + 2531011;
+	}
+	return a == 0x38690001 && b == 0xc19f0002 &&
+	       c == 0xc01f0003 && d == 0x5b590004;
+}
+
+/* Bound the load even if the supervising shell dies or the console hangs. */
+static int run_load(int cpu, int fd, int seconds)
+{
+	uint64_t deadline = now_ns();
+	struct sample start, end;
+	pid_t parent = getppid();
+	int sec;
+
+	if (parent == 1)
+		return 1;
+
+	snapshot(fd, &start);
+	for (sec = 1; sec <= seconds; sec++) {
+		unsigned int blocks = 0;
+
+		deadline += 1000000000ULL;
+		while (now_ns() < deadline) {
+			if (getppid() != parent)
+				return 1;
+			if (!exercise()) {
+				fprintf(stderr, "CPU%d arithmetic mismatch\n", cpu);
+				return 1;
+			}
+			blocks++;
+		}
+		snapshot(fd, &end);
+		if (!blocks || end.cycles <= start.cycles ||
+		    end.running_ns <= start.running_ns)
+			return 1;
+		printf("LOAD %d %d %llu %llu %u\n", cpu, sec,
+		       end.cycles - start.cycles, end.running_ns - start.running_ns, blocks);
+		start = end;
+	}
+	return 0;
+}
+
+static int measure(int cpu, int seconds)
 {
 	struct perf_event_attr attr = {
 		.type = PERF_TYPE_HARDWARE,
@@ -58,6 +112,13 @@ static int measure(int cpu)
 		return 1;
 	}
 
+	if (seconds) {
+		int ret = run_load(cpu, fd, seconds);
+
+		close(fd);
+		return ret;
+	}
+
 	snapshot(fd, &start);
 	deadline = now_ns() + 20000000;
 	while (now_ns() < deadline)
@@ -76,17 +137,30 @@ static int measure(int cpu)
 	return 0;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
 	unsigned long allowed = 0;
 	int cpu;
+
+	if (argc == 4 && !strcmp(argv[1], "--load") &&
+	    argv[2][0] >= '0' && argv[2][0] <= '7' && !argv[2][1]) {
+		char *end;
+		long seconds = strtol(argv[3], &end, 10);
+
+		if (!*end && seconds >= 1 && seconds <= 180)
+			return measure(argv[2][0] - '0', seconds);
+	}
+	if (argc != 1) {
+		fprintf(stderr, "Usage: check-speed [--load CPU seconds]\n");
+		return 1;
+	}
 
 	if (syscall(__NR_sched_getaffinity, 0, sizeof(allowed), &allowed) < 0) {
 		perror("get CPU list");
 		return 1;
 	}
 	for (cpu = 0; cpu < 8; cpu++)
-		if ((allowed & (1UL << cpu)) && measure(cpu))
+		if ((allowed & (1UL << cpu)) && measure(cpu, 0))
 			return 1;
 	return 0;
 }

@@ -17,6 +17,7 @@ timeout 60 qemu-system-aarch64 -machine virt,gic-version=3 -cpu cortex-a72 \
 for cpu in 0 1; do
 	grep -Eq "^CPU$cpu: [1-9][0-9]* MHz" "$work/console.log"
 done
+grep -Eq '^LOAD 0 1 [1-9][0-9]* [1-9][0-9]* [1-9][0-9]*' "$work/console.log"
 grep -q '^Monterey CPU scaling setup passed' "$work/console.log"
 grep -q '^Monterey fan simulation passed' "$work/console.log"
 grep -q '^Monterey USB loopback passed' "$work/console.log"

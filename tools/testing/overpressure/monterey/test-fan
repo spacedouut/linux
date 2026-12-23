@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # QEMU only. Exercise the real controller against files in RAM.
 set -eu
+check-speed --load 0 1
 # shellcheck source=fan-control
 . /fan-control
 mkdir /mock
