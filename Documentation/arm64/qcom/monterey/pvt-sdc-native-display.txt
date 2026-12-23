@@ -184,3 +184,58 @@ outputs finished disabled, GPIO 5, 8, 9, 25, 35, 36 and 133 low.
 One pclk1_clk_src update warning during initial link setup, before the
 first picture. No brightness transfer errors or sleep command timeouts.
 Returned to fastboot with unchanged slot and retry counts.
+
+Pixel clock investigation, 2026-12-23 UTC, Samsung PVT
+The first four images below used temporary logging. Each boot started
+with both pixel and byte clock sources selecting PLL0. After load-panels,
+the first link selected PLL0 and the second PLL1. For the pixel clocks
+this changed MMCC offset 0x2024 from 0x100 to 0x200. Offset 0x2004 stayed
+at 0x100. The display tests used brightness 32.
+
+03:44:28  test21, original clock flags
+427f8205156f561a58063a40615a15ff28fa65b18ac15156c693dcb1acc2fdee
+First start, second link, in order
+  PLL1 reset
+  pclk1 42561722 Hz  parent prepared=0  cmd=80000000 cfg=00000200 ret=0
+  pclk1_clk_src: rcg didn't update its configuration.
+  pclk1 106404297 Hz parent prepared=0  cmd=00000001 cfg=00000200 ret=-16
+  PLL1 locked
+  pclk1 106404304 Hz parent prepared=1  cmd=00000000 cfg=00000200 ret=0
+The last request used a 106404297 Hz parent. The 500 checks for bit 0
+to clear at 0x0c8c2020 had timed out before lock. The first link also
+changed rates before lock but reported no timeout. Both passes counted
+360 frames per eye. The second start did not reproduce the warning.
+
+03:45:25  test22, CLK_OPS_PARENT_ENABLE on pixel sources
+18b602056b2a3e8a66b0214d26dc7cd800d01e9347d85e98521271bd95abe4eb
+Rejected. Both PLLs failed to lock during of_clk_set_defaults, before
+the display links were ready. Both reported unbalanced clock references.
+Stopped after setup without starting the pictures.
+
+03:46:32  test23, CLK_SET_RATE_UNGATE on pixel sources only
+97f6a3003512a170b60940986e56aa859587f3b7f3ab86be37cfa82dde881d3f
+Both pixel updates succeeded. The shared PLL stopped before the byte
+clock update on each link. Both byte clock sources timed out in
+clk_byte2_set_rate via dev_pm_opp_set_rate. Both passes counted 360
+frames per eye. Rejected.
+
+03:47:57  test24, CLK_SET_RATE_UNGATE on both pixel and both byte sources
+9064c7a6f6e2d109f9df5f712928579e8561262d527ee60274be04975fdad067
+The trace recorded 83 pixel and 82 byte rate updates per link. All 330
+had a prepared parent, a cleared update bit and a zero return code.
+Both passes counted 360 frames per eye. All four clocks had zero enable
+and prepare counts afterward. Both outputs and all seven panel pins
+finished low or disabled. No clock timeout or PLL lock failure.
+All four boots returned to fastboot with unchanged slot and retry counts.
+
+03:49:16, 03:50:08, 03:50:56  test25, same fix without tracing
+37ecb377d9768a9bf736d214197b2db5bf69df9fd2db454cefda604bb65f5aeb
+Three separate fastboot RAM boots, two display cycles per boot.
+Each run reported both pixel clocks at 106404297 Hz and both byte
+clocks at 79803222 Hz while displaying the first picture.
+All six passes counted 360 frames per eye in five seconds.
+No clock update warning, PLL lock failure or sleep command timeout.
+Both outputs finished disabled with all seven pins low and zero prepare
+and enable counts on all four clock sources. Each boot returned to
+fastboot with unchanged slot and retry counts. These were warm boots.
+We checked the hardware and logs without a new visual inspection.

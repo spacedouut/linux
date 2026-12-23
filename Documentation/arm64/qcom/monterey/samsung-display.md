@@ -107,7 +107,7 @@ make -j4 Image.gz modules
 make CHECK_DTBS=y qcom/msm8998-oculus-monterey-pvt-sdc-panels.dtb
 "$testdir/ramdisk.sh" "$KBUILD_OUTPUT" "$busybox" > "$KBUILD_OUTPUT/monterey.cpio.gz"
 "$testdir/run.sh" "$KBUILD_OUTPUT" "$busybox"
-"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-panels "$KBUILD_OUTPUT/monterey-pvt-sdc-test20.img"
+"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-panels "$KBUILD_OUTPUT/monterey-pvt-sdc-test25.img"
 ```
 
 On a fresh boot of this experimental image, run `load-panels` once
@@ -126,8 +126,8 @@ The pictures and times belong to the test program. Run
 
 ## Brightness
 
-On the Samsung PVT, run `load-panels` once after booting test20. Then
-use [set-brightness](../../../../tools/testing/overpressure/monterey/set-brightness)
+On the Samsung PVT, run `load-panels` once after booting test20 or later.
+Then use [set-brightness](../../../../tools/testing/overpressure/monterey/set-brightness)
 in the USB shell. For example, `set-brightness 128` sets both eyes to
 128 on a scale from 0 to 255. The setting survives switching the screens
 off and on. A new boot starts at the Samsung default of 255. These are
@@ -159,6 +159,40 @@ While asleep, each panel's driver saves the level without sending anything.
 It uses that value in the startup sequence before switching the picture on.
 The test command writes the two controls in sequence. Use the display
 controls to power off the panels even if brightness is set to zero.
+
+## Display clock warning
+
+The bootloader drives both screens from one clock source. Linux 7.2
+gives each display link its own source. The [hardware trace](pvt-sdc-native-display.txt)
+caught Linux changing the second screen's pixel rate while its source
+was off. The controller was still waiting for the change when Linux
+gave up. The source started afterward and the next update worked.
+That explains how a test could show 360 refreshes per eye and still
+have a startup warning.
+
+In Meta's 4.4 tree, `mdss_dsi_config_clk_src()` in
+`drivers/video/fbdev/msm/mdss_dsi.c` selects PLL0 for both halves of
+a split display. In the same directory, `dsi_link_clk_set_rate()` in
+`mdss_dsi_clk.c` skips rate changes while the boot picture is active.
+The 7.2 test drives two independent outputs and has already reset the
+display hardware by the time it sets the rates.
+
+The [DSI host](../../../../drivers/gpu/drm/msm/dsi/dsi_host.c)
+sets the byte and pixel rates before enabling the link. The warning
+comes from `update_config()` in the [clock driver](../../../../drivers/clk/qcom/clk-rcg2.c).
+It polls the update bit 500 times. The [MSM8998 fix](../../../../drivers/clk/qcom/mmcc-msm8998.c)
+asks Linux to run the pixel and byte clock sources while changing their
+rates. The timeout and warning stay in place.
+
+To check a fresh test25 RAM boot, run `load-panels`, `set-brightness 32`
+and `cycle-panels`. Check the log even when both cycles pass.
+
+```sh
+dmesg | grep -Ei "rcg didn't update|PLL.*lock failed|WARNING: drivers/clk"
+```
+
+Expect no matches. Reboot between tests to exercise the first takeover.
+The earlier failure was intermittent and occurred on the first start.
 
 ## Two screens in QEMU
 
