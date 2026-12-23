@@ -32,8 +32,9 @@ if grep -qx CONFIG_SND_SOC_MONTEREY=m "$out/.config" && [[ ${3-} != --qemu ]]; t
 		mkdir -p "$work/include/linux/iio"
 		cp "$kernel"/include/uapi/linux/iio/{events,types}.h "$work/include/linux/iio/"
 		"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" --sysroot="$root" -B"$lib/" \
-			-I"$work/include" -I"$root/usr/include/aarch64-linux-gnu" -I"$root/usr/include" \
-			-Os -Wall -Werror -s -static "$kernel"/tools/iio/{iio_event_monitor,iio_utils}.c \
+			-I"$work/include" -I"$root/usr/include/aarch64-linux-gnu" \
+			-I"$root/usr/include" -Os -Wall -Werror -s -static \
+			"$kernel"/tools/iio/{iio_event_monitor,iio_utils}.c \
 			-o "$work/iio_event_monitor"
 	fi
 fi
@@ -122,10 +123,11 @@ EOF_LIST
 		echo "file /lib/firmware/CM710X.bin $fw/CM710X.bin 0400 0 0"
 	fi
 	if grep -qx CONFIG_OCULUS_SYNCBOSS=m "$out/.config"; then
-		echo "file /oculus-syncboss.ko $out/drivers/iio/proximity/oculus-syncboss.ko 0644 0 0"
+		module=$out/drivers/iio/proximity/oculus-syncboss.ko
+		echo "file /oculus-syncboss.ko $module 0644 0 0"
 		if [[ ${3-} != --qemu ]]; then
 			echo "file /bin/iio_event_monitor $work/iio_event_monitor 0755 0 0"
-			cal=$(realpath "${PROX_CAL:?Set PROX_CAL to the private target calibration directory}")
+			cal=$(realpath "${PROX_CAL:?Set PROX_CAL to the target calibration directory}")
 			for key in CAL_VERSION THDH THDL CANC; do
 				file=PROX_PS_$key
 				echo "file /lib/firmware/$file $cal/$file 0400 0 0"
