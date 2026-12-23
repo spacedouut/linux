@@ -19,6 +19,7 @@ for cpu in 0 1; do
 	grep -Eq "^CPU$cpu: [1-9][0-9]* MHz" "$work/console.log"
 done
 grep -Eq '^LOAD 0 1 [1-9][0-9]* [1-9][0-9]* [1-9][0-9]*' "$work/console.log"
+grep -Eq '^CPU_TIME 0 [1-9][0-9]* [1-9][0-9]*' "$work/console.log"
 grep -qx CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y "$1/.config"
 grep -q '^Monterey USB loopback passed' "$work/console.log"
 if grep -qx CONFIG_MSM_GPUCC_8998=y "$1/.config" && [[ -n ${GPU_SYSROOT:-} ]]; then

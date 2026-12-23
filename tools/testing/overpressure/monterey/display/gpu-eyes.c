@@ -447,6 +447,8 @@ static void show(int seconds)
 		printf("Output %u: %llu refreshes\n", i, (unsigned long long)(last - first[i]));
 	}
 	stop();
+	if (seconds)
+		printf("DRAW_TIME %lld %lld\n", (long long)start, (long long)(start + elapsed));
 	glUseProgram(original);
 	if (program)
 		glDeleteProgram(program);

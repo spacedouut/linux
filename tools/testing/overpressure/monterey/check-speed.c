@@ -51,9 +51,9 @@ static int exercise(void)
 }
 
 /* Bound the load even if the supervising shell dies or the console hangs. */
-static int run_load(int cpu, int fd, int seconds)
+static int run_load(int cpu, int fd, int seconds, int timed)
 {
-	uint64_t deadline = now_ns();
+	uint64_t begin = now_ns(), deadline = begin;
 	struct sample start, end;
 	pid_t parent = getppid();
 	int sec;
@@ -83,10 +83,12 @@ static int run_load(int cpu, int fd, int seconds)
 		       end.cycles - start.cycles, end.running_ns - start.running_ns, blocks);
 		start = end;
 	}
+	if (timed)
+		printf("CPU_TIME %d %llu %llu\n", cpu, begin, now_ns());
 	return 0;
 }
 
-static int measure(int cpu, int seconds)
+static int measure(int cpu, int seconds, int timed)
 {
 	struct perf_event_attr attr = {
 		.type = PERF_TYPE_HARDWARE,
@@ -113,7 +115,7 @@ static int measure(int cpu, int seconds)
 	}
 
 	if (seconds) {
-		int ret = run_load(cpu, fd, seconds);
+		int ret = run_load(cpu, fd, seconds, timed);
 
 		close(fd);
 		return ret;
@@ -142,16 +144,17 @@ int main(int argc, char **argv)
 	unsigned long allowed = 0;
 	int cpu;
 
-	if (argc == 4 && !strcmp(argv[1], "--load") &&
+	if (argc == 4 && (!strcmp(argv[1], "--load") || !strcmp(argv[1], "--timed-load")) &&
 	    argv[2][0] >= '0' && argv[2][0] <= '7' && !argv[2][1]) {
 		char *end;
 		long seconds = strtol(argv[3], &end, 10);
 
-		if (!*end && seconds >= 1 && seconds <= 180)
-			return measure(argv[2][0] - '0', seconds);
+		if (!*end && seconds >= 1 && seconds <= 245)
+			return measure(argv[2][0] - '0', seconds,
+				       !strcmp(argv[1], "--timed-load"));
 	}
 	if (argc != 1) {
-		fprintf(stderr, "Usage: check-speed [--load CPU seconds]\n");
+		fprintf(stderr, "Usage: check-speed [--load|--timed-load CPU seconds]\n");
 		return 1;
 	}
 
@@ -160,7 +163,7 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	for (cpu = 0; cpu < 8; cpu++)
-		if ((allowed & (1UL << cpu)) && measure(cpu, 0))
+		if ((allowed & (1UL << cpu)) && measure(cpu, 0, 0))
 			return 1;
 	return 0;
 }

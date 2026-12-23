@@ -26,7 +26,7 @@ if [ -x /test-usb ]; then
 	fi
 	check-speed || fail "CPU cycle counters"
 	# The load worker exits when orphaned to PID 1. Give it a parent.
-	sh -c 'check-speed --load 0 1; exit $?' || fail "CPU load test"
+	sh -c 'check-speed --timed-load 0 1; exit $?' || fail "CPU load test"
 	if [ -x /bin/gpu-eyes ]; then
 		GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=true \
 			gpu-eyes --simulate || fail "Mesa simulation"
