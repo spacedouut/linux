@@ -39,6 +39,10 @@ if [ -x /test-usb ]; then
 		done
 		echo "Monterey display modules loaded"
 	fi
+	if [ -x /bin/gpu-eyes ]; then
+		LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=true \
+			gpu-eyes --simulate || fail "Mesa simulation"
+	fi
 	insmod /cdc-acm.ko || fail "USB serial test driver"
 	insmod /dummy_hcd.ko || fail "USB loopback controller"
 fi

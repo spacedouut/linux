@@ -20,6 +20,21 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 tools=(return-to-fastboot check-speed display/show-eyes)
+if grep -qx CONFIG_MSM_GPUCC_8998=y "$out/.config" && [[ -n ${GPU_SYSROOT:-} ]]; then
+	root=$(realpath "$GPU_SYSROOT")
+	lib=$root/usr/lib/aarch64-linux-gnu
+	"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" --sysroot="$root" -B"$lib/" \
+		-I"$root/usr/include/aarch64-linux-gnu" -I"$root/usr/include/libdrm" \
+		-I"$root/usr/include" -O2 -Wall -Werror "$here/display/gpu-eyes.c" \
+		-L"$lib" -Wl,-rpath-link,"$lib" -lgbm -lEGL -lGLESv2 -o "$work/gpu-eyes"
+	args=()
+	if [[ ${3-} == --qemu ]]; then
+		args+=(--simulate)
+	elif [[ -n ${GPU_FIRMWARE:-} ]]; then
+		args+=(--firmware "$GPU_FIRMWARE")
+	fi
+	"$here/display/gpu-files.py" "$root" "$work/gpu-eyes" "${args[@]}" > "$work/gpu.list"
+fi
 if grep -qx CONFIG_DRM_MSM_DPU=y "$out/.config"; then
 	tools+=(display/cycle-panels)
 fi
@@ -46,6 +61,10 @@ file /bin/stress-cpu $here/stress-cpu 0755 0 0
 file /bin/check-cooling $here/check-cooling 0755 0 0
 file /bin/check-battery $here/check-battery 0755 0 0
 EOF_LIST
+	if [[ -f $work/gpu.list ]]; then
+		echo "dir /tmp 1777 0 0"
+		cat "$work/gpu.list"
+	fi
 	if [[ -x $work/cycle-panels ]]; then
 		echo "file /bin/cycle-panels $work/cycle-panels 0755 0 0"
 		if grep -qx CONFIG_ARM_SMMU=m "$out/.config" && grep -qx CONFIG_DRM_MSM=m "$out/.config"; then
