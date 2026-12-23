@@ -24,8 +24,14 @@ cleanup()
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-# shellcheck source=fan-control
-. /fan-control
+read_number()
+{
+	IFS= read -r value < "$1" || return 1
+	case "$value" in
+	''|*[!0-9]*|???????*) return 1 ;;
+	esac
+}
+
 cd /sys/class
 fan=
 for hw in hwmon/hwmon*; do
@@ -55,7 +61,7 @@ sample()
 		IFS= read -r name < "$zone/type"
 		read_number "$zone/temp" || stop "no reading from $name"
 		case "$name" in
-		pmi8998-bms)
+		battery-thermal)
 			batt=$value
 			continue
 			;;

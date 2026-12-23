@@ -20,7 +20,8 @@
 		interrupt-parent = <&tlmm>;
 		interrupts = <26 IRQ_TYPE_EDGE_FALLING>;
 		pulses-per-revolution = <2>;
-		cooling-levels = <0 120 255>;
+		fan-failsafe-rpm = <1000>;
+		cooling-levels = <120 255>;
 		#cooling-cells = <2>;
 	};
 
@@ -86,6 +87,21 @@
 	thermal-zones {
 		cpu0-thermal {
 			polling-delay = <1000>;
+
+			trips {
+				cpu0_fan: fan-trip {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&cpu0_fan>;
+					cooling-device = <&fan 0 1>;
+				};
+			};
 		};
 
 		cpu1-thermal {
@@ -102,6 +118,21 @@
 
 		cpu4-thermal {
 			polling-delay = <1000>;
+
+			trips {
+				cpu4_fan: fan-trip {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&cpu4_fan>;
+					cooling-device = <&fan 0 1>;
+				};
+			};
 		};
 
 		cpu5-thermal {
@@ -114,6 +145,84 @@
 
 		cpu7-thermal {
 			polling-delay = <1000>;
+		};
+
+		gpu-bottom-thermal {
+			polling-delay = <1000>;
+
+			trips {
+				gpu_bottom_fan: fan-trip {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&gpu_bottom_fan>;
+					cooling-device = <&fan 0 1>;
+				};
+			};
+		};
+
+		gpu-top-thermal {
+			polling-delay = <1000>;
+
+			trips {
+				gpu_top_fan: fan-trip {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&gpu_top_fan>;
+					cooling-device = <&fan 0 1>;
+				};
+			};
+		};
+
+		mem-thermal {
+			polling-delay = <1000>;
+
+			trips {
+				mem_fan: fan-trip {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&mem_fan>;
+					cooling-device = <&fan 0 1>;
+				};
+			};
+		};
+
+		battery-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <0>;
+			thermal-sensors = <&fuel_gauge>;
+
+			trips {
+				battery_fan: fan-trip {
+					temperature = <48000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&battery_fan>;
+					cooling-device = <&fan 0 1>;
+				};
+			};
 		};
 	};
 
@@ -174,9 +283,10 @@
 };
 
 &pmi8998_lsid0 {
-	battery@4000 {
+	fuel_gauge: battery@4000 {
 		compatible = "qcom,pmi8998-fg";
 		reg = <0x4000>, <0x4100>;
+		#thermal-sensor-cells = <0>;
 	};
 };
 

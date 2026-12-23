@@ -25,17 +25,9 @@ if [ -x /test-usb ]; then
 		fail "headset display test ran on a virtual machine"
 	fi
 	check-speed || fail "CPU cycle counters"
-	/test-fan || fail "fan simulation"
+	check-speed --load 0 1 || fail "CPU load test"
 	insmod /cdc-acm.ko || fail "USB serial test driver"
 	insmod /dummy_hcd.ko || fail "USB loopback controller"
-else
-	# Keep cooling independent of the USB shell and its connections.
-	(
-		cd /sys/class || exit 1
-		# shellcheck source=fan-control
-		. /fan-control
-		fan_supervise
-	) &
 fi
 
 tries=0
