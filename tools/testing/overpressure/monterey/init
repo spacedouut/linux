@@ -27,6 +27,7 @@ if [ -x /test-usb ]; then
 	if show-eyes; then
 		fail "headset display test ran on a virtual machine"
 	fi
+	TMPDIR=/ /test-ipd || fail "IPD conversion"
 	check-speed || fail "CPU cycle counters"
 	# The load worker exits when orphaned to PID 1. Give it a parent.
 	sh -c 'check-speed --timed-load 0 1; exit $?' || fail "CPU load test"
