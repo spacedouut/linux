@@ -48,6 +48,9 @@ file /bin/check-battery $here/check-battery 0755 0 0
 EOF_LIST
 	if [[ -x $work/cycle-panels ]]; then
 		echo "file /bin/cycle-panels $work/cycle-panels 0755 0 0"
+		if grep -qx CONFIG_ARM_SMMU=m "$out/.config" && grep -qx CONFIG_DRM_MSM=m "$out/.config"; then
+			echo "file /bin/load-panels $here/load-panels 0755 0 0"
+		fi
 	fi
 	if grep -qx CONFIG_DRM_MSM=m "$out/.config"; then
 		echo "dir /display 0755 0 0"

@@ -88,13 +88,17 @@ make -j4 Image.gz modules
 make CHECK_DTBS=y qcom/msm8998-oculus-monterey-pvt-sdc-panels.dtb
 "$testdir/ramdisk.sh" "$KBUILD_OUTPUT" "$busybox" > "$KBUILD_OUTPUT/monterey.cpio.gz"
 "$testdir/run.sh" "$KBUILD_OUTPUT" "$busybox"
-"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-panels "$KBUILD_OUTPUT/monterey-pvt-sdc-test14-late.img"
+"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-panels "$KBUILD_OUTPUT/monterey-pvt-sdc-test14-panels.img"
 ```
 
-On the headset the test image waits for a USB command before loading
-the memory and display drivers. Once the drivers are running,
-`cycle-panels --check` asks Linux if both screens can run together
-without turning them on. `cycle-panels` requests both pictures for
+On a fresh boot of this experimental image, run `load-panels` once
+at the USB prompt. It limits the memory driver test to the display,
+checks that the driver actually took control, then starts the display
+drivers. It runs `cycle-panels --check` to check both screens together
+without requesting a picture. If setup fails, capture `dmesg` and
+use `return-to-fastboot` to leave the test.
+
+After a successful check, `cycle-panels` requests both pictures for
 five seconds and switches both outputs off for three seconds, twice.
 It checks the frame counters and that both outputs stop. A person still
 needs to check both lenses for the right picture and a dark interval.

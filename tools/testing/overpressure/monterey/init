@@ -27,6 +27,9 @@ if [ -x /test-usb ]; then
 	check-speed || fail "CPU cycle counters"
 	# The load worker exits when orphaned to PID 1. Give it a parent.
 	sh -c 'check-speed --load 0 1; exit $?' || fail "CPU load test"
+	if [ -x /bin/load-panels ] && load-panels; then
+		fail "headset panel setup ran on a virtual machine"
+	fi
 	if [ -f /arm_smmu.ko ]; then
 		insmod /arm_smmu.ko || fail "SMMU module"
 	fi
