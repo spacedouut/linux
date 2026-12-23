@@ -1280,6 +1280,53 @@ static bool csiphy_is_gen2(u32 version)
 	return ret;
 }
 
+/* MSM8998 D-PHY 5.0 uses a dedicated clock lane at 0x700. In split
+ * mode the last data lane becomes the clock for the second link.
+ */
+static void csiphy_8998_enable(struct csiphy_device *csiphy, u8 settle)
+{
+	void __iomem *base = csiphy->base;
+	struct csiphy_lanes_cfg *lanes = &csiphy->cfg.csi2->lane_cfg;
+	bool split = csiphy->combo_mode;
+	unsigned int i;
+	u8 mask = BIT(7);
+
+	for (i = 0; i < lanes->num_data; i++)
+		mask |= BIT(2 * lanes->data[i].pos);
+	if (split)
+		mask |= BIT(4) | BIT(6);
+
+	writel_relaxed(mask, base + CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(0x800, 5));
+	writel_relaxed(1, base + CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(0x800, 6));
+	writel_relaxed(2, base + CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(0x800, 7));
+	for (i = 0; i <= 7; i++) {
+		void __iomem *lane = base + 0x100 * i;
+		bool clock = i == 7 || (split && i == 6);
+
+		if (!(mask & BIT(i)))
+			continue;
+		writel_relaxed(settle, lane + 0x08);
+		writel_relaxed(0x08, lane + 0x04);
+		writel_relaxed(0x01, lane + 0x2c);
+		writel_relaxed(0x0f, lane + 0x34);
+		writel_relaxed(0x0a, lane + 0x1c);
+		writel_relaxed(0x60, lane + 0x14);
+		writel_relaxed(0xb8, lane + 0x3c);
+		writel_relaxed(clock ? 0x80 : 0x91, lane + 0x00);
+		writel_relaxed(0x52, lane + 0x10);
+		writel_relaxed(clock && split ? 0x1f : 0xfe, lane + 0x38);
+		if (!split)
+			writel_relaxed(0x04, lane + 0x24);
+		if (clock)
+			writel_relaxed(split ? 0xa5 : 0x16, lane + 0x0c);
+	}
+	writel_relaxed(4, base + 0x728);
+	if (split) {
+		writel_relaxed(0x0a, base + 0x428);
+		writel_relaxed(0x0e, base + 0x628);
+	}
+}
+
 static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 				struct csiphy_config *cfg,
 				s64 link_freq, u8 lane_mask)
@@ -1294,6 +1341,11 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 
 	writel_relaxed(0, csiphy->base + CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 33));
 	writel_relaxed(0, csiphy->base + CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 34));
+
+	if (csiphy->camss->res->version == CAMSS_8998) {
+		csiphy_8998_enable(csiphy, settle_cnt);
+		goto mask_irqs;
+	}
 
 	val = CSIPHY_3PH_CMN_CSI_COMMON_CTRL5_CLK_ENABLE;
 	for (i = 0; i < c->num_data; i++)
@@ -1322,6 +1374,7 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 	else
 		csiphy_gen1_config_lanes(csiphy, cfg, settle_cnt);
 
+mask_irqs:
 	/* IRQ_MASK registers - disable all interrupts */
 	for (i = 11; i < 22; i++) {
 		writel_relaxed(0, csiphy->base +
