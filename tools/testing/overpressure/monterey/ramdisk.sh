@@ -36,6 +36,7 @@ slink /bin/sh busybox 0777 0 0
 file /init $here/init 0755 0 0
 file /bin/return-to-fastboot $work/return-to-fastboot 0755 0 0
 file /bin/check-cooling $here/check-cooling 0755 0 0
+file /bin/check-battery $here/check-battery 0755 0 0
 EOF_LIST
 	if [[ ${3-} == --qemu ]]; then
 		echo "file /test-usb $here/test-usb 0755 0 0"

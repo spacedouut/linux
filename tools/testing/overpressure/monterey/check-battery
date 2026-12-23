@@ -1,0 +1,34 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Read only. Positive current flows into the battery.
+set -eu
+battery=/sys/class/power_supply/pmi8998-bms
+if [ ! -r "$battery/present" ]; then
+	echo "Battery gauge unavailable" >&2
+	exit 1
+fi
+if [ "$(cat "$battery/present")" != 1 ]; then
+	echo "Battery missing" >&2
+	exit 1
+fi
+
+capacity=$(cat "$battery/capacity") || {
+	echo "Charge estimate unavailable" >&2
+	capacity=
+}
+voltage=$(cat "$battery/voltage_now")
+current=$(cat "$battery/current_now")
+temp=$(cat "$battery/temp")
+awk -v charge="$capacity" -v uv="$voltage" -v ua="$current" -v t="$temp" '
+BEGIN {
+	if (charge != "")
+		printf "Battery %d%%, ", charge
+	printf "%.3f V, %.1f C\n", uv / 1000000, t / 10
+	if (ua == 0)
+		print "No net battery current"
+	else if (ua > 0)
+		printf "%.1f mA into the battery\n", ua / 1000
+	else
+		printf "%.1f mA out of the battery\n", -ua / 1000
+}'
+[ -n "$capacity" ]
