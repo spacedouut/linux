@@ -34,10 +34,7 @@ until ready; do
 	sleep 1
 done
 
-# Only use the range already measured on the test headset. Set both
-# ceilings before letting the scheduler choose speeds for either group.
+# Leave speed limits to the chip-specific table and thermal driver.
 cd devices/system/cpu/cpufreq
-echo 960000 > policy0/scaling_max_freq
-echo 979200 > policy4/scaling_max_freq
 echo schedutil > policy0/scaling_governor
 echo schedutil > policy4/scaling_governor
