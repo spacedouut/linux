@@ -82,6 +82,41 @@
 		};
 	};
 
+	/* Recheck cooling requests even after leaving passive polling. */
+	thermal-zones {
+		cpu0-thermal {
+			polling-delay = <1000>;
+		};
+
+		cpu1-thermal {
+			polling-delay = <1000>;
+		};
+
+		cpu2-thermal {
+			polling-delay = <1000>;
+		};
+
+		cpu3-thermal {
+			polling-delay = <1000>;
+		};
+
+		cpu4-thermal {
+			polling-delay = <1000>;
+		};
+
+		cpu5-thermal {
+			polling-delay = <1000>;
+		};
+
+		cpu6-thermal {
+			polling-delay = <1000>;
+		};
+
+		cpu7-thermal {
+			polling-delay = <1000>;
+		};
+	};
+
 	oled_avdd: regulator-oled-avdd {
 		compatible = "oculus,monterey-oled-avdd";
 		regulator-name = "oled-avdd";
