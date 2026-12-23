@@ -2,6 +2,8 @@
 config VIDEO_MONTEREY_CAMERAS
 	tristate "Oculus Quest 1 tracking cameras"
 	depends on V4L_PLATFORM_DRIVERS && VIDEO_DEV
+	depends on VIDEO_V4L2_SUBDEV_API
+	select V4L2_ASYNC
 	depends on OCULUS_SYNCBOSS && OF && COMMON_CLK && REGULATOR
 	help
 	  Control the four tracking sensors attached to the Monterey

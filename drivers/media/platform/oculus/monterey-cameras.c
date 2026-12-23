@@ -9,20 +9,43 @@
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
 #include <linux/unaligned.h>
+#include <media/v4l2-async.h>
+#include <media/v4l2-ctrls.h>
+#include <media/v4l2-subdev.h>
 
 #define MONTEREY_CAMERAS	4
 #define MONTEREY_MCLK		24000000
+#define SB_SET_DATA		3
 #define SB_CAMERA_PROBE		40
 #define SB_CAMERA_RELEASE	41
+#define SB_CAMERA_EXPOSURE	42
+#define SB_CAMERA_START		44
+#define SB_CAMERA_STOP		45
+#define SB_CAMERA_INIT		46
+#define SB_CAMERA_DEINIT	47
 #define SB_CAMERA_READ		51
 #define SB_CAMERA_MASK		70
 #define SB_CAMERA_VALUE		72
 #define SB_STATUS		125
 
+#define SB_CAMERA_PERIOD	137
+#define SB_CAMERA_BPP		140
+#define SB_CAMERA_TAG		141
+
 #define OV7251_CHIP_ID_REG	0x300a
 #define OV7251_CHIP_ID		0x7750
 
+struct monterey_sensor {
+	struct v4l2_subdev sd;
+	struct v4l2_ctrl_handler ctrls;
+	struct media_pad pad;
+	struct fwnode_handle *endpoint;
+};
+
 struct monterey_cameras {
+	struct monterey_sensor sensors[MONTEREY_CAMERAS];
+	struct mutex lock; /* Protects the shared streaming state. */
+	unsigned long active;
 	struct device *dev;
 	struct clk_bulk_data clks[MONTEREY_CAMERAS];
 	struct regulator_bulk_data supplies[3];
@@ -85,32 +108,220 @@ static int monterey_check_ids(struct monterey_cameras *cams)
 	return 0;
 }
 
-static int monterey_detect(struct monterey_cameras *cams)
+static int monterey_status(struct monterey_cameras *cams, u8 cmd, const u8 *data, u8 len)
 {
-	struct device *hub = cams->dev->parent;
 	__le32 status;
+	int ret;
+
+	ret = oculus_syncboss_command(cams->dev->parent, cmd, data, len,
+				      SB_STATUS, &status, sizeof(status));
+	if (ret)
+		return ret;
+	return status ? -EIO : 0;
+}
+
+static int monterey_release(struct monterey_cameras *cams)
+{
+	int ret = monterey_status(cams, SB_CAMERA_RELEASE, NULL, 0);
+
+	monterey_power_off(cams);
+	return ret;
+}
+
+static int monterey_acquire(struct monterey_cameras *cams)
+{
 	u8 mask;
-	int ret, release;
+	int ret;
 
 	ret = monterey_power_on(cams);
 	if (ret)
 		return ret;
-	ret = oculus_syncboss_command(hub, SB_CAMERA_PROBE, NULL, 0,
+	ret = oculus_syncboss_command(cams->dev->parent, SB_CAMERA_PROBE, NULL, 0,
 				      SB_CAMERA_MASK, &mask, sizeof(mask));
-	if (!ret && mask == GENMASK(MONTEREY_CAMERAS - 1, 0))
+	if (!ret && mask != GENMASK(MONTEREY_CAMERAS - 1, 0))
+		ret = -ENODEV;
+	if (!ret)
 		ret = monterey_check_ids(cams);
-	release = oculus_syncboss_command(hub, SB_CAMERA_RELEASE, NULL, 0,
-					  SB_STATUS, &status, sizeof(status));
-	monterey_power_off(cams);
-
 	if (ret)
-		return dev_err_probe(cams->dev, ret, "Camera discovery failed\n");
-	if (release || status)
-		return dev_err_probe(cams->dev, release ?: -EIO, "Camera release failed\n");
-	if (mask != GENMASK(MONTEREY_CAMERAS - 1, 0))
-		return dev_err_probe(cams->dev, -ENODEV, "Camera mask %#x\n", mask);
-	dev_info(cams->dev, "Found four OV7251 tracking sensors\n");
+		monterey_release(cams);
+	return ret;
+}
+
+static int monterey_stop(struct monterey_cameras *cams)
+{
+	u8 count = MONTEREY_CAMERAS;
+	int ret, deinit, release;
+
+	ret = monterey_status(cams, SB_CAMERA_STOP, &count, 1);
+	deinit = monterey_status(cams, SB_CAMERA_DEINIT, &count, 1);
+	release = monterey_release(cams);
+	return ret ?: deinit ?: release;
+}
+
+static int monterey_start(struct monterey_cameras *cams)
+{
+	struct device *hub = cams->dev->parent;
+	const u8 bpp[] = { SB_CAMERA_BPP, 8 };
+	const u8 tags[] = { SB_CAMERA_TAG, 1 };
+	u8 period[5] = { SB_CAMERA_PERIOD };
+	__le16 settings[MONTEREY_CAMERAS * 2];
+	u8 count = MONTEREY_CAMERAS;
+	int i, ret;
+
+	ret = monterey_acquire(cams);
+	if (ret)
+		return ret;
+	ret = monterey_status(cams, SB_SET_DATA, bpp, sizeof(bpp));
+	if (ret)
+		goto release;
+	ret = oculus_syncboss_command(hub, SB_CAMERA_INIT, &count, 1, 0, NULL, 0);
+	if (ret)
+		goto deinit;
+
+	/* The hub programs all four sensors without an acknowledgement. */
+	msleep(120);
+	put_unaligned_le32(33333, period + 1);
+	ret = monterey_status(cams, SB_SET_DATA, period, sizeof(period));
+	if (ret)
+		goto deinit;
+	ret = monterey_status(cams, SB_SET_DATA, tags, sizeof(tags));
+	if (ret)
+		goto deinit;
+	ret = oculus_syncboss_command(hub, SB_CAMERA_START, &count, 1, 0, NULL, 0);
+	if (ret)
+		goto stop;
+
+	/* Exposure in microseconds, followed by gains in sixteenths. */
+	for (i = 0; i < MONTEREY_CAMERAS; i++) {
+		settings[i] = cpu_to_le16(4000);
+		settings[i + MONTEREY_CAMERAS] = cpu_to_le16(32);
+	}
+	ret = oculus_syncboss_command(hub, SB_CAMERA_EXPOSURE, settings,
+				      sizeof(settings), 0, NULL, 0);
+	if (!ret)
+		return 0;
+
+stop:
+	monterey_status(cams, SB_CAMERA_STOP, &count, 1);
+deinit:
+	monterey_status(cams, SB_CAMERA_DEINIT, &count, 1);
+release:
+	monterey_release(cams);
+	return ret;
+}
+
+static int monterey_stream(struct v4l2_subdev *sd, int enable)
+{
+	struct monterey_cameras *cams = v4l2_get_subdevdata(sd);
+	unsigned long bit = BIT(container_of(sd, struct monterey_sensor, sd) - cams->sensors);
+	int ret = 0;
+
+	guard(mutex)(&cams->lock);
+	if (enable) {
+		if (!cams->active)
+			ret = monterey_start(cams);
+		if (!ret)
+			cams->active |= bit;
+	} else if (cams->active & bit) {
+		cams->active &= ~bit;
+		if (!cams->active)
+			ret = monterey_stop(cams);
+	}
+	return ret;
+}
+
+static int monterey_format(struct v4l2_subdev *sd, struct v4l2_subdev_state *state,
+			   struct v4l2_subdev_format *fmt)
+{
+	fmt->format = (struct v4l2_mbus_framefmt) {
+		.width = 640, .height = 480,
+		.code = MEDIA_BUS_FMT_Y8_1X8,
+		.field = V4L2_FIELD_NONE,
+		.colorspace = V4L2_COLORSPACE_RAW,
+	};
 	return 0;
+}
+
+static int monterey_code(struct v4l2_subdev *sd, struct v4l2_subdev_state *state,
+			 struct v4l2_subdev_mbus_code_enum *code)
+{
+	if (code->index)
+		return -EINVAL;
+	code->code = MEDIA_BUS_FMT_Y8_1X8;
+	return 0;
+}
+
+static const struct v4l2_subdev_video_ops monterey_video_ops = {
+	.s_stream = monterey_stream,
+};
+
+static const struct v4l2_subdev_pad_ops monterey_pad_ops = {
+	.enum_mbus_code = monterey_code,
+	.get_fmt = monterey_format,
+	.set_fmt = monterey_format,
+};
+
+static const struct v4l2_subdev_ops monterey_ops = {
+	.video = &monterey_video_ops,
+	.pad = &monterey_pad_ops,
+};
+
+static void monterey_unregister(void *data)
+{
+	struct monterey_sensor *sensor = data;
+
+	v4l2_async_unregister_subdev(&sensor->sd);
+	monterey_stream(&sensor->sd, 0);
+	v4l2_subdev_cleanup(&sensor->sd);
+	media_entity_cleanup(&sensor->sd.entity);
+	v4l2_ctrl_handler_free(&sensor->ctrls);
+	fwnode_handle_put(sensor->endpoint);
+}
+
+static int monterey_register(struct monterey_cameras *cams, unsigned int i)
+{
+	static const s64 frequencies[] = { 240000000 };
+	struct monterey_sensor *sensor = &cams->sensors[i];
+	struct v4l2_subdev *sd = &sensor->sd;
+	struct v4l2_ctrl *freq;
+	int ret;
+
+	sensor->endpoint = fwnode_graph_get_endpoint_by_id(dev_fwnode(cams->dev), i, 0, 0);
+	if (!sensor->endpoint)
+		return -EINVAL;
+
+	v4l2_subdev_init(sd, &monterey_ops);
+	sd->dev = cams->dev;
+	sd->owner = THIS_MODULE;
+	sd->entity.function = MEDIA_ENT_F_CAM_SENSOR;
+	sd->flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
+	v4l2_set_subdevdata(sd, cams);
+	snprintf(sd->name, sizeof(sd->name), "monterey-ov7251-%u", i);
+	sensor->pad.flags = MEDIA_PAD_FL_SOURCE;
+	v4l2_ctrl_handler_init(&sensor->ctrls, 2);
+	freq = v4l2_ctrl_new_int_menu(&sensor->ctrls, NULL, V4L2_CID_LINK_FREQ,
+				      0, 0, frequencies);
+	if (freq)
+		freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+	v4l2_ctrl_new_std(&sensor->ctrls, NULL, V4L2_CID_PIXEL_RATE,
+			  48000000, 48000000, 1, 48000000);
+	ret = sensor->ctrls.error;
+	if (ret)
+		goto cleanup;
+	sd->ctrl_handler = &sensor->ctrls;
+	ret = media_entity_pads_init(&sd->entity, 1, &sensor->pad);
+	if (ret)
+		goto cleanup;
+	ret = v4l2_async_subdev_endpoint_add(sd, sensor->endpoint);
+	if (ret)
+		goto cleanup;
+	ret = v4l2_async_register_subdev(sd);
+	if (ret)
+		goto cleanup;
+	return devm_add_action_or_reset(cams->dev, monterey_unregister, sensor);
+cleanup:
+	monterey_unregister(sensor);
+	return ret;
 }
 
 static int monterey_probe(struct platform_device *pdev)
@@ -148,7 +359,22 @@ static int monterey_probe(struct platform_device *pdev)
 	}
 
 	platform_set_drvdata(pdev, cams);
-	return monterey_detect(cams);
+	mutex_init(&cams->lock);
+	ret = monterey_acquire(cams);
+	if (ret)
+		return dev_err_probe(dev, ret, "Camera discovery failed\n");
+	ret = monterey_release(cams);
+	if (ret)
+		return dev_err_probe(dev, ret, "Camera release failed\n");
+	dev_info(dev, "Found four OV7251 tracking sensors\n");
+	if (!fwnode_graph_get_endpoint_count(dev_fwnode(dev), 0))
+		return 0;
+	for (i = 0; i < MONTEREY_CAMERAS; i++) {
+		ret = monterey_register(cams, i);
+		if (ret)
+			return dev_err_probe(dev, ret, "Cannot register sensor %d\n", i);
+	}
+	return 0;
 }
 
 static const struct of_device_id monterey_match[] = {
