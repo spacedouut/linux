@@ -59,10 +59,8 @@ static unsigned int cm7104_address(unsigned int reg)
 }
 
 /* The outer regmap lock covers the entire indirect I2C transaction. */
-static int cm7104_read(void *context, unsigned int reg, unsigned int *val)
+static int cm7104_read_word(struct regmap *control, unsigned int addr, unsigned int *val)
 {
-	struct regmap *control = context;
-	unsigned int addr = cm7104_address(reg);
 	const struct reg_sequence seq[] = {
 		{ CM7104_ADDR_HI, addr >> 16 },
 		{ CM7104_ADDR_LO, addr & 0xffff },
@@ -81,8 +79,17 @@ static int cm7104_read(void *context, unsigned int reg, unsigned int *val)
 	if (ret)
 		return ret;
 
-	*val = reg < CM7104_CLEAR_INPUT ? lo : (hi << 16) | lo;
+	*val = (hi << 16) | lo;
 	return 0;
+}
+
+static int cm7104_read(void *context, unsigned int reg, unsigned int *val)
+{
+	int ret = cm7104_read_word(context, cm7104_address(reg), val);
+
+	if (!ret && reg < CM7104_CLEAR_INPUT)
+		*val &= 0xffff;
+	return ret;
 }
 
 static int cm7104_write(void *context, unsigned int reg, unsigned int val)
@@ -110,7 +117,10 @@ static const struct regmap_config cm7104_dsp_config = {
 static int cm7104_upload(struct spi_device *spi, u8 *tx, u32 addr, const u8 *data,
 			 u32 len)
 {
-	unsigned int n, i;
+	struct cm7104 *cm = spi_get_drvdata(spi);
+	unsigned int n, i, val;
+	bool first = true;
+	bool retried = false;
 	int ret;
 
 	while (len) {
@@ -130,6 +140,23 @@ static int cm7104_upload(struct spi_device *spi, u8 *tx, u32 addr, const u8 *dat
 		ret = spi_write(spi, tx, n + 6);
 		if (ret)
 			return ret;
+		/*
+		 * The first SPI burst after power-on can be lost even when
+		 * the controller reports success. Check each block's first
+		 * word over I2C before continuing with the DSP held in reset.
+		 */
+		if (first) {
+			ret = cm7104_read_word(cm->control, addr, &val);
+			if (ret)
+				return ret;
+			if (val != get_unaligned_le32(data)) {
+				if (retried)
+					return -EIO;
+				retried = true;
+				continue;
+			}
+			first = false;
+		}
 		data += n;
 		addr += n;
 		len -= n;
@@ -424,14 +451,6 @@ static int cm7104_probe(struct spi_device *spi)
 	if (ret)
 		return ret;
 	ret = cm7104_boot(spi, cm, fw);
-	if (ret == -ETIMEDOUT) {
-		/* The DSP sometimes stays in reset after a cold power-up. */
-		dev_warn(dev, "DSP startup timed out, retrying once\n");
-		cm7104_power_off(cm);
-		msleep(20);
-		cm7104_power_on(cm);
-		ret = cm7104_boot(spi, cm, fw);
-	}
 	release_firmware(fw);
 	if (ret)
 		return dev_err_probe(dev, ret, "Cannot start codec DSP\n");
