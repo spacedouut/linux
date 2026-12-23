@@ -163,8 +163,8 @@ config SND_SOC_MONTEREY
 	select SND_SOC_QCOM_COMMON
 	select SND_SOC_CM7104
 	help
-	  Enable primary MI2S playback through the CM7104 on Monterey.
-	  The Qualcomm audio processor feeds two channels to the codec.
+	  Enable stereo playback and capture through the CM7104 on Monterey.
+	  The card reports both headphone sockets as one ALSA jack.
 	  Both processors require firmware supplied separately.
 	  To build as a module choose M here. The module is called monterey.
 

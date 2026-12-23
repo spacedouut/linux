@@ -797,7 +797,7 @@ config SND_SOC_CM7104
 	select REGMAP_I2C
 	select FW_LOADER
 	help
-	  Enable stereo speaker playback on the C-Media CM7104. The codec
+	  Enable stereo playback and capture on the C-Media CM7104. The codec
 	  uses I2C for controls and SPI to load its DSP firmware.
 	  The board must supply the clock, regulators and amplifier pins.
 	  The module is called cm7104 and needs CM710X.bin.

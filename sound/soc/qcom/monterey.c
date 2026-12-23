@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Oculus Quest 1 primary MI2S playback
+// Oculus Quest 1 primary MI2S playback and capture
 
+#include <linux/gpio/consumer.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <sound/jack.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
 
@@ -11,6 +13,57 @@
 
 #define MONTEREY_RATE 48000
 #define MONTEREY_BCLK (MONTEREY_RATE * 2 * 16)
+
+struct monterey {
+	struct snd_soc_card card;
+	struct snd_soc_jack jack;
+	struct snd_soc_jack_pin pins[2];
+	struct snd_soc_jack_gpio detect[2];
+};
+
+/* Both sockets share an amplifier. Removing just one must not enable speakers. */
+static int monterey_jack_status(void *data)
+{
+	struct monterey *priv = data;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(priv->detect); i++)
+		if (gpiod_get_value_cansleep(priv->detect[i].desc))
+			return SND_JACK_HEADPHONE;
+
+	return 0;
+}
+
+static int monterey_jack_init(struct snd_soc_card *card)
+{
+	struct monterey *priv = snd_soc_card_get_drvdata(card);
+	int i, ret;
+
+	priv->pins[0].pin = "HP";
+	priv->pins[0].mask = SND_JACK_HEADPHONE;
+	priv->pins[1].pin = "SPK";
+	priv->pins[1].mask = SND_JACK_HEADPHONE;
+	priv->pins[1].invert = true;
+
+	ret = snd_soc_card_jack_new_pins(card, "Headphone Jack", SND_JACK_HEADPHONE,
+					 &priv->jack, priv->pins, ARRAY_SIZE(priv->pins));
+	if (ret)
+		return ret;
+
+	for (i = 0; i < ARRAY_SIZE(priv->detect); i++) {
+		struct snd_soc_jack_gpio *gpio = &priv->detect[i];
+
+		gpio->name = "hp-det";
+		gpio->idx = i;
+		gpio->report = SND_JACK_HEADPHONE;
+		gpio->debounce_time = 150;
+		gpio->data = priv;
+		gpio->jack_status_check = monterey_jack_status;
+	}
+
+	return snd_soc_jack_add_gpiods(card->dev, &priv->jack,
+				       ARRAY_SIZE(priv->detect), priv->detect);
+}
 
 static int monterey_startup(struct snd_pcm_substream *substream)
 {
@@ -22,17 +75,24 @@ static int monterey_startup(struct snd_pcm_substream *substream)
 	if (ret)
 		return ret;
 
+	/* Playback and capture share one bit clock on the codec DAI. */
+	if (snd_soc_dai_active(snd_soc_rtd_to_codec(rtd, 0)))
+		return 0;
+
 	return snd_soc_dai_set_sysclk(cpu, Q6AFE_LPASS_CLK_ID_PRI_MI2S_IBIT,
-				      MONTEREY_BCLK, SNDRV_PCM_STREAM_PLAYBACK);
+				      MONTEREY_BCLK, substream->stream);
 }
 
 static void monterey_shutdown(struct snd_pcm_substream *substream)
 {
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 
+	if (snd_soc_dai_active(snd_soc_rtd_to_codec(rtd, 0)))
+		return;
+
 	snd_soc_dai_set_sysclk(snd_soc_rtd_to_cpu(rtd, 0),
 			       Q6AFE_LPASS_CLK_ID_PRI_MI2S_IBIT, 0,
-			       SNDRV_PCM_STREAM_PLAYBACK);
+			       substream->stream);
 }
 
 static int monterey_fixup(struct snd_soc_pcm_runtime *rtd,
@@ -58,12 +118,16 @@ static int monterey_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct snd_soc_dai_link *link;
 	struct snd_soc_card *card;
+	struct monterey *priv;
 	int i, ret;
 
-	card = devm_kzalloc(dev, sizeof(*card), GFP_KERNEL);
-	if (!card)
+	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
+	if (!priv)
 		return -ENOMEM;
 
+	card = &priv->card;
+	snd_soc_card_set_drvdata(card, priv);
+	card->late_probe = monterey_jack_init;
 	card->dev = dev;
 	card->owner = THIS_MODULE;
 	card->driver_name = "Monterey";

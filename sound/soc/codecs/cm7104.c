@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * C-Media CM7104 stereo playback
+ * C-Media CM7104 stereo playback and capture
  * Based on the CM710x protocol by Tzung-Dar Tsai, Copyright 2017.
  */
 
@@ -28,9 +28,13 @@
 #define CM7104_DATA_HI		0x04
 
 #define CM7104_REG(n)		(n)
+#define CM7104_LOUT		CM7104_REG(0x01)
+#define CM7104_HP_VOL		CM7104_REG(0x1a)
 #define CM7104_DSP_MIX		CM7104_REG(0x1b)
 #define CM7104_SPK_VOL		CM7104_REG(0x1c)
+#define CM7104_MIC_VOL		CM7104_REG(0x1f)
 #define CM7104_DAC_MIX		CM7104_REG(0x2a)
+#define CM7104_HP_MIX		CM7104_REG(0x2b)
 #define CM7104_TDM1		CM7104_REG(0x3b)
 #define CM7104_TDM2		CM7104_REG(0x40)
 #define CM7104_POWER		CM7104_REG(0x61)
@@ -41,11 +45,13 @@
 #define CM7104_CLEAR_INPUT	0x100
 #define CM7104_VERSION		0x107
 #define CM7104_EQ		0x108
+#define CM7104_MIC_ARRAY	0x10c
 
 struct cm7104 {
 	struct regmap *control;
 	struct regmap *dsp;
 	struct gpio_desc *speaker;
+	struct gpio_desc *headphone;
 	struct gpio_desc *reset;
 	struct gpio_desc *enable;
 };
@@ -111,7 +117,7 @@ static const struct regmap_config cm7104_dsp_config = {
 	.val_bits = 32,
 	.reg_read = cm7104_read,
 	.reg_write = cm7104_write,
-	.max_register = CM7104_EQ,
+	.max_register = CM7104_MIC_ARRAY,
 };
 
 static int cm7104_upload(struct spi_device *spi, u8 *tx, u32 addr, const u8 *data,
@@ -204,10 +210,7 @@ static int cm7104_mute(struct regmap *map, bool mute)
 	ret = regmap_update_bits(map, CM7104_DSP_MIX, 0x88, mute ? 0x88 : 0);
 	if (ret)
 		return ret;
-	ret = regmap_update_bits(map, CM7104_DAC_MIX, 0x2020, mute ? 0x2020 : 0);
-	if (ret)
-		return ret;
-	return regmap_update_bits(map, CM7104_SPK_VOL, 0x8080, mute ? 0x8080 : 0);
+	return regmap_update_bits(map, CM7104_DAC_MIX, 0x2020, mute ? 0x2020 : 0);
 }
 
 static int cm7104_boot(struct spi_device *spi, struct cm7104 *cm, const struct firmware *fw)
@@ -269,6 +272,18 @@ static int cm7104_boot(struct spi_device *spi, struct cm7104 *cm, const struct f
 	if (ret)
 		return ret;
 	dev_info(&spi->dev, "DSP firmware %#x\n", val);
+	ret = regmap_update_bits(cm->dsp, CM7104_SPK_VOL, 0x8080, 0x8080);
+	if (ret)
+		return ret;
+	ret = regmap_update_bits(cm->dsp, CM7104_MIC_VOL, 0x8080, 0x8080);
+	if (ret)
+		return ret;
+	ret = regmap_update_bits(cm->dsp, CM7104_HP_MIX, 0x2020, 0x2020);
+	if (ret)
+		return ret;
+	ret = regmap_update_bits(cm->dsp, CM7104_LOUT, 0xa000, 0xa000);
+	if (ret)
+		return ret;
 	return regmap_write(cm->dsp, CM7104_EQ, 1);
 }
 
@@ -299,25 +314,51 @@ static int cm7104_amp_event(struct snd_soc_dapm_widget *w,
 {
 	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
 	struct cm7104 *cm = snd_soc_component_get_drvdata(component);
+	bool hp = w->reg == SND_SOC_NOPM;
+	struct gpio_desc *amp = hp ? cm->headphone : cm->speaker;
+	unsigned int reg = hp ? CM7104_HP_MIX : CM7104_SPK_VOL;
+	unsigned int mask = hp ? 0x2020 : 0x8080;
 	int ret;
 
 	if (event == SND_SOC_DAPM_POST_PMU) {
 		/* Allow the serial clock to settle before enabling the output. */
 		msleep(50);
+		if (hp) {
+			ret = regmap_update_bits(cm->dsp, CM7104_LOUT, 0xa000, 0);
+			if (ret)
+				return ret;
+		}
 		ret = cm7104_mute(cm->dsp, false);
 		if (ret)
 			return ret;
-		gpiod_set_value_cansleep(cm->speaker, 1);
+		ret = regmap_update_bits(cm->dsp, reg, mask, 0);
+		if (ret)
+			return ret;
+		gpiod_set_value_cansleep(amp, 1);
 		return 0;
 	}
 
-	gpiod_set_value_cansleep(cm->speaker, 0);
+	gpiod_set_value_cansleep(amp, 0);
+	ret = regmap_update_bits(cm->dsp, reg, mask, mask);
+	if (ret)
+		return ret;
+	if (hp) {
+		ret = regmap_update_bits(cm->dsp, CM7104_LOUT, 0xa000, 0xa000);
+		if (ret)
+			return ret;
+	}
 	return cm7104_mute(cm->dsp, true);
 }
 
 static const DECLARE_TLV_DB_SCALE(cm7104_gain, -1725, 75, 0);
 
+static const DECLARE_TLV_DB_SCALE(cm7104_hp_gain, -6525, 75, 0);
+
 static const struct snd_kcontrol_new cm7104_controls[] = {
+	SOC_DOUBLE_TLV("Headphone Playback Volume", CM7104_HP_VOL, 9, 1, 87, 0, cm7104_hp_gain),
+	SOC_DOUBLE_TLV("Mic Capture Volume", CM7104_MIC_VOL, 9, 1, 31, 0, cm7104_gain),
+	SOC_DOUBLE("Mic Capture Switch", CM7104_MIC_VOL, 15, 7, 1, 1),
+	SOC_SINGLE("Mic Array Switch", CM7104_MIC_ARRAY, 0, 1, 0),
 	SOC_DOUBLE_TLV("Speaker Playback Volume", CM7104_SPK_VOL, 9, 1, 31, 0, cm7104_gain),
 };
 
@@ -330,12 +371,22 @@ static const struct snd_soc_dapm_widget cm7104_widgets[] = {
 	SND_SOC_DAPM_OUT_DRV_E("Speaker Amp", CM7104_POWER, 14, 0, NULL, 0,
 			       cm7104_amp_event, SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
 	SND_SOC_DAPM_OUTPUT("SPK"),
+	SND_SOC_DAPM_SWITCH("Headphone", SND_SOC_NOPM, 0, 0, &cm7104_switch),
+	SND_SOC_DAPM_OUT_DRV_E("Headphone Amp", SND_SOC_NOPM, 0, 0, NULL, 0,
+			       cm7104_amp_event, SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
+	SND_SOC_DAPM_OUTPUT("HP"),
+	SND_SOC_DAPM_INPUT("MIC"),
+	SND_SOC_DAPM_AIF_OUT("AIF1TX", "AIF1 Capture", 0, SND_SOC_NOPM, 0, 0),
 };
 
 static const struct snd_soc_dapm_route cm7104_routes[] = {
 	{ "Speaker", "Switch", "AIF1RX" },
 	{ "Speaker Amp", NULL, "Speaker" },
 	{ "SPK", NULL, "Speaker Amp" },
+	{ "Headphone", "Switch", "AIF1RX" },
+	{ "Headphone Amp", NULL, "Headphone" },
+	{ "HP", NULL, "Headphone Amp" },
+	{ "AIF1TX", NULL, "MIC" },
 };
 
 static const struct snd_soc_component_driver cm7104_component = {
@@ -360,6 +411,13 @@ static struct snd_soc_dai_driver cm7104_dai = {
 		.rates = SNDRV_PCM_RATE_48000,
 		.formats = SNDRV_PCM_FMTBIT_S16_LE,
 	},
+	.capture = {
+		.stream_name = "AIF1 Capture",
+		.channels_min = 2,
+		.channels_max = 2,
+		.rates = SNDRV_PCM_RATE_48000,
+		.formats = SNDRV_PCM_FMTBIT_S16_LE,
+	},
 	.ops = &cm7104_ops,
 };
 
@@ -376,6 +434,7 @@ static void cm7104_power_off(void *data)
 	struct cm7104 *cm = data;
 
 	gpiod_set_value_cansleep(cm->speaker, 0);
+	gpiod_set_value_cansleep(cm->headphone, 0);
 	gpiod_set_value_cansleep(cm->reset, 1);
 	gpiod_set_value_cansleep(cm->enable, 0);
 }
@@ -406,7 +465,6 @@ static int cm7104_probe(struct spi_device *spi)
 	static const char * const supplies[] = { "dvdd", "avdd", "amic" };
 	struct device *dev = &spi->dev;
 	const struct firmware *fw;
-	struct gpio_desc *hp;
 	struct cm7104 *cm;
 	struct clk *clk;
 	int ret;
@@ -425,9 +483,9 @@ static int cm7104_probe(struct spi_device *spi)
 	cm->speaker = devm_gpiod_get(dev, "speaker", GPIOD_OUT_LOW);
 	if (IS_ERR(cm->speaker))
 		return PTR_ERR(cm->speaker);
-	hp = devm_gpiod_get(dev, "headphone", GPIOD_OUT_LOW);
-	if (IS_ERR(hp))
-		return PTR_ERR(hp);
+	cm->headphone = devm_gpiod_get(dev, "headphone", GPIOD_OUT_LOW);
+	if (IS_ERR(cm->headphone))
+		return PTR_ERR(cm->headphone);
 	cm->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(cm->reset))
 		return PTR_ERR(cm->reset);
