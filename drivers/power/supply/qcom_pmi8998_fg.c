@@ -10,6 +10,7 @@
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
+#include <linux/thermal.h>
 #include <linux/unaligned.h>
 #include <linux/units.h>
 #include <soc/qcom/qcom-spmi-pmic.h>
@@ -161,10 +162,31 @@ static const struct power_supply_desc pmi8998_fg_desc = {
 	.get_property = pmi8998_fg_get_property,
 };
 
+static int pmi8998_fg_get_temp(struct thermal_zone_device *tz, int *temp)
+{
+	struct power_supply *psy = thermal_zone_device_priv(tz);
+	union power_supply_propval val;
+	int ret;
+
+	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_TEMP, &val);
+	if (ret)
+		return ret;
+
+	/* Power supplies report tenths of a degree, thermal uses millidegrees. */
+	*temp = val.intval * 100;
+	return 0;
+}
+
+static const struct thermal_zone_device_ops pmi8998_fg_thermal_ops = {
+	.get_temp = pmi8998_fg_get_temp,
+};
+
 static int pmi8998_fg_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct power_supply_config config = { .fwnode = dev_fwnode(dev) };
+	const struct power_supply_desc *desc = &pmi8998_fg_desc;
+	struct thermal_zone_device *tz;
 	const struct qcom_spmi_pmic *pmic;
 	struct power_supply *psy;
 	struct pmi8998_fg *fg;
@@ -206,9 +228,25 @@ static int pmi8998_fg_probe(struct platform_device *pdev)
 	if (subtype != FG_INFO)
 		return dev_err_probe(dev, -ENODEV, "Unexpected battery info block\n");
 
+	/* Avoid creating a second, tripless zone for the same sensor. */
+	if (IS_ENABLED(CONFIG_THERMAL_OF) &&
+	    device_property_present(dev, "#thermal-sensor-cells")) {
+		struct power_supply_desc *copy;
+
+		copy = devm_kmemdup(dev, desc, sizeof(*desc), GFP_KERNEL);
+		if (!copy)
+			return -ENOMEM;
+		copy->no_thermal = true;
+		desc = copy;
+	}
+
 	config.drv_data = fg;
-	psy = devm_power_supply_register(dev, &pmi8998_fg_desc, &config);
-	return PTR_ERR_OR_ZERO(psy);
+	psy = devm_power_supply_register(dev, desc, &config);
+	if (IS_ERR(psy) || !desc->no_thermal)
+		return PTR_ERR_OR_ZERO(psy);
+
+	tz = devm_thermal_of_zone_register(dev, 0, psy, &pmi8998_fg_thermal_ops);
+	return PTR_ERR_OR_ZERO(tz);
 }
 
 static const struct of_device_id pmi8998_fg_match[] = {
