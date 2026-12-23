@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Sourced by both RAM tests. All temperatures are in thousandths of a degree.
+stop()
+{
+	echo "STOP $*" >&2
+	exit 1
+}
+
+read_number()
+{
+	IFS= read -r value < "$1" || return 1
+	case "$value" in
+	''|*[!0-9]*|???????*) return 1 ;;
+	esac
+}
+
+cd /sys/class || exit 1
+fan=
+for hw in hwmon/hwmon*; do
+	read -r name < "$hw/name" || continue
+	if [ "$name" = pwmfan ]; then
+		fan=$hw
+		break
+	fi
+done
+[ -n "$fan" ] || stop "fan unavailable"
+freq=/sys/devices/system/cpu/cpufreq
+battery=power_supply/pmi8998-bms
+for cpu in 0 4; do
+	[ "$(cat "$freq/policy$cpu/scaling_governor")" = schedutil ] || stop "check policy$cpu"
+	grep -qx "cpufreq-cpu$cpu" thermal/cooling_device*/type || stop "no cooling for CPU$cpu"
+done
+
+sample()
+{
+	read -r uptime _ < /proc/uptime
+	IFS= read -r online < /sys/devices/system/cpu/online
+	[ "$online" = 0-7 ] || stop "offline CPU"
+	seen=0
+	peak=0
+	batt=0
+	bottom=0
+	top=0
+	for zone in thermal/thermal_zone*; do
+		IFS= read -r name < "$zone/type"
+		read_number "$zone/temp" || stop "no reading from $name"
+		case "$name" in
+		battery-thermal)
+			batt=$value
+			continue
+			;;
+		gpu-bottom-thermal) bottom=$value ;;
+		gpu-top-thermal) top=$value ;;
+		cpu[0-7]-thermal)
+			id=${name#cpu}
+			id=${id%-thermal}
+			seen=$((seen | (1 << id)))
+			;;
+		esac
+		if [ "$value" -gt "$peak" ]; then
+			peak=$value
+			hottest=$name
+		fi
+	done
+	[ "$seen" = 255 ] && [ "$batt" -gt 0 ] && [ "$peak" -gt 0 ] || stop "missing sensor"
+	[ "$peak" -lt 82000 ] || stop "$hottest at $peak mC"
+	[ "$batt" -lt 40000 ] || stop "battery at $batt mC"
+	read_number "$fan/fan1_input" || stop "missing fan speed"
+	rpm=$value
+	[ "$rpm" -ge 1000 ] || stop "fan at $rpm RPM"
+	read -r pwm < "$fan/pwm1"
+	read -r voltage < "$battery/voltage_now"
+	read -r current < "$battery/current_now"
+	[ "$voltage" -ge 3500000 ] || stop "battery at $voltage uV"
+	read -r limit0 < "$freq/policy0/scaling_max_freq"
+	read -r limit4 < "$freq/policy4/scaling_max_freq"
+	if [ -n "${gpu:-}" ]; then
+		[ "$bottom" -gt 0 ] && [ "$top" -gt 0 ] || stop "missing GPU sensor"
+		read -r speed < "$gpu/cur_freq"
+		read -r limit < "$gpu/max_freq"
+		read -r state < "$gpu/device/power/runtime_status"
+		busy=-
+		for meter in /sys/kernel/debug/dri/*/perf_now; do
+			[ -r "$meter" ] || continue
+			read -r busy < "$meter" || busy=-
+			busy=${busy%%.*}
+			break
+		done
+		echo "GPU $uptime $phase $bottom $top $speed $limit $state $busy"
+		echo "$uptime $bottom $top" > "$work/next"
+		mv "$work/next" "$work/temperature"
+	fi
+	echo "SAMPLE $uptime $phase $hottest $peak $batt $rpm $pwm $voltage $current $limit0 $limit4"
+}

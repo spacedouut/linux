@@ -58,11 +58,13 @@ file /bin/return-to-fastboot $work/return-to-fastboot 0755 0 0
 file /bin/show-eyes $work/show-eyes 0755 0 0
 file /bin/check-speed $work/check-speed 0755 0 0
 file /bin/stress-cpu $here/stress-cpu 0755 0 0
+file /bin/stress-common $here/stress-common 0644 0 0
 file /bin/check-cooling $here/check-cooling 0755 0 0
 file /bin/check-battery $here/check-battery 0755 0 0
 EOF_LIST
 	if [[ -f $work/gpu.list ]]; then
 		echo "dir /tmp 1777 0 0"
+		echo "file /bin/stress-gpu $here/stress-gpu 0755 0 0"
 		cat "$work/gpu.list"
 	fi
 	if [[ -x $work/cycle-panels ]]; then
