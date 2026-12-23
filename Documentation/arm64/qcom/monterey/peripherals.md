@@ -402,11 +402,10 @@ selection in the ALSA profiles and session manager.
 [Meta disables the direct CM36687 connection](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-dvt.dtsi#L65)
 and [enables proximity on SyncBoss](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-dvt.dtsi#L254).
 The [Linux driver](../../../../drivers/iio/imu/oculus-syncboss.c)
-reads this one sensor and reports changes through the Industrial I/O
+reports wear changes and [head movement](#head-rotation) through the Industrial I/O
 (IIO) interface. A value of 1 means covered and 0 means clear. The
 driver waits for a real reading before reporting either. The decision
-to put the headset to sleep belongs to userspace. Tracking needs
-separate work, including time sync on GPIO 10.
+to put the headset to sleep belongs to userspace.
 
 On test45 the sensor started clear. Covering it three times produced
 exactly three covered and three clear events, in order. On a second
@@ -425,8 +424,8 @@ both lenses were black. The panels remain powered.
 The [sensor board](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-sdc-sensors.dts)
 uses [SPI 12](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1.dtsi#L1040),
 chip select 0, mode 3, at 8 MHz. Horizon on Samsung PVT reported
-248-byte transfers. The wear test waits at least 10 ms between polls.
-Horizon uses a 1 ms interval for its full sensor stream.
+248-byte transfers. The driver polls every 10 ms for wear alone.
+When motion is enabled it requests the same 1 ms interval as Horizon.
 
 The hub runs its existing firmware. This test never loads the flash
 programmer or supplies `syncboss.bin`.
@@ -483,3 +482,81 @@ event each time. Stop the monitor before unloading the module.
 The microphone and hub share L28. Try `load-audio` and
 `test-audio mic muted` while watching for changes. Finish with
 `return-to-fastboot`.
+
+## Head rotation
+
+On the Samsung PVT the wearer saw a row of dots stay in place when
+looking around. The view tracks turning, nodding and tilting. Leaning
+or walking needs the cameras. The test draws the same distant targets
+for each eye without lens correction. Yaw can drift over time.
+
+The [driver](../../../../drivers/iio/imu/oculus-syncboss.c) shares one
+SPI connection between the wear sensor and a second IIO device named
+`syncboss-imu`. The motion buffer starts and stops the accelerometer
+and gyroscope together. It leaves wear events running. On this headset
+ten successive starts and stops worked. There were no SPI errors or
+timeouts during the tests.
+
+### Reading the samples
+
+[Nicolas Riera’s Quest 1 notes](https://github.com/nicolas-riera/Quest1-SteamOS/blob/main/docs/syncboss-imu.md)
+describe the enable and disable commands and the units used by Meta’s
+library. The RAM test sends the commands directly. On this headset
+command 110 with sequence 1 received a zero status in reply 125.
+Command 111 stops the stream. Each sample arrived as message 80 with
+sequence zero and 36 bytes of little-endian data.
+
+| Offset | Contents |
+| --- | --- |
+| 0 | Microseconds on the hub clock, unsigned 64-bit |
+| 8 | Three single-precision acceleration values in g |
+| 20 | Three single-precision angular rates in degrees per second |
+| 32 | Four unused bytes in this test |
+
+The buffer contains six signed 32-bit values followed by a 64-bit
+timestamp in nanoseconds when all channels are selected. Multiply
+each reading by 0.000001 to get m/s² or rad/s. The driver aligns the
+newest sample in the first batch with its arrival on the host and
+keeps the hub’s sample spacing. That gives elapsed time for rotation.
+It does not synchronize the cameras. In a separate timing check,
+GPIO 10 rose about 72 times per second while message 224 arrived about
+30 times per second. Pairing those events one to one would be wrong.
+
+The [test app](../../../../tools/testing/overpressure/monterey/display/motion-view.c)
+maps the sensor axes to right, up and back as `(-Y, -X, -Z)` based on
+three hand movements. It measures the gyro offset while still, integrates
+the corrected rate into a quaternion and uses gravity to correct tilt.
+Only the view uses a short prediction to the middle of the refresh.
+
+### Repeating the test
+
+Build the [sensor RAM image](#sensor-ram-test) with the current
+`sensors.config` (test46). With `AUDIO_SYSROOT` set the QEMU check also
+runs `test-motion --simulate`. Boot from RAM, load `oculus-syncboss.ko`
+and leave the headset still on the desk for `test-motion --still`.
+The first half second lets the gyro settle. The next 2.5 seconds
+measure the offset. The last four seconds check drift. The offset
+stays in RAM and must be measured again after a reboot.
+
+Run `test-motion --view`, put the headset on while seated and look
+straight ahead. Once the amber and teal dots appear, look around
+gently. The picture should stay in place like marks on a wall. The
+test waits for two seconds of continuous wear before starting so
+a hand passing over the sensor during pickup does not trigger it.
+It clears the picture when the wearer takes the headset off or
+the test ends. Finish with `return-to-fastboot`.
+
+### Test46 results
+
+The motion sensor delivered about 994 samples per second. The first
+two desk tests each received 6,959 samples in seven seconds with no
+gaps longer than 1.5 ms. Corrected rotation drifted 0.04° and 0.05°
+over four seconds.
+
+The first view drew 780 times in eleven seconds. The wearer reported
+jitter and a scanning effect. The revised test reads both display
+counters and draws in the middle rows while the panels scan the outer
+rows. It also smooths the edges of the dots. The replay received 11,929
+samples in 12 seconds, with a longest interval of 1.007 ms. All 792
+updates in the eleven visible seconds finished in their drawing window.
+The wearer confirmed both the jitter and the scanning effect were gone.
