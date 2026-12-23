@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "msm8998-oculus-monterey-pvt-sdc-panels.dts"
+
+/ {
+	reserved-memory {
+		/* The 4.4 loader places the signed A540 image here. */
+		zap_shader_region: memory@fcc00000 {
+			reg = <0 0xfcc00000 0 0x2000>;
+			no-map;
+		};
+	};
+};
+
+&adreno_gpu {
+	status = "okay";
+
+	zap-shader {
+		memory-region = <&zap_shader_region>;
+		firmware-name = "qcom/monterey/a540_zap.mdt";
+	};
+};
+
+&gpucc {
+	vdd-gfx-supply = <&pm8005_s1>;
+};
+
+/* Stay at the lowest upstream rate until GPU voltage scaling is available. */
+&gpu_opp_table {
+	/delete-node/ opp-342000000;
+	/delete-node/ opp-414000000;
+	/delete-node/ opp-515000097;
+	/delete-node/ opp-596000097;
+	/delete-node/ opp-670000048;
+	/delete-node/ opp-710000097;
+};
+
+&pm8005_regulators {
+	vdd_s1-supply = <&vph_pwr>;
+
+	pm8005_s1: s1 {
+		regulator-name = "vdd_gfx";
+		regulator-min-microvolt = <716000>;
+		regulator-max-microvolt = <716000>;
+		regulator-enable-ramp-delay = <500>;
+	};
+};
