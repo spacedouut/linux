@@ -185,6 +185,10 @@ and the finished image private and outside Git.
   for ARM64 with libqrtr and `make HAVE_LIBUDEV=0 diag-router`. Put it in
   `usr/bin/`. QEMU checks module loading, tool startup and USB loopback.
   It omits the firmware and cannot exercise the physical radios.
+  For pairing, include the ARM64 packages `bluez`, `dbus-daemon`,
+  `dbus-bin` and their shared libraries. When `dbus-daemon` is present
+  the test image also includes BlueZ and a local, root-only D-Bus.
+  QEMU checks that the service answers and that `/dev/uhid` exists.
 * `RADIO_FIRMWARE` points to an uncompressed firmware directory. For
   Bluetooth supply `qca/crbtfw21.tlv` and `qca/crnv21.bin`. For Wi-Fi add
   `regulatory.db` and `regulatory.db.p7s` at the root. Put `mba.mbn`,
@@ -211,10 +215,34 @@ compare `/sys/class/ieee80211/phy0/macaddress` and
 rebooting the same image. Never publish the output or reuse a personalized
 image on a second headset.
 
+### Pair a Bluetooth keyboard
+
+The test43 RAM image supports Bluetooth keyboards through BlueZ and
+Linux’s HID input drivers. The headset keeps the pairing in memory.
+Switching Bluetooth off and on keeps it. Rebooting the headset clears
+it, so choose an unused slot on a multi-device keyboard.
+
+1. Run `start-bluetooth` at the USB prompt. Run `bluetoothctl --agent DisplayOnly`
+   and enter `power on`, `default-agent` and `scan le`. Check the headset
+   address privately against the one used to build the image.
+2. Put the keyboard into pairing mode. Wait for its name, then enter
+   `pair ADDRESS` using the matching device address. Type the displayed
+   digits on the **keyboard** and press Enter. Keep the code private.
+3. Enter `scan off`, then `info ADDRESS`. Check that the keyboard is paired,
+   bonded and connected. Use `trust ADDRESS` for that keyboard only.
+   Check that a new keyboard appears in `/proc/bus/input/devices`.
+4. Test a few Space presses, then use `power off` and `power on`.
+   Wake the keyboard. If needed, use `connect ADDRESS`. Check input
+   again without entering a second pairing code.
+
+### Scan without pairing
+
 At the USB prompt, run `load-radio bt`, wait for the firmware download and
 check the address privately with `btmgmt info`. Enable Low Energy before
 powering on with `btmgmt -i 0 le on` and `btmgmt -i 0 power on`. Use
 `timeout 8 btmgmt -i 0 find -l` for a short scan.
+
+### Start Wi-Fi
 
 `load-radio wifi` alone leaves the modem offline. Run `start-wifi` to load
 the drivers, start the services and wait for `wlan0`. Run `ip link set wlan0 up`
