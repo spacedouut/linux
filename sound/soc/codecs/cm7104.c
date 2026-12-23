@@ -193,6 +193,11 @@ static int cm7104_boot(struct spi_device *spi, struct cm7104 *cm, const struct f
 	if (!cm7104_valid(fw))
 		return -EINVAL;
 
+	ret = regmap_read(cm->control, 0xff, &val);
+	if (ret)
+		return dev_err_probe(&spi->dev, ret, "Codec ID read failed\n");
+	if (val != 0x6327)
+		return dev_err_probe(&spi->dev, -ENODEV, "Unexpected codec ID %#x\n", val);
 	p = fw->data + 8;
 	tx = kmalloc(CM7104_BURST + 6, GFP_KERNEL);
 	if (!tx)
@@ -206,22 +211,23 @@ static int cm7104_boot(struct spi_device *spi, struct cm7104 *cm, const struct f
 		}
 		ret = regmap_write(cm->control, *p, val);
 		if (ret)
-			return ret;
+			return dev_err_probe(&spi->dev, ret, "Codec command %d (reg %#x) failed\n",
+					     i, *p);
 	}
 
 	ret = cm7104_mute(cm->dsp, true);
 	if (ret)
-		return ret;
+		return dev_err_probe(&spi->dev, ret, "Failed to mute codec DSP\n");
 	ret = regmap_read_poll_timeout(cm->dsp, CM7104_DSP_STATUS, val,
 				       val == 0x3ff, 10000, 1000000);
 	if (ret)
-		return ret;
+		return dev_err_probe(&spi->dev, ret, "DSP power status %#x\n", val);
 
 	for (i = 0; i < fw->data[3]; i++) {
 		len = get_unaligned_le32(p + 4);
 		ret = cm7104_upload(spi, tx, get_unaligned_le32(p), p + 8, len);
 		if (ret)
-			return ret;
+			return dev_err_probe(&spi->dev, ret, "SPI block %d failed\n", i);
 		p += len + 8;
 	}
 
@@ -330,6 +336,14 @@ static struct snd_soc_dai_driver cm7104_dai = {
 	.ops = &cm7104_ops,
 };
 
+static void cm7104_power_on(struct cm7104 *cm)
+{
+	gpiod_set_value_cansleep(cm->enable, 1);
+	msleep(20);
+	gpiod_set_value_cansleep(cm->reset, 0);
+	msleep(50);
+}
+
 static void cm7104_power_off(void *data)
 {
 	struct cm7104 *cm = data;
@@ -404,15 +418,20 @@ static int cm7104_probe(struct spi_device *spi)
 	if (ret)
 		return ret;
 
-	gpiod_set_value_cansleep(cm->enable, 1);
-	msleep(20);
-	gpiod_set_value_cansleep(cm->reset, 0);
-	msleep(25);
+	cm7104_power_on(cm);
 
 	ret = request_firmware(&fw, CM7104_FW, dev);
 	if (ret)
 		return ret;
 	ret = cm7104_boot(spi, cm, fw);
+	if (ret == -ETIMEDOUT) {
+		/* The DSP sometimes stays in reset after a cold power-up. */
+		dev_warn(dev, "DSP startup timed out, retrying once\n");
+		cm7104_power_off(cm);
+		msleep(20);
+		cm7104_power_on(cm);
+		ret = cm7104_boot(spi, cm, fw);
+	}
 	release_firmware(fw);
 	if (ret)
 		return dev_err_probe(dev, ret, "Cannot start codec DSP\n");
