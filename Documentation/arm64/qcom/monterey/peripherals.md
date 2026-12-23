@@ -314,8 +314,6 @@ then right. Finish with `return-to-fastboot`.
 
 ### Remaining audio checks
 
-* **Volume.** The buttons send key events. Check that a session manager
-  uses them to change the playback level.
 * **Headphones.** Detect [both sockets](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/sound/soc/msm/msm8998.c#L5057)
   on active-low GPIOs 43 and 44 with 150 ms debounce. Either plugged in
   means headphones present. Test each, both, then unplug one at a time.

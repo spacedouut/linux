@@ -19,7 +19,7 @@ for module in snd-soc-qcom-common pdr_interface apr snd-q6dsp-common q6core q6af
 done
 
 # Module registration alone can succeed when the codec failed to start.
-[ -c /dev/snd/pcmC0D0p ] && [ -c /dev/snd/controlC0 ] || {
+if [ ! -c /dev/snd/pcmC0D0p ] || [ ! -c /dev/snd/controlC0 ]; then
 	echo 'No playback device. Check dmesg for audio firmware errors.' >&2
 	exit 1
-}
+fi
