@@ -5,15 +5,15 @@
 # after the headset's own tests (.github/scripts/headsets.sh says which):
 #
 # - a pull request into a headset's branch builds its merge;
-# - a pull request into a layer without a headset (common/, sm8250/) builds every headset's branch built
+# - a pull request into a layer without a headset (common/, sm8250/, msm8998/) builds every headset's branch built
 #   on that layer (.github/layers) with the pull request's merge merged in, in the runner, not pushed;
 # - a layer's pull requests, which the Layers workflow opens with the workflow's own token (one that starts
 #   no workflow), are built by one run the Layers workflow starts with `head` (the branch that moves up), on
 #   that branch itself, or on its one layer for valve/7.2, whose tree has no workflows: every headset's
 #   branch built on it is built with `head` merged in, and the run sets the status `ci` on `head`'s commit,
 #   the head of each of those pull requests, once for all of them;
-# - a headset's branch whose repository has neither kernel.json nor kernel/build-tree.sh yet builds nothing,
-#   and passes;
+# - before a fork has a Monterey kernel recipe, check the MSM8998 device trees on its layer path;
+#   other headset branches without a recipe build nothing;
 # - a push to a headset's branch builds it; a tag (<headset>/<version>-<n>) is released with the kernel the
 #   push build of its commit made, and builds only when that commit has no successful push build.
 #
@@ -40,7 +40,7 @@ name: Build
 on:
   push:
     # The headsets' branches; the layers without a headset build in their pull requests (see above).
-    branches: ["*/[0-9]*", "!valve/*", "!common/*", "!sm8250/*"]
+    branches: ["*/[0-9]*", "!valve/*", "!common/*", "!sm8250/*", "!msm8998/*"]
     tags: ["*/*-*"]
   pull_request:
   workflow_dispatch:
@@ -120,6 +120,21 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "$headsets" | jq -r '.[] | "\(.device): \(.branch)\(if .merge then ", the tested commit merged in" else "" end), recipe \(.recipe)"'
           echo "overpressure: $tooling"
+      - name: Compile the MSM8998 device trees before a Monterey recipe is available
+        if: >-
+          steps.plan.outputs.headsets == '[]' && github.repository_owner != 'overpressure' &&
+          github.ref_type != 'tag' && contains(fromJSON('["common/7.2","msm8998/7.2","monterey/7.2"]'), github.base_ref || github.ref_name)
+        env:
+          ARCH: arm64
+          LLVM: "-18"
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 flex bison
+          git sparse-checkout disable
+          make -s defconfig
+          sources=(arch/arm64/boot/dts/qcom/msm8998-*.dts)
+          targets=("${sources[@]#arch/arm64/boot/dts/}")
+          make -j"$(nproc)" "${targets[@]/%.dts/.dtb}"
 
   kernel:
     needs: plan

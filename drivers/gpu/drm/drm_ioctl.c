@@ -857,7 +857,7 @@ long drm_ioctl(struct file *filp,
 		return -ENODEV;
 
 	if (DRM_IOCTL_TYPE(cmd) != DRM_IOCTL_BASE) {
-		if (DRM_IOCTL_TYPE(cmd) == KGSL_IOC_TYPE)
+		if (IS_BUILTIN(CONFIG_DRM_MSM) && DRM_IOCTL_TYPE(cmd) == KGSL_IOC_TYPE)
 			return kgsl_ioctl(filp, cmd, arg);
 		return -ENOTTY;
 	}

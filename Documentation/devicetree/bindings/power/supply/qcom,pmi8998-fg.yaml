@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/qcom,pmi8998-fg.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm PMI8998 battery fuel gauge
+
+maintainers:
+  - Sebastian Reichel <sre@kernel.org>
+
+description:
+  The PMI8998 has separate state-of-charge and battery measurement
+  peripherals. The fuel gauge can keep running across a reboot and
+  report battery charge, voltage, current and temperature independently
+  of the charger peripheral.
+
+allOf:
+  - $ref: power-supply.yaml#
+
+properties:
+  compatible:
+    const: qcom,pmi8998-fg
+
+  "#thermal-sensor-cells":
+    const: 0
+
+  reg:
+    items:
+      - description: State of charge
+      - description: Battery information
+
+required:
+  - compatible
+  - reg
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    pmic {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        battery@4000 {
+            compatible = "qcom,pmi8998-fg";
+            reg = <0x4000>, <0x4100>;
+        };
+    };

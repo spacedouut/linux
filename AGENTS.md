@@ -4,7 +4,8 @@
 [overpressure](https://github.com/overpressure/overpressure) project's changes for other standalone VR headsets, one
 branch per layer: `valve/7.2` (Valve's own history, untouched) -> `common/7.2` (fixes any headset can meet, and the
 CI in `.github/`) -> `sm8250/7.2` (the Snapdragon XR2) -> `phoenix/7.2` (the PICO 4, the default branch) and
-`hollywood/7.2` (the Meta Quest 2). A headset's release is an annotated tag `<headset>/7.2-N`, which the headset's
+`hollywood/7.2` (the Meta Quest 2). The Snapdragon 835 path runs from
+`common/7.2` through `msm8998/7.2` to `monterey/7.2` (Meta Quest 1). A headset's release is an annotated tag `<headset>/7.2-N`, which the headset's
 repository pins. This repository's own README is [.github/README.md](.github/README.md); `README` at the root is the
 kernel's.
 
