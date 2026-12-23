@@ -76,6 +76,22 @@ def check_display(board):
     print("OLED wiring matches, panel supply disabled")
 
 
+def check_battery(board):
+    pmic = "/soc@0/spmi@800f000/pmic@2/"
+    charger = board.path_offset(pmic + "charger@1000")
+    if prop(board, charger, "status") != b"disabled\0":
+        sys.exit("Charger control enabled in the read-only battery test")
+    # Earlier images have no fuel gauge.
+    gauge = board.path_offset(pmic + "battery@4000", quiet=(libfdt.NOTFOUND,))
+    if gauge == -libfdt.NOTFOUND:
+        return
+    if (prop(board, gauge, "compatible") != b"qcom,pmi8998-fg\0" or
+            prop(board, gauge, "reg") != struct.pack(">II", 0x4000, 0x4100) or
+            prop(board, gauge, "status") not in (None, b"okay\0")):
+        sys.exit("Unexpected PMI8998 fuel gauge configuration")
+    print("Battery gauge registers match, charger control disabled")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dtb", type=Path)
@@ -93,6 +109,7 @@ def main():
             sys.exit(f"{key} differs from the selected board")
     check_memory(reference, board)
     check_display(board)
+    check_battery(board)
     soc = "/soc@0/"
     for path in ("ufshc@1da4000", "phy@1da7000"):
         if prop(board, board.path_offset(soc + path), "status") != b"disabled\0":

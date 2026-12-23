@@ -138,6 +138,13 @@
 	status = "okay";
 };
 
+&pmi8998_lsid0 {
+	battery@4000 {
+		compatible = "qcom,pmi8998-fg";
+		reg = <0x4000>, <0x4100>;
+	};
+};
+
 &qusb2phy {
 	vdd-supply = <&vreg_l1a_0p875>;
 	vdda-pll-supply = <&vreg_l12a_1p8>;
