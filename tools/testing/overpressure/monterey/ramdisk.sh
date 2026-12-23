@@ -28,9 +28,9 @@ if grep -qx CONFIG_MSM_GPUCC_8998=y "$out/.config" && [[ -n ${GPU_SYSROOT:-} ]];
 		-I"$root/usr/include" -O2 -Wall -Werror "$here/display/gpu-eyes.c" \
 		-L"$lib" -Wl,-rpath-link,"$lib" -lgbm -lEGL -lGLESv2 -o "$work/gpu-eyes"
 	args=()
-	if [[ ${3-} == --qemu ]]; then
+	if [[ ${3-} == --qemu || -z ${GPU_FIRMWARE:-} ]]; then
 		args+=(--simulate)
-	elif [[ -n ${GPU_FIRMWARE:-} ]]; then
+	else
 		args+=(--firmware "$GPU_FIRMWARE")
 	fi
 	"$here/display/gpu-files.py" "$root" "$work/gpu-eyes" "${args[@]}" > "$work/gpu.list"
