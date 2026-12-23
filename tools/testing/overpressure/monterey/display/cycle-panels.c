@@ -36,8 +36,8 @@ struct eye {
 };
 
 struct commit {
-	uint32_t objects[6], counts[6], props[26];
-	uint64_t values[26];
+	uint32_t objects[6], counts[6], props[28];
+	uint64_t values[28];
 	int n, used;
 };
 
@@ -81,7 +81,7 @@ static void add_object(struct commit *c, struct properties *p, uint32_t id, uint
 
 static void set(struct commit *c, struct properties *p, const char *name, uint64_t value)
 {
-	require(c->used < 26, "property count");
+	require(c->used < 28, "property count");
 	c->counts[c->n - 1]++;
 	c->props[c->used] = p->id[find(p, name)];
 	c->values[c->used++] = value;
@@ -92,6 +92,10 @@ static void configure(struct commit *c, struct eye *e, int on)
 	struct properties p;
 
 	add_object(c, &p, e->connector, DRM_MODE_OBJECT_CONNECTOR);
+#ifndef TEST_VKMS
+	/* DRM's "Upside Down" connector property value. */
+	require(p.value[find(&p, "panel orientation")] == 1, "panel orientation");
+#endif
 	set(c, &p, "CRTC_ID", on ? e->crtc : 0);
 	add_object(c, &p, e->crtc, DRM_MODE_OBJECT_CRTC);
 	set(c, &p, "ACTIVE", on);
@@ -101,6 +105,7 @@ static void configure(struct commit *c, struct eye *e, int on)
 	set(c, &p, "FB_ID", on ? e->fb : 0);
 	if (!on)
 		return;
+	set(c, &p, "rotation", DRM_MODE_ROTATE_180);
 	set(c, &p, "SRC_X", 0);
 	set(c, &p, "SRC_Y", 0);
 	set(c, &p, "SRC_W", WIDTH << 16);
