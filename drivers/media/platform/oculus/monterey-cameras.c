@@ -235,7 +235,8 @@ static int monterey_format(struct v4l2_subdev *sd, struct v4l2_subdev_state *sta
 			   struct v4l2_subdev_format *fmt)
 {
 	fmt->format = (struct v4l2_mbus_framefmt) {
-		.width = 640, .height = 480,
+		/* The hub prepends a metadata line to the 480 active rows. */
+		.width = 640, .height = 481,
 		.code = MEDIA_BUS_FMT_Y8_1X8,
 		.field = V4L2_FIELD_NONE,
 		.colorspace = V4L2_COLORSPACE_RAW,

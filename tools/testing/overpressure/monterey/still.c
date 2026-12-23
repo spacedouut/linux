@@ -17,7 +17,8 @@
 #include <unistd.h>
 
 #define WIDTH 640
-#define HEIGHT 480
+#define HEIGHT 481
+#define IMAGE_ROWS (HEIGHT - 1)
 #define BUFS 4
 #define TYPE V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE
 
@@ -125,8 +126,8 @@ static void save(const char *path, const unsigned char *data, unsigned int strid
 
 	if (!out)
 		fail(path);
-	fprintf(out, "P5\n%d %d\n255\n", WIDTH, HEIGHT);
-	for (int y = 0; y < HEIGHT; y++)
+	fprintf(out, "P5\n%d %d\n255\n", WIDTH, IMAGE_ROWS);
+	for (int y = 1; y < HEIGHT; y++)
 		if (fwrite(data + y * stride, 1, WIDTH, out) != WIDTH)
 			fail("Write image");
 	if (fclose(out))
@@ -144,7 +145,12 @@ static int grab(int fd, unsigned int stride, const char *path)
 	enum v4l2_buf_type type = TYPE;
 	void *map[BUFS];
 	unsigned int size[BUFS];
+	unsigned char *best = calloc(HEIGHT, stride);
+	unsigned int score = 0, sequence = 0;
 	int result = 1;
+
+	if (!best)
+		fail("Allocate image");
 
 	check(fd, VIDIOC_REQBUFS, &req, "Request buffers");
 	if (req.count < 3 || req.count > BUFS)
@@ -160,7 +166,7 @@ static int grab(int fd, unsigned int stride, const char *path)
 	}
 	puts("Starting capture");
 	check(fd, VIDIOC_STREAMON, &type, "Start");
-	for (int i = 0; i < 16; i++) {
+	for (int i = 0; i < 14; i++) {
 		if (poll(&wait, 1, 1500) <= 0 || !(wait.revents & POLLIN)) {
 			fprintf(stderr, "No frame at %d, events %#x\n", i, wait.revents);
 			break;
@@ -171,18 +177,31 @@ static int grab(int fd, unsigned int stride, const char *path)
 		}
 		if (buf.index >= req.count || plane.bytesused > size[buf.index])
 			break;
-		if (i >= 9 && !(buf.flags & V4L2_BUF_FLAG_ERROR) &&
+		if (i >= 6 && !(buf.flags & V4L2_BUF_FLAG_ERROR) &&
 		    plane.bytesused >= stride * HEIGHT) {
-			check(fd, VIDIOC_STREAMOFF, &type, "Stop");
-			save(path, map[buf.index], stride);
-			printf("Saved frame %u, %u bytes\n", buf.sequence, plane.bytesused);
-			result = 0;
-			break;
+			const unsigned char *pixels = map[buf.index];
+			unsigned int light = 0;
+
+			/* The hub alternates short and long exposure frames. */
+			for (unsigned int y = 1; y < HEIGHT; y += 8)
+				for (unsigned int x = 0; x < WIDTH; x += 8)
+					light += pixels[y * stride + x];
+			printf("Frame %u mean %u\\n", buf.sequence, light / 4800);
+			if (light > score) {
+				memcpy(best, pixels, stride * HEIGHT);
+				score = light;
+				sequence = buf.sequence;
+			}
 		}
 		check(fd, VIDIOC_QBUF, &buf, "Recycle");
 	}
-	if (result)
-		check(fd, VIDIOC_STREAMOFF, &type, "Stop");
+	check(fd, VIDIOC_STREAMOFF, &type, "Stop");
+	if (score) {
+		save(path, best, stride);
+		printf("Saved frame %u\\n", sequence);
+		result = 0;
+	}
+	free(best);
 	for (unsigned int i = 0; i < req.count; i++)
 		munmap(map[i], size[i]);
 	return result;
