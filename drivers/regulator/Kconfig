@@ -1057,8 +1057,9 @@ config REGULATOR_OCULUS_MONTEREY_AVDD
 	depends on OF && GPIOLIB
 	help
 	  Support the shared panel supply on the original Oculus Quest.
-	  The two screens use separate request pins and share a pair
-	  of enable outputs.
+	  Each panel has a request pin. The driver switches the two
+	  enable outputs only when both requests agree. If the board
+	  provides an overcurrent signal, a fault locks the supply off.
 
 config REGULATOR_PALMAS
 	tristate "TI Palmas PMIC Regulators"

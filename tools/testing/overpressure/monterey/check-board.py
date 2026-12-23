@@ -51,6 +51,31 @@ def check_memory(reference, board):
     print(f"All {len(required)} fixed 4.4 memory ranges covered without overlaps")
 
 
+def check_display(board):
+    # The original USB-only images predate the optional supply node.
+    display = board.path_offset("/soc@0/display-subsystem@c900000")
+    if prop(board, display, "status") != b"disabled\0":
+        sys.exit("Display controller enabled in the USB-only test")
+    node = board.path_offset("/regulator-oled-avdd", quiet=(libfdt.NOTFOUND,))
+    if node == -libfdt.NOTFOUND:
+        return
+    if prop(board, node, "status") != b"disabled\0":
+        sys.exit("OLED supply enabled in the USB-only test")
+
+    tlmm = board.get_phandle(board.path_offset("/soc@0/pinctrl@3400000"))
+    pmi = board.get_phandle(board.path_offset("/soc@0/spmi@800f000/pmic@2/gpio@c000"))
+    # The 4.4 driver inverted the PMI signal in software. The 7.2 GPIO
+    # descriptor handles the inversion through the active-low flag.
+    for key, cells in {
+        "request-gpios": [tlmm, 5, 0, tlmm, 133, 0],
+        "pmi-en-gpios": [pmi, 1, 1],
+        "avdd-en-gpios": [tlmm, 25, 0],
+    }.items():
+        if prop(board, node, key) != struct.pack(f">{len(cells)}I", *cells):
+            sys.exit(f"Incorrect OLED wiring for {key}")
+    print("OLED wiring matches, panel supply disabled")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dtb", type=Path)
@@ -67,6 +92,7 @@ def main():
         if reference.getprop(0, key) != board.getprop(0, key):
             sys.exit(f"{key} differs from the selected board")
     check_memory(reference, board)
+    check_display(board)
     soc = "/soc@0/"
     for path in ("ufshc@1da4000", "phy@1da7000"):
         if prop(board, board.path_offset(soc + path), "status") != b"disabled\0":

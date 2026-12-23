@@ -4,6 +4,7 @@
 #include "pm8005.dtsi"
 #include "pm8998.dtsi"
 #include "pmi8998.dtsi"
+#include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 
 / {
 	/* APQ8998 v2.1 */
@@ -67,6 +68,25 @@
 		};
 	};
 
+	oled_avdd: regulator-oled-avdd {
+		compatible = "oculus,monterey-oled-avdd";
+		regulator-name = "oled-avdd";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-boot-on;
+		vin-supply = <&vreg_bob>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&oled_pmi_en_default>;
+		request-gpios = <&tlmm 5 GPIO_ACTIVE_HIGH>,
+				<&tlmm 133 GPIO_ACTIVE_HIGH>;
+		pmi-en-gpios = <&pmi8998_gpios 1 GPIO_ACTIVE_LOW>;
+		avdd-en-gpios = <&tlmm 25 GPIO_ACTIVE_HIGH>;
+
+		/* No panel consumer yet. Keep the bootloader in control. */
+		status = "disabled";
+	};
+
 	vph_pwr: regulator-vph-pwr {
 		compatible = "regulator-fixed";
 		regulator-name = "vph_pwr";
@@ -77,6 +97,17 @@
 
 &mpss_mem {
 	reg = <0 0x8cc00000 0 0x3000000>;
+};
+
+&pmi8998_gpios {
+	oled_pmi_en_default: oled-pmi-en-state {
+		pins = "gpio1";
+		function = "normal";
+		bias-disable;
+		drive-push-pull;
+		power-source = <0>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
+	};
 };
 
 &qusb2phy {
