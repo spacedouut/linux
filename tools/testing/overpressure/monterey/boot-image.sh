@@ -3,7 +3,8 @@
 # Build the temporary Android v0 image for a Samsung Quest 1. No device I/O.
 set -euo pipefail
 if [[ $# != 3 ]]; then
-	echo "Usage: $0 kernel-output pvt-sdc|pvt-b-sdc|pvt-sdc-panels|pvt-sdc-gpu|pvt-sdc-radios output.img" >&2
+	echo "Usage: $0 kernel-output board output.img" >&2
+	echo "Boards: pvt-sdc, pvt-b-sdc, pvt-sdc-panels, pvt-sdc-gpu, pvt-sdc-radios" >&2
 	exit 2
 fi
 here=$(dirname "$(realpath "$0")")

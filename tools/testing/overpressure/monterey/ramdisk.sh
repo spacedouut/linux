@@ -85,7 +85,7 @@ EOF_LIST
 	fi
 	if grep -qx CONFIG_ATH10K_SNOC=m "$out/.config"; then
 		echo "dir /radio 0755 0 0"
-		echo "file /bin/load-radio $here/load-radio 0755 0 0"
+		echo "file /bin/load-radio $here/load-radio.sh 0755 0 0"
 		for module in power/sequencing/pwrseq-core bluetooth/{btqca,hci_uart} \
 			soc/qcom/{mdt_loader,qcom_pdr_msg,qcom_pd_mapper,rmtfs_mem} \
 			remoteproc/{qcom_pil_info,qcom_common,qcom_q6v5,qcom_q6v5_mss} \
@@ -97,7 +97,7 @@ EOF_LIST
 		if [[ -n ${RADIO_SYSROOT:-} ]]; then
 			root=$(realpath "$RADIO_SYSROOT")
 			echo "file /bin/btmgmt $root/usr/bin/btmgmt 0755 0 0"
-			echo "file /bin/start-wifi $here/start-wifi 0755 0 0"
+			echo "file /bin/start-wifi $here/start-wifi.sh 0755 0 0"
 			for tool in iw wpa_supplicant wpa_cli; do
 				echo "file /bin/$tool $root/usr/sbin/$tool 0755 0 0"
 			done
@@ -106,8 +106,9 @@ EOF_LIST
 				echo "file /bin/$tool $root/usr/bin/$tool 0755 0 0"
 			done
 			for lib in ld-linux-aarch64.so.1 libc.so.6 libreadline.so.8 libtinfo.so.6 \
-				libnl-3.so.200 libnl-genl-3.so.200 libqrtr.so.1 libzstd.so.1 libudev.so.1 \
-				libnl-route-3.so.200 libm.so.6 libpcsclite.so.1 libssl.so.3 libcrypto.so.3 \
+				libnl-3.so.200 libnl-genl-3.so.200 libqrtr.so.1 libzstd.so.1 \
+				libudev.so.1 libnl-route-3.so.200 libm.so.6 libpcsclite.so.1 \
+				libssl.so.3 libcrypto.so.3 \
 				libdbus-1.so.3 libsystemd.so.0 libz.so.1; do
 				echo "file /lib/$lib $root/usr/lib/aarch64-linux-gnu/$lib 0755 0 0"
 			done
