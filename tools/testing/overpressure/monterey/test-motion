@@ -22,10 +22,17 @@ if [ "$1" = --view ]; then
 	[ -s /run/gyro-zero ] || { echo 'Run test-motion --still first' >&2; exit 1; }
 	echo "Waiting for the headset to be worn"
 	tries=0
-	while [ "$(cat "$wear")" != 1 ]; do
+	# Ignore a hand briefly covering the sensor during pickup.
+	covered=0
+	while [ "$covered" -lt 10 ]; do
 		tries=$((tries + 1))
-		[ "$tries" -lt 20 ] || exit 1
-		sleep 1
+		[ "$tries" -lt 100 ] || exit 1
+		if [ "$(cat "$wear")" = 1 ]; then
+			covered=$((covered + 1))
+		else
+			covered=0
+		fi
+		sleep 0.2
 	done
 else
 	mkdir -p /run
@@ -38,6 +45,6 @@ for axis in accel_x accel_y accel_z anglvel_x anglvel_y anglvel_z timestamp; do
 	echo 1 >"scan_elements/in_${axis}_en"
 done
 echo 1024 >buffer/length
-echo 1 >buffer/enable
 trap 'echo 0 >buffer/enable' EXIT
+echo 1 >buffer/enable
 motion-view "$1" "$wear" <"/dev/${imu##*/}"
