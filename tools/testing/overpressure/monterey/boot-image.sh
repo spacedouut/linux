@@ -41,28 +41,41 @@ esac
 "$here/check-board.py" "${args[@]}" "$dtb"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-# The factory address belongs only in this headset's private RAM image.
-if [[ $2 == pvt-sdc-radios && -n ${RADIO_BT_ADDRESS:-} ]]; then
+# Patch only the private copy. The two radios use opposite byte orders.
+if [[ $2 == pvt-sdc-radios && -n ${RADIO_BT_ADDRESS:-}${RADIO_WIFI_ADDRESS:-} ]]; then
 	umask 077
-	python3 - "$dtb" "$work/radios.dtb" "$RADIO_BT_ADDRESS" <<'PY_ADDR'
+	python3 - "$dtb" "$work/radios.dtb" "${RADIO_BT_ADDRESS:-}" "${RADIO_WIFI_ADDRESS:-}" <<'PY_ADDR'
 from pathlib import Path
 import re
 import sys
 
 import libfdt
 
-address = Path(sys.argv[3]).read_text().strip()
-if not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", address):
-    sys.exit("Expected the test headset's Bluetooth address")
-raw = bytes.fromhex(address.replace(":", ""))
-if len(set(raw)) == 1 or raw == bytes.fromhex("020000000000"):
-    sys.exit("Refusing a placeholder Bluetooth address")
-tree = libfdt.Fdt(Path(sys.argv[1]).read_bytes())
+
+def address(path, radio):
+    value = Path(path).read_text().strip()
+    if not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", value):
+        sys.exit(f"Expected the test headset's {radio} address")
+    raw = bytes.fromhex(value.replace(":", ""))
+    if len(set(raw)) == 1 or raw == bytes.fromhex("020000000000"):
+        sys.exit(f"Refusing a placeholder {radio} address")
+    return raw
+
+
+source, dest, bt, wifi = sys.argv[1:]
+tree = libfdt.Fdt(Path(source).read_bytes())
 tree.resize(tree.totalsize() + 256)
-node = tree.path_offset("/soc@0/serial@c171000/bluetooth")
-tree.setprop(node, "local-bd-address", raw[::-1])
+if bt:
+    node = tree.path_offset("/soc@0/serial@c171000/bluetooth")
+    tree.setprop(node, "local-bd-address", address(bt, "Bluetooth")[::-1])
+if wifi:
+    raw = address(wifi, "Wi-Fi")
+    if raw[0] & 3:
+        sys.exit("Expected a globally assigned unicast Wi-Fi address")
+    node = tree.path_offset("/soc@0/wifi@18800000")
+    tree.setprop(node, "local-mac-address", raw)
 tree.pack()
-Path(sys.argv[2]).write_bytes(tree.as_bytearray())
+Path(dest).write_bytes(tree.as_bytearray())
 PY_ADDR
 	dtb="$work/radios.dtb"
 fi
