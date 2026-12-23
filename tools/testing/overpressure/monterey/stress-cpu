@@ -1,0 +1,129 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Run on demand from the RAM console. Never change clock or cooling policy.
+set -eu
+
+stop()
+{
+	echo "STOP $*" >&2
+	exit 1
+}
+
+work=/cpu-stress
+mkdir "$work" || stop "another run is active"
+workers=
+cleanup()
+{
+	for pid in $workers; do
+		kill "$pid" 2>/dev/null || :
+	done
+	wait || :
+	rm -f "$work"/cpu*
+	rmdir "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+# shellcheck source=fan-control
+. /fan-control
+cd /sys/class
+fan=
+for hw in hwmon/hwmon*; do
+	read -r name < "$hw/name" || continue
+	if [ "$name" = pwmfan ]; then
+		fan=$hw
+		break
+	fi
+done
+[ -n "$fan" ] || stop "fan unavailable"
+freq=/sys/devices/system/cpu/cpufreq
+battery=power_supply/pmi8998-bms
+for cpu in 0 4; do
+	[ "$(cat "$freq/policy$cpu/scaling_governor")" = schedutil ] || stop "check policy$cpu"
+	grep -qx "cpufreq-cpu$cpu" thermal/cooling_device*/type || stop "no cooling for CPU$cpu"
+done
+
+sample()
+{
+	read -r uptime _ < /proc/uptime
+	IFS= read -r online < /sys/devices/system/cpu/online
+	[ "$online" = 0-7 ] || stop "offline CPU"
+	seen=0
+	peak=0
+	batt=0
+	for zone in thermal/thermal_zone*; do
+		IFS= read -r name < "$zone/type"
+		read_number "$zone/temp" || stop "no reading from $name"
+		case "$name" in
+		pmi8998-bms)
+			batt=$value
+			continue
+			;;
+		cpu[0-7]-thermal)
+			id=${name#cpu}
+			id=${id%-thermal}
+			seen=$((seen | (1 << id)))
+			;;
+		esac
+		if [ "$value" -gt "$peak" ]; then
+			peak=$value
+			hottest=$name
+		fi
+	done
+	[ "$seen" = 255 ] && [ "$batt" -gt 0 ] && [ "$peak" -gt 0 ] || stop "missing sensor"
+	[ "$peak" -lt 82000 ] || stop "$hottest at $peak mC"
+	[ "$batt" -lt 40000 ] || stop "battery at $batt mC"
+	read_number "$fan/fan1_input" || stop "missing fan speed"
+	rpm=$value
+	[ "$rpm" -ge 1000 ] || stop "fan at $rpm RPM"
+	read -r pwm < "$fan/pwm1"
+	read -r voltage < "$battery/voltage_now"
+	read -r current < "$battery/current_now"
+	[ "$voltage" -ge 3500000 ] || stop "battery at $voltage uV"
+	read -r limit0 < "$freq/policy0/scaling_max_freq"
+	read -r limit4 < "$freq/policy4/scaling_max_freq"
+	echo "SAMPLE $uptime $phase $hottest $peak $batt $rpm $pwm $voltage $current $limit0 $limit4"
+}
+
+stage()
+{
+	phase=$1
+	seconds=$2
+	shift 2
+	sample
+	for cpu in "$@"; do
+		check-speed --load "$cpu" "$seconds" > "$work/cpu$cpu" &
+		workers="$workers $!"
+	done
+	n=0
+	while [ "$n" -lt "$seconds" ]; do
+		sleep 1
+		sample
+		n=$((n + 1))
+		remaining=
+		for pid in $workers; do
+			if kill -0 "$pid" 2>/dev/null; then
+				remaining="$remaining $pid"
+			else
+				wait "$pid" || stop "worker failed"
+			fi
+		done
+		workers=$remaining
+		if [ "$#" -gt 0 ] && [ -z "$workers" ]; then
+			break
+		fi
+	done
+	for pid in $workers; do
+		wait "$pid" || stop "worker failed"
+	done
+	workers=
+	for cpu in "$@"; do
+		cat "$work/cpu$cpu"
+	done
+}
+
+stage idle 5
+stage pair 15 0 4
+stage all 180 0 1 2 3 4 5 6 7
+stage recovery 30
+echo "Monterey CPU stress passed"

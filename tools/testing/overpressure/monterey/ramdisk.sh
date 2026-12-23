@@ -39,6 +39,7 @@ file /fan-control $here/fan-control 0644 0 0
 file /start-scaling $here/start-scaling 0755 0 0
 file /bin/return-to-fastboot $work/return-to-fastboot 0755 0 0
 file /bin/check-speed $work/check-speed 0755 0 0
+file /bin/stress-cpu $here/stress-cpu 0755 0 0
 file /bin/check-cooling $here/check-cooling 0755 0 0
 file /bin/check-battery $here/check-battery 0755 0 0
 EOF_LIST
