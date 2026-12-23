@@ -36,13 +36,6 @@ else
 		. /fan-control
 		fan_supervise
 	) &
-	(
-		if cd /sys && /start-scaling; then
-			echo "Monterey CPU speed follows load" > /dev/kmsg
-		else
-			echo "Monterey CPU scaling setup failed" > /dev/kmsg
-		fi
-	) &
 fi
 
 tries=0
