@@ -16,6 +16,13 @@
 
 #define MONTEREY_CAMERAS	4
 #define MONTEREY_MCLK		24000000
+#define MONTEREY_FRAME_PERIOD_US	33333
+#define MONTEREY_EXPOSURE_UNIT_US	100
+#define MONTEREY_EXPOSURE_DEFAULT	40
+#define MONTEREY_GAIN_MIN	16
+#define MONTEREY_GAIN_DEFAULT	32
+#define MONTEREY_GAIN_MAX	64
+#define MONTEREY_EXPOSURE_MAX	80
 #define SB_SET_DATA		3
 #define SB_CAMERA_PROBE		40
 #define SB_CAMERA_RELEASE	41
@@ -39,8 +46,11 @@
 struct monterey_sensor {
 	struct v4l2_subdev sd;
 	struct v4l2_ctrl_handler ctrls;
+	struct v4l2_ctrl *settings[2]; /* Exposure and analogue gain. */
 	struct media_pad pad;
 	struct fwnode_handle *endpoint;
+	u16 exposure_us;
+	u16 gain_16ths;
 };
 
 struct monterey_cameras {
@@ -161,15 +171,36 @@ static int monterey_stop(struct monterey_cameras *cams)
 	return ret ?: deinit ?: release;
 }
 
+static int monterey_send_exposure(struct monterey_cameras *cams,
+				  struct monterey_sensor *updated,
+				  u16 exposure_us, u16 gain_16ths)
+{
+	u8 settings[MONTEREY_CAMERAS * 5 + 1] = {};
+	int i;
+
+	/* Keep the SyncBoss array layout: exposures, gains, then per-sensor flags. */
+	for (i = 0; i < MONTEREY_CAMERAS; i++) {
+		struct monterey_sensor *sensor = &cams->sensors[i];
+		u16 exposure = sensor == updated ? exposure_us : sensor->exposure_us;
+		u16 gain = sensor == updated ? gain_16ths : sensor->gain_16ths;
+
+		put_unaligned_le16(exposure, settings + i * 2);
+		put_unaligned_le16(gain, settings + 2 * (MONTEREY_CAMERAS + i));
+		settings[4 * MONTEREY_CAMERAS + i] = 1;
+	}
+
+	return oculus_syncboss_command(cams->dev->parent, SB_CAMERA_EXPOSURE,
+				       settings, sizeof(settings), 0, NULL, 0);
+}
+
 static int monterey_start(struct monterey_cameras *cams)
 {
 	struct device *hub = cams->dev->parent;
 	const u8 bpp[] = { SB_CAMERA_BPP, 8 };
 	const u8 tags[] = { SB_CAMERA_TAG, 1 };
 	u8 period[5] = { SB_CAMERA_PERIOD };
-	u8 settings[MONTEREY_CAMERAS * 5 + 1] = {};
 	u8 count = MONTEREY_CAMERAS;
-	int i, ret;
+	int ret;
 
 	ret = monterey_acquire(cams);
 	if (ret)
@@ -183,7 +214,7 @@ static int monterey_start(struct monterey_cameras *cams)
 
 	/* The hub programs all four sensors without a reply. */
 	msleep(120);
-	put_unaligned_le32(33333, period + 1);
+	put_unaligned_le32(MONTEREY_FRAME_PERIOD_US, period + 1);
 	ret = monterey_status(cams, SB_SET_DATA, period, sizeof(period));
 	if (ret)
 		goto deinit;
@@ -194,14 +225,7 @@ static int monterey_start(struct monterey_cameras *cams)
 	if (ret)
 		goto stop;
 
-	/* Exposure in microseconds, followed by gains in sixteenths. */
-	for (i = 0; i < MONTEREY_CAMERAS; i++) {
-		put_unaligned_le16(4000, settings + i * 2);
-		put_unaligned_le16(32, settings + 2 * (MONTEREY_CAMERAS + i));
-		settings[4 * MONTEREY_CAMERAS + i] = 1;
-	}
-	ret = oculus_syncboss_command(hub, SB_CAMERA_EXPOSURE, settings,
-				      sizeof(settings), 0, NULL, 0);
+	ret = monterey_send_exposure(cams, NULL, 0, 0);
 	if (!ret)
 		return 0;
 
@@ -219,11 +243,31 @@ static int monterey_control(struct v4l2_ctrl *ctrl)
 	struct monterey_sensor *sensor = container_of(ctrl->handler, struct monterey_sensor,
 						     ctrls);
 	struct monterey_cameras *cams = v4l2_get_subdevdata(&sensor->sd);
+	u16 exposure_us, gain_16ths;
+	int ret = 0;
 
 	guard(mutex)(&cams->lock);
-	if (cams->active)
-		return -EBUSY;
-	cams->group_start = ctrl->val;
+	if (ctrl->id == V4L2_CID_MONTEREY_GROUP_START) {
+		if (cams->active)
+			return -EBUSY;
+		cams->group_start = ctrl->val;
+		return 0;
+	}
+	if (ctrl->id != V4L2_CID_EXPOSURE_ABSOLUTE)
+		return -EINVAL;
+
+	/* The exposure control is the master of this two-control cluster. */
+	exposure_us = ctrl->val * MONTEREY_EXPOSURE_UNIT_US;
+	gain_16ths = sensor->settings[1]->val;
+	if (cams->running) {
+		ret = monterey_send_exposure(cams, sensor, exposure_us, gain_16ths);
+		if (ret)
+			return ret;
+	}
+
+	/* Commit cached settings only after a live command has succeeded. */
+	sensor->exposure_us = exposure_us;
+	sensor->gain_16ths = gain_16ths;
 	return 0;
 }
 
@@ -338,9 +382,20 @@ static int monterey_register(struct monterey_cameras *cams, unsigned int i)
 	v4l2_set_subdevdata(sd, cams);
 	snprintf(sd->name, sizeof(sd->name), "monterey-ov7251-%u", i);
 	sensor->pad.flags = MEDIA_PAD_FL_SOURCE;
-	v4l2_ctrl_handler_init(&sensor->ctrls, 3);
+	v4l2_ctrl_handler_init(&sensor->ctrls, 5);
 	if (!i)
 		v4l2_ctrl_new_custom(&sensor->ctrls, &monterey_group_start, NULL);
+	/* Bound the tagged mode to settings verified in the frame headers. */
+	sensor->settings[0] = v4l2_ctrl_new_std(&sensor->ctrls, &monterey_ctrl_ops,
+						V4L2_CID_EXPOSURE_ABSOLUTE, 1,
+						MONTEREY_EXPOSURE_MAX,
+						1, MONTEREY_EXPOSURE_DEFAULT);
+	sensor->settings[1] = v4l2_ctrl_new_std(&sensor->ctrls, &monterey_ctrl_ops,
+						V4L2_CID_ANALOGUE_GAIN,
+						MONTEREY_GAIN_MIN, MONTEREY_GAIN_MAX,
+						1, MONTEREY_GAIN_DEFAULT);
+	if (!sensor->ctrls.error)
+		v4l2_ctrl_cluster(ARRAY_SIZE(sensor->settings), sensor->settings);
 	freq = v4l2_ctrl_new_int_menu(&sensor->ctrls, NULL, V4L2_CID_LINK_FREQ,
 				      0, 0, frequencies);
 	if (freq)
@@ -411,6 +466,11 @@ static int monterey_probe(struct platform_device *pdev)
 	dev_info(dev, "Found four OV7251 tracking sensors\n");
 	if (!fwnode_graph_get_endpoint_count(dev_fwnode(dev), 0))
 		return 0;
+	for (i = 0; i < MONTEREY_CAMERAS; i++) {
+		cams->sensors[i].exposure_us = MONTEREY_EXPOSURE_DEFAULT *
+					       MONTEREY_EXPOSURE_UNIT_US;
+		cams->sensors[i].gain_16ths = MONTEREY_GAIN_DEFAULT;
+	}
 	for (i = 0; i < MONTEREY_CAMERAS; i++) {
 		ret = monterey_register(cams, i);
 		if (ret)
