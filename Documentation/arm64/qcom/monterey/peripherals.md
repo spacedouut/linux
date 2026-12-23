@@ -111,6 +111,13 @@ These tests used temporary boots with internal storage disabled.
   Bluetooth scanning arrived, then all 26 with Wi-Fi power saving on.
   All 36 larger pings (1,400 bytes each) arrived while Bluetooth switched
   off and on. Linux chose a random Wi-Fi address at startup.
+* **Factory Wi-Fi address** matched Horizon on two test40 RAM boots.
+  We checked the Wi-Fi service’s factory address against the headset’s
+  own MAC field in `dumpsys wifi` with randomization off. Linux reported
+  the same value for the radio and `wlan0` before and after passive scans
+  (33 and 35 access points). It also survived an interface restart on the
+  second boot. Both boots ended in fastboot with unchanged slot state.
+  These scans did not require joining a network.
 * **Reconnecting** failed on test38. Removing a key took three seconds
   and the modem crashed. We tested test39 with the separate
   [Snapdragon driver fix](https://github.com/spacedouut/linux/pull/6)
@@ -173,6 +180,20 @@ and the finished image private and outside Git.
 * `RADIO_BT_ADDRESS` points to a text file with the **target** headset’s
   own Bluetooth address in colon-separated hexadecimal. The packer adds
   it to a temporary copy of the device tree. Never use another unit’s address.
+* `RADIO_WIFI_ADDRESS` points to a separate file in the same format with
+  the **target** headset’s factory Wi-Fi address. Use the device MAC from
+  Horizon. Avoid the access point’s BSSID and randomized network addresses.
+  Keep the files and image readable only by their owner. The packer writes
+  Wi-Fi bytes in the order shown and Bluetooth bytes in reverse order.
+  Without the Wi-Fi file, this headset gets a random address at startup.
+
+The [driver](../../../../drivers/net/wireless/ath/ath10k/core.c#L3452)
+reads `local-mac-address` from the temporary tree. The [binding update](https://github.com/spacedouut/linux/pull/8)
+allows the standard six-byte value. To check privately after `start-wifi`,
+compare `/sys/class/ieee80211/phy0/macaddress` and
+`/sys/class/net/wlan0/address` with the factory value. Repeat after
+rebooting the same image. Never publish the output or reuse a personalized
+image on a second headset.
 
 At the USB prompt, run `load-radio bt`, wait for the firmware download and
 check the address privately with `btmgmt info`. Enable Low Energy before
