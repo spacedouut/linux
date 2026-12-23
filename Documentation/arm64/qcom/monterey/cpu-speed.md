@@ -17,15 +17,24 @@ for cooling. It gives those checks up to 15 seconds. Once they pass, the
 scheduler chooses speeds based on demand. Check for
 `Monterey CPU speed follows load` in `dmesg`.
 
-| Cores | Lowest speed | Test8 ceiling | Highest speed listed on this unit |
+Test9 removes the limits we set for the [first automatic tests](pvt-sdc-cpu-auto.txt).
+It leaves the maximum for each group to the chip's factory speed table
+and any active cooling request. The CPU can still slow down at idle.
+
+| Cores | Lowest speed | Old test8 limit | Test9 maximum on this unit |
 |---|---:|---:|---:|
 | 0–3 | 300 MHz | 960 MHz | 1,900.8 MHz |
 | 4–7 | 300 MHz | 979.2 MHz | 2,208 MHz |
 
-The ceilings are the highest settings we measured in the [manual tests](pvt-sdc-cpu-steps.txt).
-The last column comes from the available speed list. We have yet to test
-those speeds or run a sustained workload. Keep the headset off your face
-during bring-up.
+On [four test9 RAM boots](pvt-sdc-cpu-full.txt) the limits matched the
+hardware maximums. With automatic scaling, short samples reached 1,901 MHz
+on CPU3 and 2,187 MHz on CPU7. To check the top speeds directly, we briefly
+raised each group's minimum to its maximum, one group at a time. All three
+20 ms samples on CPU3 rounded to 1,901 MHz and all three on CPU7 measured
+2,208 MHz. We restored both minimums to 300 MHz and returned to fastboot.
+
+These were brief checks on USB power. Sustained performance, heat and
+battery drain at full speed still need testing.
 
 ## Checking heat limits
 
@@ -33,7 +42,7 @@ We tested one core from each group by lowering its slowdown threshold
 to about 4 °C below the current reading. We restored it to 75 °C after
 each test. We left the emergency shutdown settings alone.
 
-On test7 the smaller cores stayed limited to 364.8 MHz after the threshold
+In the [test7 checks](pvt-sdc-cpu-steps.txt) the smaller cores stayed limited to 364.8 MHz after the threshold
 went back up. Linux's step-wise cooling policy looks for a falling reading
 to release the limit. Moving the threshold above a steady temperature can
 stop the frequent temperature checks before that happens.
