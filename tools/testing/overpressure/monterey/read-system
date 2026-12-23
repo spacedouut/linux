@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Standalone RAM image. Extract only the public camera libraries for inspection.
+# Standalone RAM image. Extract only the named camera libraries for inspection.
 set -eu
 umask 077
 case "$1" in

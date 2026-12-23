@@ -7,6 +7,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/tree/system/vendor/lib64"
 echo fixture > "$work/tree/system/vendor/lib64/libsyncboss.so"
+# A different file and a symlink with an allowed name must not be sent.
+echo excluded > "$work/tree/system/vendor/lib64/unrelated.so"
+ln -s unrelated.so "$work/tree/system/vendor/lib64/libqcamerahal.so"
 truncate -s 64M "$work/disk"
 printf 'label: gpt\nstart=2048, size=98304, name="system_b"\n' | sfdisk -q "$work/disk"
 mkfs.ext4 -q -F -b 4096 -d "$work/tree" -E offset=1048576 "$work/disk" 12288

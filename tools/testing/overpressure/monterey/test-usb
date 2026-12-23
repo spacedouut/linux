@@ -14,6 +14,9 @@ if [ -x /bin/reader-usb ]; then
 		[ "$line" != "System unmounted" ] || ready=yes
 	done
 	[ "${ready:-}" = yes ]
+	printf 'fetch unrelated.so\n' >&3
+	IFS= read -r rejected <&3
+	[ "$rejected" = END ]
 	printf 'fetch\n' >&3
 	IFS= read -r file <&3
 	[ "$file" = "FILE libsyncboss.so" ]

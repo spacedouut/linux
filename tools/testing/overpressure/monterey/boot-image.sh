@@ -5,7 +5,8 @@ set -euo pipefail
 if [[ $# != 3 ]]; then
 	echo "Usage: $0 kernel-output board output.img" >&2
 	echo "Boards: pvt-sdc, pvt-b-sdc, pvt-sdc-panels, pvt-sdc-gpu," >&2
-	echo "        pvt-sdc-radios, pvt-sdc-audio, pvt-sdc-sensors, pvt-sdc-cameras, pvt-sdc-reader-{a,b}" >&2
+	echo "        pvt-sdc-radios, pvt-sdc-audio, pvt-sdc-sensors," >&2
+	echo "        pvt-sdc-cameras, pvt-sdc-reader-{a,b}" >&2
 	exit 2
 fi
 here=$(dirname "$(realpath "$0")")
@@ -25,9 +26,11 @@ case "$2" in
 			exit 1
 		fi
 		for tool in read-system reader-usb; do
-			gzip -dc "$1/monterey.cpio.gz" | cpio -i --quiet --to-stdout "bin/$tool" | cmp - "$here/$tool"
+			gzip -dc "$1/monterey.cpio.gz" |
+				cpio -i --quiet --to-stdout "bin/$tool" | cmp - "$here/$tool"
 		done
-		gzip -dc "$1/monterey.cpio.gz" | cpio -i --quiet --to-stdout init | cmp - "$here/init"
+		gzip -dc "$1/monterey.cpio.gz" |
+			cpio -i --quiet --to-stdout init | cmp - "$here/init"
 		;;
 	pvt-sdc-audio|pvt-sdc-sensors|pvt-sdc-cameras)
 		dtb="$dtb-$2.dtb"
