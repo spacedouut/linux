@@ -7,6 +7,13 @@
 #define LIMIT 64
 #define PTR(x) ((uintptr_t)(x))
 
+/* Only the QEMU harness builds with a synthetic mode. */
+#ifdef TEST_VKMS
+#define OUTPUT_TYPE DRM_MODE_CONNECTOR_VIRTUAL
+#else
+#define OUTPUT_TYPE DRM_MODE_CONNECTOR_DSI
+#endif
+
 static int card;
 
 static void require(int ok, const char *what)
@@ -188,15 +195,30 @@ static void discover(struct eye eyes[2])
 		int idx;
 
 		request(MODE_GETCONNECTOR, conn);
-		if (conn.connector_type != DRM_MODE_CONNECTOR_DSI)
+		if (conn.connector_type != OUTPUT_TYPE)
 			continue;
-		require(n < 2 && conn.connection == 1 && conn.count_modes == 1 &&
-			conn.count_encoders == 1 && !conn.encoder_id, "expected idle DSI");
+		require(n < 2 && conn.connection == 1 &&
+			conn.count_encoders == 1 && !conn.encoder_id, "expected idle connector");
 		conn.encoders_ptr = PTR(&encoder);
+#ifdef TEST_VKMS
+		/* VKMS has no physical panel to supply a preferred mode. */
+		m = (struct drm_mode_modeinfo) {
+			.type = DRM_MODE_TYPE_USERDEF, .name = "1440x1600",
+			.clock = (1870 * 1624 * 72 + 500) / 1000,
+			.hdisplay = WIDTH, .hsync_start = 1690, .hsync_end = 1760, .htotal = 1870,
+			.vdisplay = HEIGHT, .vsync_start = 1610, .vsync_end = 1618, .vtotal = 1624,
+		};
+		conn.count_modes = 0;
+#else
+		require(conn.count_modes == 1, "fixed panel mode");
 		conn.modes_ptr = PTR(&m);
+#endif
 		conn.count_props = 0;
 		request(MODE_GETCONNECTOR, conn);
-		require(conn.count_encoders == 1 && conn.count_modes == 1 &&
+#ifndef TEST_VKMS
+		require(conn.count_modes == 1, "fixed panel mode");
+#endif
+		require(conn.count_encoders == 1 &&
 			m.hdisplay == WIDTH && m.vdisplay == HEIGHT &&
 			m.htotal == 1870 && m.vtotal == 1624 &&
 			m.clock == (1870 * 1624 * 72 + 500) / 1000, "Lightman mode");
@@ -214,7 +236,7 @@ static void discover(struct eye eyes[2])
 		request(MODE_CREATEPROPBLOB, blob);
 		e->mode = blob.blob_id;
 		e->fb = picture(n);
-		printf("DSI-%u connector %u CRTC %u plane %u clock %u kHz\n",
+		printf("Output %u connector %u CRTC %u plane %u clock %u kHz\n",
 		       conn.connector_type_id, e->connector, e->crtc, e->plane, m.clock);
 		n++;
 	}
