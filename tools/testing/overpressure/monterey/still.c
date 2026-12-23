@@ -16,6 +16,8 @@
 #include <sys/sysmacros.h>
 #include <unistd.h>
 
+#include "../../../../include/uapi/linux/monterey-camera.h"
+
 #define WIDTH 640
 #define HEIGHT 481
 #define IMAGE_ROWS (HEIGHT - 1)
@@ -219,7 +221,8 @@ int main(int argc, char **argv)
 	struct media_entity_desc phy, csid, ispif, vfe;
 	struct v4l2_format fmt = { .type = TYPE };
 	struct v4l2_pix_format_mplane *pix = &fmt.fmt.pix_mp;
-	int n, ret = 0;
+	struct v4l2_control group = { .id = V4L2_CID_MONTEREY_GROUP_START };
+	int array, n, ret = 0;
 
 	setbuf(stdout, NULL);
 	umask(077);
@@ -257,7 +260,11 @@ int main(int argc, char **argv)
 	    pix->height != HEIGHT || pix->num_planes != 1 ||
 	    pix->plane_fmt[0].bytesperline < WIDTH || pix->plane_fmt[0].bytesperline > 8192)
 		ret = 1;
-	else if (argc == 3)
+	else if (argc == 3) {
+		array = node(entity("monterey-ov7251-%d", 0), "v4l-subdev");
+		check(array, VIDIOC_S_CTRL, &group, "Select single receiver");
+		close(array);
 		ret = grab(video, pix->plane_fmt[0].bytesperline, argv[2]);
+	}
 	return ret;
 }

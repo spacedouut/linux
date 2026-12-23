@@ -21,6 +21,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../../../../include/uapi/linux/monterey-camera.h"
+
 #define CAMERAS 4
 #define WIDTH 640
 #define HEIGHT 481 /* Hub metadata header followed by 480 image rows. */
@@ -87,10 +89,25 @@ struct camera {
 };
 
 static int media_fd = -1;
+static int array_fd = -1;
 static struct media_link_desc links[CAMERAS * 3];
 static unsigned int link_count;
 static struct camera cameras[CAMERAS];
 static volatile sig_atomic_t stop_requested;
+
+static int set_group_start(int enable)
+{
+	struct v4l2_control ctrl = {
+		.id = V4L2_CID_MONTEREY_GROUP_START,
+		.value = enable,
+	};
+
+	if (ioctl(array_fd, VIDIOC_S_CTRL, &ctrl)) {
+		perror("Set synchronized array start");
+		return -1;
+	}
+	return 0;
+}
 
 static void on_signal(int sig)
 {
@@ -657,6 +674,11 @@ static int cleanup(void)
 		free(cam->timestamps);
 		cam->timestamps = NULL;
 	}
+	if (array_fd >= 0) {
+		if (set_group_start(0))
+			ret = -1;
+		close(array_fd);
+	}
 	while (link_count) {
 		struct media_link_desc *link = &links[--link_count];
 
@@ -748,6 +770,9 @@ int main(int argc, char **argv)
 		polls[i].fd = cameras[i].fd;
 	}
 
+	array_fd = open_entity_node(&cameras[0].sensor_node, "v4l-subdev");
+	if (array_fd < 0 || set_group_start(1))
+		goto out;
 	puts("Starting four queued V4L2 streams; camera sensor start is shared "
 	     "through SyncBoss.");
 	for (i = 0; i < CAMERAS; i++) {
@@ -804,7 +829,11 @@ int main(int argc, char **argv)
 	       stop_requested ? " (interrupted)" : "");
 	for (i = 0; i < CAMERAS; i++)
 		report_camera(&cameras[i], elapsed);
-	result = report_synchronization() ? EXIT_SUCCESS : EXIT_FAILURE;
+	/* Allow startup time and a partial set at the end of the timed run. */
+	if (report_synchronization() >= duration * 54U)
+		result = EXIT_SUCCESS;
+	else
+		fprintf(stderr, "Fewer than 90%% of expected 60 Hz sets arrived\n");
 	if (stop_requested)
 		result = 130;
 	for (i = 0; i < CAMERAS; i++)
