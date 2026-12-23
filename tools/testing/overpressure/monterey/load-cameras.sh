@@ -4,10 +4,10 @@
 set -eu
 
 devices=/sys/bus/platform/devices
-[ -d "$devices/ca00020.camss" ] && [ -d "$devices/cd00000.iommu" ] || {
+if [ ! -d "$devices/ca00020.camss" ] || [ ! -d "$devices/cd00000.iommu" ]; then
 	echo "Boot the Samsung PVT camera test image first" >&2
 	exit 1
-}
+fi
 # Bind only multimedia memory, leaving USB and the other devices alone.
 if [ ! -d /sys/module/arm_smmu ]; then
 	for device in "$devices"/*.iommu; do
@@ -19,10 +19,10 @@ fi
 if [ "${1:-}" = --memory-only ]; then
 	exit 0
 fi
-[ -L "$devices/ca00020.camss/iommu_group" ] || {
+if [ ! -L "$devices/ca00020.camss/iommu_group" ]; then
 	echo "Camera memory translation missing. Reboot the camera image." >&2
 	exit 1
-}
+fi
 [ -d /sys/module/oculus_syncboss ] || insmod /oculus-syncboss.ko
 [ -d /sys/module/monterey_cameras ] || insmod /monterey-cameras.ko
 
