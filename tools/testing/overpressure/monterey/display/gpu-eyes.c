@@ -186,18 +186,27 @@ static void draw(GLuint fbo, int size, int right, float x)
 	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
-static void check_pixels(void)
+static GLuint offscreen(int size)
 {
 	GLuint fbo, rb;
 
 	glGenRenderbuffers(1, &rb);
 	glBindRenderbuffer(GL_RENDERBUFFER, rb);
-	glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8_OES, 64, 64);
+	glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8_OES, size, size);
 	glGenFramebuffers(1, &fbo);
 	glBindFramebuffer(GL_FRAMEBUFFER, fbo);
 	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
 	require(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE,
 		"test framebuffer");
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	glDeleteRenderbuffers(1, &rb);
+	return fbo;
+}
+
+static void check_pixels(void)
+{
+	GLuint fbo = offscreen(64);
+
 	for (int i = 0; i < 2; i++) {
 		unsigned char pixels[2][4] = {};
 
@@ -211,7 +220,32 @@ static void check_pixels(void)
 		if (!i)
 			sleep(1);
 	}
+	glDeleteFramebuffers(1, &fbo);
 	puts("Shader readback passed");
+}
+
+/* Alternate sparse and continuous draws without turning on either panel. */
+static void exercise(void)
+{
+	GLuint fbo = offscreen(2048);
+
+	for (int phase = 0; phase < 3; phase++) {
+		int busy = phase == 1;
+		int64_t end = usec() + (busy ? 5000000 : 1500000);
+		int count = 0;
+
+		puts(busy ? "Continuous draws" : "Sparse draws");
+		do {
+			draw(fbo, busy ? 2048 : 64, count & 1, 0);
+			glFinish();
+			require(glGetError() == GL_NO_ERROR, "offscreen draw");
+			count++;
+			if (!busy)
+				usleep(20000);
+		} while (usec() < end);
+		printf("%d draws completed\n", count);
+	}
+	glDeleteFramebuffers(1, &fbo);
 }
 
 static void show(void)
@@ -276,12 +310,18 @@ static void show(void)
 int main(int argc, char **argv)
 {
 	int simulated = argc == 2 && !strcmp(argv[1], "--simulate");
+	int load = argc == 2 && !strcmp(argv[1], "--load");
 	int visible = argc == 2 && !strcmp(argv[1], "--show");
 
 	setbuf(stdout, NULL);
-	require(argc == 1 || simulated || visible, "usage: gpu-eyes [--simulate|--show]");
+	require(argc == 1 || simulated || visible || load,
+		"usage: gpu-eyes [--simulate|--show|--load]");
 	start_gl(simulated);
 	check_pixels();
+	if (load) {
+		exercise();
+		check_pixels();
+	}
 	if (visible)
 		show();
 	return 0;
