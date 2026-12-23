@@ -83,6 +83,30 @@ EOF_LIST
 	if grep -qx CONFIG_ARM_SMMU=m "$out/.config"; then
 		echo "file /arm_smmu.ko $out/drivers/iommu/arm/arm-smmu/arm_smmu.ko 0644 0 0"
 	fi
+	if grep -qx CONFIG_ATH10K_SNOC=m "$out/.config"; then
+		echo "dir /radio 0755 0 0"
+		echo "file /bin/load-radio $here/load-radio 0755 0 0"
+		for module in power/sequencing/pwrseq-core bluetooth/{btqca,hci_uart} \
+			soc/qcom/{mdt_loader,qcom_pdr_msg,qcom_pd_mapper} \
+			remoteproc/{qcom_pil_info,qcom_common,qcom_q6v5,qcom_q6v5_mss} \
+			net/wireless/ath/ath10k/ath10k_snoc; do
+			name=${module##*/}
+			echo "file /radio/${name//-/_}.ko $out/drivers/$module.ko 0644 0 0"
+		done
+		echo "dir /lib 0755 0 0"
+		if [[ -n ${RADIO_SYSROOT:-} ]]; then
+			root=$(realpath "$RADIO_SYSROOT")
+			echo "file /bin/btmgmt $root/usr/bin/btmgmt 0755 0 0"
+			echo "file /bin/iw $root/usr/sbin/iw 0755 0 0"
+			for lib in ld-linux-aarch64.so.1 libc.so.6 libreadline.so.8 libtinfo.so.6 \
+				libnl-3.so.200 libnl-genl-3.so.200; do
+				echo "file /lib/$lib $root/usr/lib/aarch64-linux-gnu/$lib 0755 0 0"
+			done
+		fi
+		if [[ ${3-} != --qemu && -n ${RADIO_FIRMWARE:-} ]]; then
+			"$here/radio-files.py" "$RADIO_FIRMWARE"
+		fi
+	fi
 	if [[ ${3-} == --qemu ]]; then
 		echo "file /test-usb $here/test-usb 0755 0 0"
 		echo "file /dummy_hcd.ko $out/drivers/usb/gadget/udc/dummy_hcd.ko 0644 0 0"

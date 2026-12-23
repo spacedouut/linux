@@ -3,7 +3,7 @@
 # Build the temporary Android v0 image for a Samsung Quest 1. No device I/O.
 set -euo pipefail
 if [[ $# != 3 ]]; then
-	echo "Usage: $0 kernel-output pvt-sdc|pvt-b-sdc|pvt-sdc-panels|pvt-sdc-gpu output.img" >&2
+	echo "Usage: $0 kernel-output pvt-sdc|pvt-b-sdc|pvt-sdc-panels|pvt-sdc-gpu|pvt-sdc-radios output.img" >&2
 	exit 2
 fi
 here=$(dirname "$(realpath "$0")")
@@ -12,6 +12,13 @@ dtb="$boot/dts/qcom/msm8998-oculus-monterey"
 case "$2" in
 	pvt-sdc) dtb="$dtb-pvt-sdc.dtb"; args=(--pvt-sdc) ;;
 	pvt-b-sdc) dtb="$dtb.dtb"; args=() ;;
+	pvt-sdc-radios)
+		dtb="$dtb-$2.dtb"
+		args=(--pvt-sdc --radios)
+		for option in BT_HCIUART ATH10K_SNOC QCOM_Q6V5_MSS ARM_SMMU; do
+			grep -qx "CONFIG_$option=m" "$1/.config" || exit 1
+		done
+		;;
 	pvt-sdc-panels|pvt-sdc-gpu)
 		dtb="$dtb-$2.dtb"
 		args=(--pvt-sdc --panels)

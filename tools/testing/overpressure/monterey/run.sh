@@ -22,6 +22,9 @@ grep -Eq '^LOAD 0 1 [1-9][0-9]* [1-9][0-9]* [1-9][0-9]*' "$work/console.log"
 grep -Eq '^CPU_TIME 0 [1-9][0-9]* [1-9][0-9]*' "$work/console.log"
 grep -qx CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y "$1/.config"
 grep -q '^Monterey USB loopback passed' "$work/console.log"
+if grep -qx CONFIG_ATH10K_SNOC=m "$1/.config"; then
+	grep -q '^Monterey radio modules loaded' "$work/console.log"
+fi
 if grep -qx CONFIG_MSM_GPUCC_8998=y "$1/.config" && [[ -n ${GPU_SYSROOT:-} ]]; then
 	grep -q '^Simulation renderer: softpipe' "$work/console.log"
 	grep -q '^Shader readback passed' "$work/console.log"
