@@ -37,6 +37,7 @@ sample()
 	IFS= read -r online < /sys/devices/system/cpu/online
 	[ "$online" = 0-7 ] || stop "offline CPU"
 	seen=0
+	cpu_peak=0
 	peak=0
 	batt=0
 	bottom=0
@@ -55,6 +56,10 @@ sample()
 			id=${name#cpu}
 			id=${id%-thermal}
 			seen=$((seen | (1 << id)))
+			if [ "$value" -gt "$cpu_peak" ]; then
+				cpu_peak=$value
+				cpu_sensor=$name
+			fi
 			;;
 		esac
 		if [ "$value" -gt "$peak" ]; then
@@ -86,6 +91,10 @@ sample()
 			busy=${busy%%.*}
 			break
 		done
+		if [ "${combined:-0}" = 1 ]; then
+			[ "$cpu_peak" -gt 0 ] || stop "missing CPU temperature"
+			echo "CPU $uptime $phase $cpu_sensor $cpu_peak"
+		fi
 		echo "GPU $uptime $phase $bottom $top $speed $limit $state $busy"
 		echo "$uptime $bottom $top" > "$work/next"
 		mv "$work/next" "$work/temperature"
