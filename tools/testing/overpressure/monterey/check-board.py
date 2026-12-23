@@ -212,6 +212,29 @@ def check_display(board, panels):
     print("Both Samsung panels, DSI links, supplies and reset lines match")
 
 
+def check_buttons(reference, board):
+    old_pmic = "/soc/qcom,spmi@800f000/qcom,pm8998@0"
+    pmic = "/soc@0/spmi@800f000/pmic@0"
+    old_up = reference.path_offset("/soc/gpio_keys/vol_up")
+    up = board.path_offset("/gpio-keys/key-volume-up")
+    gpios = board.getprop(up, "gpios")
+    controller = board.node_offset_by_phandle(struct.unpack_from(">I", gpios)[0])
+    if (controller != board.path_offset(pmic + "/gpio@c000")
+            or gpios[4:] != reference.getprop(old_up, "gpios")[4:]):
+        sys.exit("Volume Up must use the same PM8998 pin and polarity as 4.4")
+    for key in ("linux,code", "debounce-interval"):
+        if prop(board, up, key) != reference.getprop(old_up, key):
+            sys.exit(f"Volume Up {key} differs from 4.4")
+
+    for key, index in (("pwrkey", 1), ("resin", 2)):
+        node = board.path_offset(f"{pmic}/pon@800/{key}")
+        old = reference.path_offset(f"{old_pmic}/qcom,power-on@800/qcom,pon_{index}")
+        if (prop(board, node, "status") not in (None, b"okay\0")
+                or prop(board, node, "linux,code") != reference.getprop(old, "linux,code")):
+            sys.exit(f"Check PM8998 {key} enable and key code")
+    print("Volume and Power button mappings match 4.4")
+
+
 def check_battery(board):
     pmic = "/soc@0/spmi@800f000/pmic@2/"
     charger = board.path_offset(pmic + "charger@1000")
@@ -328,6 +351,7 @@ def main():
     check_radios(reference, board, args.radios)
     check_gpu(reference, board, args.gpu)
     check_display(board, args.panels)
+    check_buttons(reference, board)
     check_battery(board)
     check_fan(board)
     check_cpu_speeds(reference, board)

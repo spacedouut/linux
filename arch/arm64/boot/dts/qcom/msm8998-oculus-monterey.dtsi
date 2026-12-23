@@ -10,6 +10,20 @@
 	/* APQ8998 v2.1 */
 	qcom,msm-id = <319 0x20001>;
 
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&vol_up_default>;
+
+		key-volume-up {
+			label = "Volume Up";
+			gpios = <&pm8998_gpios 6 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;
+			wakeup-source;
+		};
+	};
+
 	fan: pwm-fan {
 		compatible = "pwm-fan";
 		pinctrl-names = "default";
@@ -255,6 +269,21 @@
 
 &mpss_mem {
 	reg = <0 0x8cc00000 0 0x3000000>;
+};
+
+&pm8998_gpios {
+	vol_up_default: volume-up-state {
+		pins = "gpio6";
+		function = "normal";
+		bias-pull-up;
+		input-enable;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_NO>;
+	};
+};
+
+&pm8998_resin {
+	linux,code = <KEY_VOLUMEDOWN>;
+	status = "okay";
 };
 
 &pmi8998_gpios {
