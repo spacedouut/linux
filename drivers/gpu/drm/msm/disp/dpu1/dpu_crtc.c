@@ -1587,7 +1587,7 @@ static struct msm_display_topology dpu_crtc_get_topology(
 	 *
 	 * If DSC is enabled, use 2 LMs for 2:2:1 topology for single display
 	 * to support legacy devices that use this topology. Use 1:1:1 topology
-	 * if there is only one DSC engine in SoC.
+	 * for a single slice or a single DSC engine.
 	 *
 	 * Add dspps to the reservation requirements if ctm or gamma_lut are requested
 	 */
@@ -1609,7 +1609,7 @@ static struct msm_display_topology dpu_crtc_get_topology(
 
 	if (topology.num_dsc) {
 		if (num_rt_intf == 1)
-			topology.num_lm = min(2, dpu_kms->catalog->dsc_count);
+			topology.num_lm = topology.num_dsc;
 		topology.num_dsc = topology.num_lm;
 	}
 

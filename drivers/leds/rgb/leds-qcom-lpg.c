@@ -25,6 +25,7 @@
 #define LPG_SIZE_CLK_REG	0x41
 #define  PWM_CLK_SELECT_MASK	GENMASK(1, 0)
 #define  PWM_SIZE_SELECT_MASK	BIT(2)
+#define  PWM_SIZE_LITE_MASK	BIT(4)
 #define  PWM_CLK_SELECT_HI_RES_MASK	GENMASK(2, 0)
 #define  PWM_SIZE_HI_RES_MASK	GENMASK(6, 4)
 #define LPG_PREDIV_CLK_REG	0x42
@@ -566,6 +567,8 @@ static void lpg_apply_freq(struct lpg_channel *chan)
 		val |= FIELD_PREP(PWM_SIZE_HI_RES_MASK, chan->pwm_resolution_sel);
 		break;
 	case LPG_SUBTYPE_LPG_LITE:
+		val |= FIELD_PREP(PWM_SIZE_LITE_MASK, chan->pwm_resolution_sel);
+		break;
 	default:
 		val |= BIT(4);
 		break;
@@ -1315,7 +1318,10 @@ static int lpg_pwm_get_state(struct pwm_chip *chip, struct pwm_device *pwm,
 		resolution = lpg_pwm_resolution_hi_res[FIELD_GET(PWM_SIZE_HI_RES_MASK, val)];
 	} else {
 		refclk = lpg_clk_rates[FIELD_GET(PWM_CLK_SELECT_MASK, val)];
-		resolution = lpg_pwm_resolution[FIELD_GET(PWM_SIZE_SELECT_MASK, val)];
+		if (chan->subtype == LPG_SUBTYPE_LPG_LITE)
+			resolution = lpg_pwm_resolution[FIELD_GET(PWM_SIZE_LITE_MASK, val)];
+		else
+			resolution = lpg_pwm_resolution[FIELD_GET(PWM_SIZE_SELECT_MASK, val)];
 	}
 
 	if (refclk) {

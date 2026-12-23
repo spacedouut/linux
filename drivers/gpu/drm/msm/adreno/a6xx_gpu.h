@@ -100,7 +100,7 @@ struct a6xx_gpu {
 
 	struct drm_gem_object *memstore_bo;
 	uint64_t memstore_iova;
-	uint32_t *memstore;
+	struct kgsl_devmemstore *memstore;
 
 	struct drm_gem_object *pwrup_reglist_bo;
 #define PWRUP_REGLIST_SIZE (2 * PAGE_SIZE)

@@ -744,12 +744,12 @@ struct drm_gem_object *a7xx_gpu_shadow_bo(struct msm_gpu *gpu)
 	return a6xx_gpu->shadow_bo;
 }
 
-void a7xx_reset_memstore(struct msm_gpu *gpu, uint32_t ctx_id)
+static void a6xx_reset_memstore(struct msm_gpu *gpu, u32 ctx_id)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
-	uint32_t *eoptimestamp = (void*)a6xx_gpu->memstore + KGSL_MEMSTORE_OFFSET(ctx_id, eoptimestamp);
-	*eoptimestamp = 0;
+
+	a6xx_gpu->memstore[ctx_id].eoptimestamp = 0;
 }
 
 static void a6xx_set_hwcg(struct msm_gpu *gpu, bool state)
@@ -1288,10 +1288,10 @@ static int a6xx_ucode_load(struct msm_gpu *gpu)
 						      gpu->vm, &a6xx_gpu->memstore_bo,
 						      &a6xx_gpu->memstore_iova);
 
-		if (IS_ERR(a6xx_gpu->shadow))
-			return PTR_ERR(a6xx_gpu->shadow);
+		if (IS_ERR(a6xx_gpu->memstore))
+			return PTR_ERR(a6xx_gpu->memstore);
 
-		msm_gem_object_set_name(a6xx_gpu->shadow_bo, "shadow");
+		msm_gem_object_set_name(a6xx_gpu->memstore_bo, "memstore");
 	}
 
 	a6xx_gpu->pwrup_reglist_ptr = msm_gem_kernel_new(gpu->dev, PWRUP_REGLIST_SIZE,
@@ -3184,6 +3184,7 @@ const struct adreno_gpu_funcs a6xx_gpu_funcs = {
 		.set_param = adreno_set_param,
 		.hw_init = a6xx_hw_init,
 		.ucode_load = a6xx_ucode_load,
+		.reset_memstore = a6xx_reset_memstore,
 		.pm_suspend = a6xx_gmu_pm_suspend,
 		.pm_resume = a6xx_gmu_pm_resume,
 		.recover = a6xx_recover,
@@ -3222,6 +3223,7 @@ const struct adreno_gpu_funcs a6xx_gmuwrapper_funcs = {
 		.set_param = adreno_set_param,
 		.hw_init = a6xx_hw_init,
 		.ucode_load = a6xx_ucode_load,
+		.reset_memstore = a6xx_reset_memstore,
 		.pm_suspend = a6xx_pm_suspend,
 		.pm_resume = a6xx_pm_resume,
 		.recover = a6xx_recover,
@@ -3257,6 +3259,7 @@ const struct adreno_gpu_funcs a7xx_gpu_funcs = {
 		.set_param = adreno_set_param,
 		.hw_init = a6xx_hw_init,
 		.ucode_load = a6xx_ucode_load,
+		.reset_memstore = a6xx_reset_memstore,
 		.pm_suspend = a6xx_gmu_pm_suspend,
 		.pm_resume = a6xx_gmu_pm_resume,
 		.recover = a6xx_recover,
@@ -3299,6 +3302,7 @@ const struct adreno_gpu_funcs a8xx_gpu_funcs = {
 		.set_param = adreno_set_param,
 		.hw_init = a8xx_hw_init,
 		.ucode_load = a6xx_ucode_load,
+		.reset_memstore = a6xx_reset_memstore,
 		.pm_suspend = a6xx_gmu_pm_suspend,
 		.pm_resume = a6xx_gmu_pm_resume,
 		.recover = a8xx_recover,

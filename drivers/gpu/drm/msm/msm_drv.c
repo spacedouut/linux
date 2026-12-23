@@ -61,8 +61,8 @@ static bool separate_gpu_kms;
 MODULE_PARM_DESC(separate_gpu_drm, "Use separate DRM device for the GPU (0=single DRM device for both GPU and display (default), 1=two DRM devices)");
 module_param(separate_gpu_kms, bool, 0400);
 
+static bool transparent_hugepage = IS_ENABLED(CONFIG_TRANSPARENT_HUGEPAGE);
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
-static bool transparent_hugepage = true;
 module_param(transparent_hugepage, bool, 0400);
 MODULE_PARM_DESC(transparent_hugepage, "Use a dedicated tmpfs mount point with Transparent Hugepage enabled (true = default)");
 #endif
@@ -74,7 +74,7 @@ static void msm_gem_thp_init(struct drm_device *dev)
 {
 	int err;
 
-	if (IS_ENABLED(CONFIG_TRANSPARENT_HUGEPAGE) && !transparent_hugepage)
+	if (!transparent_hugepage)
 		return;
 
 	err = drm_gem_huge_mnt_create(dev, "within_size");
