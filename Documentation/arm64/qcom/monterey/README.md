@@ -18,8 +18,10 @@ device tree and 7.2 configuration.
 ## Linux 7.2 RAM test
 
 The first USB and cold start logs are from `monterey-test1`. The current
-configuration builds `monterey-test5`. Its [battery monitor](#battery-monitor)
-and [automatic fan control](fan.md) worked on the Samsung PVT headset.
+configuration builds `monterey-test8`. The Samsung PVT headset now adjusts
+[CPU speed](cpu-speed.md) and [fan speed](fan.md) automatically.
+Run `check-speed`, `check-cooling` and [`check-battery`](#battery-monitor)
+in the USB shell to see the readings.
 The [shared OLED supply driver](samsung-display.md)
 has passed simulated tests. Its device tree node stays disabled on both boards.
 
@@ -102,10 +104,12 @@ make CHECK_DTBS=y qcom/msm8998-oculus-monterey-pvt-sdc.dtb
 ```
 
 The board check compares the compiled description with the 4.4 snapshot.
-It checks memory coverage and overlaps, board IDs, storage and USB mode.
+It checks memory coverage and overlaps, board IDs, storage, USB mode,
+display wiring, battery monitoring and the CPU speed tables.
 
 The emulator boots the same kernel on a virtual ARM computer with its own
-hardware description. It tests the fan with simulated temperatures and RPM.
+hardware description. It measures both virtual CPUs, tests the speed
+limits on mock files and tests the fan with simulated temperatures and RPM.
 It adds a simulated USB cable and a test client to
 a separate copy of the temporary filesystem. The client asks the shell
 for the running Linux version and checks the reply before shutting down.

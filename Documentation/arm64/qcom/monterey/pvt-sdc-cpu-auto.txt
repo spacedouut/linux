@@ -1,0 +1,103 @@
+Quest 1 Samsung PVT, Linux 7.2 automatic speed control over USB
+a42ab787f7255ef08d62a94922fb9b8d7eb388939fc2d26ab0e09845aa291633  monterey-pvt-sdc-test8.img
+Temperatures and passive thresholds in thousandths of a degree C. Policy limits in kHz.
+A state of zero means this cooling device requests no reduction.
+
+2026-12-23T01:01:17Z
+qcom-cprh 179c8000.power-controller: thread 0 initialized with 22 OPPs
+qcom-cprh 179c8000.power-controller: thread 1 initialized with 26 OPPs
+Monterey fan 255/255 (starting)
+Monterey fan 255/255 (checking temperatures and RPM)
+Monterey fan 120/255 (normal temperatures and RPM)
+Monterey CPU speed follows load
+policy0 schedutil 300000 960000
+policy4 schedutil 300000 979200
+CPU0: 960 MHz (19202923 cycles in 20007084 ns)
+CPU1: 836 MHz (16724237 cycles in 20009270 ns)
+CPU2: 960 MHz (19202506 cycles in 20004375 ns)
+CPU3: 960 MHz (19203506 cycles in 20004375 ns)
+CPU4: 979 MHz (19587608 cycles in 20004791 ns)
+CPU5: 880 MHz (17605706 cycles in 20003698 ns)
+CPU6: 885 MHz (17705008 cycles in 20003750 ns)
+CPU7: 889 MHz (17778742 cycles in 20003281 ns)
+CPU0: 960 MHz (19200280 cycles in 20004323 ns)
+CPU1: 906 MHz (18124329 cycles in 20003959 ns)
+CPU2: 960 MHz (19201452 cycles in 20004063 ns)
+CPU3: 916 MHz (18314715 cycles in 20004271 ns)
+CPU4: 979 MHz (19579639 cycles in 20004323 ns)
+CPU5: 810 MHz (16198773 cycles in 20003229 ns)
+CPU6: 815 MHz (16292338 cycles in 20002760 ns)
+CPU7: 818 MHz (16354929 cycles in 20002500 ns)
+Temporary slowdown threshold test
+Core 0 temp 33500 passive 75000 state 0 max 960000
+Core 0 temp 33500 passive 29800 state 1 max 960000
+CPU0: 960 MHz (19200392 cycles in 20006146 ns)
+CPU4: 979 MHz (19587535 cycles in 20004688 ns)
+Core 0 temp 33800 passive 29800 state 1 max 960000
+Core 0 temp 33500 passive 75000 state 1 max 960000
+Core 0 temp 33500 passive 75000 state 0 max 960000
+CPU0: 905 MHz (18089114 cycles in 19987499 ns)
+CPU4: 979 MHz (19587694 cycles in 20004375 ns)
+Temporary slowdown threshold test
+Core 4 temp 34700 passive 75000 state 0 max 979200
+Core 4 temp 34100 passive 30400 state 25 max 300000
+CPU0: 960 MHz (19201004 cycles in 20006979 ns)
+CPU4: 300 MHz (6002758 cycles in 20010053 ns)
+Core 4 temp 34100 passive 30400 state 25 max 300000
+Core 4 temp 34100 passive 75000 state 25 max 300000
+Core 4 temp 34100 passive 75000 state 0 max 979200
+CPU0: 960 MHz (19205062 cycles in 20007448 ns)
+CPU4: 979 MHz (19583769 cycles in 20004791 ns)
+Final check
+CPU0: 960 MHz (19204614 cycles in 20005781 ns)
+CPU4: 979 MHz (19583577 cycles in 20004740 ns)
+Sample 3, 2082 RPM, fan setting 120/255
+Battery 100%, 4.285 V, 28.9 C
+Back in fastboot, same slot and retry counts.
+
+2026-12-23T01:02:12Z
+qcom-cprh 179c8000.power-controller: thread 0 initialized with 22 OPPs
+qcom-cprh 179c8000.power-controller: thread 1 initialized with 26 OPPs
+Monterey fan 255/255 (starting)
+Monterey fan 255/255 (checking temperatures and RPM)
+Monterey fan 120/255 (normal temperatures and RPM)
+Monterey CPU speed follows load
+policy0 schedutil 300000 960000
+policy4 schedutil 300000 979200
+CPU0: 960 MHz (19203422 cycles in 20007344 ns)
+CPU1: 835 MHz (16707285 cycles in 20010781 ns)
+CPU2: 960 MHz (19200029 cycles in 20005000 ns)
+CPU3: 850 MHz (17014388 cycles in 20009114 ns)
+CPU4: 979 MHz (19587033 cycles in 20004687 ns)
+CPU5: 881 MHz (17615876 cycles in 20006146 ns)
+CPU6: 886 MHz (17720524 cycles in 20002761 ns)
+CPU7: 890 MHz (17801846 cycles in 20003282 ns)
+CPU0: 960 MHz (19201456 cycles in 20003906 ns)
+CPU1: 960 MHz (19203471 cycles in 20004115 ns)
+CPU2: 960 MHz (19202939 cycles in 20004323 ns)
+CPU3: 911 MHz (18224982 cycles in 20004270 ns)
+CPU4: 979 MHz (19580312 cycles in 20004584 ns)
+CPU5: 942 MHz (18837562 cycles in 20002500 ns)
+CPU6: 809 MHz (16186047 cycles in 20002500 ns)
+CPU7: 813 MHz (16259746 cycles in 20002865 ns)
+Temporary slowdown threshold test
+Core 0 temp 33500 passive 75000 state 0 max 960000
+Core 0 temp 33100 passive 29500 state 1 max 960000
+Core 0 temp 33100 passive 29500 state 1 max 960000
+Core 0 temp 33500 passive 29500 state 1 max 960000
+Core 0 temp 33100 passive 29500 state 1 max 960000
+Core 0 temp 33100 passive 29500 state 3 max 960000
+CPU0: 944 MHz (18868822 cycles in 19989792 ns)
+CPU4: 979 MHz (19587004 cycles in 20004115 ns)
+Core 0 temp 33500 passive 29500 state 3 max 960000
+Core 0 temp 33100 passive 75000 state 3 max 960000
+Core 0 temp 33100 passive 75000 state 3 max 960000
+Core 0 temp 33100 passive 75000 state 0 max 960000
+CPU0: 960 MHz (19203238 cycles in 20005208 ns)
+CPU4: 868 MHz (17327321 cycles in 19971094 ns)
+Final check
+CPU0: 960 MHz (19201887 cycles in 20004011 ns)
+CPU4: 979 MHz (19586104 cycles in 20003178 ns)
+Sample 3, 2080 RPM, fan setting 120/255
+Battery 100%, 4.285 V, 28.9 C
+Back in fastboot, same slot and retry counts.

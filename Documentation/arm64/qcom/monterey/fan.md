@@ -100,6 +100,6 @@ failure on this headset. It does not establish a safe operating temperature.
 ## Still to test
 
 The high temperatures and stopped fan were simulated. Full power cannot
-fix a physically stuck fan. Verify processor throttling and shutdown,
-sustained heat, sleep and resume before long sessions. A permanent system
+fix a physically stuck fan. The [CPU test](cpu-speed.md) used a temporarily lowered threshold. Verify
+sustained heat, shutdown, sleep and resume before long sessions. A permanent system
 will also need to start the controller or provide equivalent cooling.
