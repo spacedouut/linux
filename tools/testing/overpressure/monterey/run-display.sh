@@ -48,7 +48,17 @@ file /mock-dsi.ko $work/mock-dsi.ko 0644 0 0
 file /mock-cameras.ko $work/mock-cameras.ko 0644 0 0
 EOF_LIST
 
-timeout 60 "$here/display/capture.py" "$out" "$work" qemu-system-aarch64 "${args[@]}" \
-	-serial stdio -dtb "$work/test.dtb" -kernel "$out/arch/arm64/boot/Image" \
-	-initrd "$work/test.cpio.gz" -append "console=ttyAMA0 panic=1"
-"$here/check-panel.py" --log "$out/display.log"
+for state in cold handoff; do
+	if [[ $state == handoff ]]; then
+		# Model an already powered parent, as on the board with L18 on.
+		for supply in bob vdd avdd vddio vci; do
+			fdtput "$work/test.dtb" "/regulator-$supply" regulator-boot-on
+		done
+		cp "$out/display.log" "$out/display-cold.log"
+	fi
+	timeout 60 "$here/display/capture.py" "$out" "$work" qemu-system-aarch64 "${args[@]}" \
+		-serial stdio -dtb "$work/test.dtb" -kernel "$out/arch/arm64/boot/Image" \
+		-initrd "$work/test.cpio.gz" -append "console=ttyAMA0 panic=1"
+	"$here/check-panel.py" --log "$out/display.log"
+done
+grep -q 'PASS boot supplies claimed' "$out/display.log"

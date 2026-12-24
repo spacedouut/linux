@@ -49,7 +49,20 @@ for _ in 1 2 3 4 5; do
 		if [ "$gpu" = okay ] && [ ! -f /lib/firmware/qcom/monterey/a540_zap.mdt ]; then
 			fail "GPU firmware absent. Stopped before opening DRM."
 		fi
-		exec cycle-panels --check
+		cycle-panels --check
+		if [ -x /bin/load-cameras ]; then
+			# Both boot panels must own L14 before discovery can cycle it.
+			for rail in /sys/class/regulator/regulator.*; do
+				[ "$(cat "$rail/name")" = l14 ] || continue
+				[ "$(cat "$rail/state")" = enabled ] &&
+					[ "$(cat "$rail/requested_microamps")" = 64000 ] ||
+					fail "Missing the two 32 mA display requests on L14"
+				echo "Boot display holds 64 mA on L14"
+				exit 0
+			done
+			fail "Cannot verify display power on L14"
+		fi
+		exit 0
 	fi
 	sleep 1
 done

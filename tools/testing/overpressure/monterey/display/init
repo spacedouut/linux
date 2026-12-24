@@ -8,12 +8,19 @@ trap 'echo "Display simulation failed"; poweroff -f' EXIT
 mount -t devtmpfs none /dev
 mount -t sysfs none /sys
 mount -t proc none /proc
-insmod /mock-dsi.ko
 # Keep kernel and shell messages from interleaving on the serial port.
 dmesg -n 5
 cd /sys/bus/platform/devices
 set -- gpio-sim/gpiochip*
 pins=$1
+handoff=/sys/firmware/devicetree/base/regulator-vdd/regulator-boot-on
+if [ -e "$handoff" ]; then
+	# Firmware left both panels running with reset deasserted.
+	for pin in 0 1 6 7; do
+		echo pull-up > "$pins/sim_gpio$pin/pull"
+	done
+fi
+insmod /mock-dsi.ko
 left=dsi-left
 right=dsi-right
 bl_left=/sys/class/backlight/dsi-left.0
@@ -64,12 +71,12 @@ check_cameras()
 	wait_for_phase 1
 	test "$(cat "$analog")" = 320000
 	test "$(cat "$vdd")" = 484000
-	expect 01111111 "both panels stay on during camera discovery"
+	expect "$2" "panel state preserved during camera discovery"
 	echo 2 > "$phase"
 	wait_for_phase 3
 	test "$(cat "$analog")" = 0
 	test "$(cat "$vdd")" = 64000
-	expect 01111111 "camera power released before the hub receives command 41"
+	expect "$2" "camera power released before the hub receives command 41"
 	echo 4 > "$phase"
 	wait "$pid"
 	if [ "$1" = 0 ]; then
@@ -79,12 +86,19 @@ check_cameras()
 	fi
 	test "$(cat "$analog")" = 0
 	test "$(cat "$vdd")" = 64000
-	expect 01111111 "camera release preserves both display requests"
+	expect "$2" "camera release preserves both display requests"
 	rmmod mock_cameras
 }
 
-expect 10000000 "cold state"
-test "$(cat "$vdd")" = 0
+if [ -e "$handoff" ]; then
+	expect 01110011 "boot supplies claimed with both panels held in reset"
+	test "$(cat "$vdd")" = 64000
+	check_cameras 0 01110011
+	check_cameras 1 01110011
+else
+	expect 10000000 "cold state"
+	test "$(cat "$vdd")" = 0
+fi
 for bl in "$bl_left" "$bl_right"; do
 	test "$(cat "$bl/max_brightness")" = 255
 	test "$(cat "$bl/brightness")" = 255
@@ -106,8 +120,8 @@ test "$(cat "$vdd")" = 32000
 echo on > "$right/state"
 expect 01111111 "both on after retry"
 test "$(cat "$vdd")" = 64000
-check_cameras 0
-check_cameras 1
+check_cameras 0 01111111
+check_cameras 1 01111111
 echo 1 > "$bl_left/brightness"
 test "$(cat "$bl_right/brightness")" = 255
 echo 0 > "$bl_left/brightness"
