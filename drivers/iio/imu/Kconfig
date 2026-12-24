@@ -116,11 +116,12 @@ config OCULUS_SYNCBOSS
 	tristate "Oculus Quest 1 SyncBoss sensor hub"
 	depends on SPI && GPIOLIB && INPUT
 	select FW_LOADER
+	select INPUT_FF_MEMLESS
 	select IIO_BUFFER
 	select IIO_KFIFO_BUF
 	help
 	  Read the accelerometer, gyroscope and wear sensor on Monterey.
-	  Report buttons, sticks and triggers for paired Touch controllers.
+	  Support buttons, sticks, triggers and rumble on paired Touch controllers.
 	  This needs the headset's own proximity calibration files.
 	  To build as a module choose M here. The module is oculus-syncboss.
 

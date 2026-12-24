@@ -48,13 +48,19 @@
 
 #define SB_MAX_PAIRINGS		6
 #define SB_PAIRING_SIZE		16
+#define SB_TOUCH_QUEUE_WRITE	0xe2
+#define SB_TOUCH_HAPTIC		0x97
+#define SB_RUMBLE_SIZE		24
 
 struct syncboss_touch {
 	struct syncboss *sb;
 	struct input_dev *input;
 	u64 id;
 	unsigned long last_seen;
+	ktime_t next_rumble;
 	unsigned int hand;
+	u8 rumble;
+	bool motor_on;
 	bool opened;
 	bool live;
 };
@@ -296,6 +302,7 @@ static void syncboss_touch_release(struct syncboss_touch *touch)
 	};
 
 	if (touch->live) {
+		WRITE_ONCE(touch->rumble, 0);
 		syncboss_touch_input(touch, &neutral);
 		touch->live = false;
 	}
@@ -444,6 +451,52 @@ static int syncboss_touch_beacon(struct syncboss *sb, bool enable)
 	return status ? -EIO : 0;
 }
 
+/* The input core calls this under event_lock. Defer the SPI write to the poll worker. */
+static int syncboss_touch_play(struct input_dev *input, void *data,
+			       struct ff_effect *effect)
+{
+	struct syncboss_touch *touch = input_get_drvdata(input);
+	const struct ff_rumble_effect *rumble = &effect->u.rumble;
+
+	/* Touch has one motor per hand. */
+	WRITE_ONCE(touch->rumble, max(rumble->strong_magnitude, rumble->weak_magnitude) >> 8);
+	return 0;
+}
+
+static void syncboss_rumble_message(u8 *msg, u64 id, u8 strength)
+{
+	/* Queue a radio write without a reply. Leave the reserved bytes zero. */
+	memset(msg, 0, SB_RUMBLE_SIZE);
+	msg[0] = SB_SET_DATA;
+	msg[2] = SB_RUMBLE_SIZE - 3;
+	msg[3] = SB_TOUCH_QUEUE_WRITE;
+	put_unaligned_le64(id, msg + 4);
+	put_unaligned_le16(4, msg + 20); /* Radio timeout, not effect length. */
+	msg[22] = SB_TOUCH_HAPTIC;
+	msg[23] = strength;
+}
+
+/* Closing the last input can stop the beacon before the next poll. */
+static void syncboss_touch_stop_motor(struct syncboss_touch *touch)
+{
+	u8 msg[SB_RUMBLE_SIZE];
+	int i;
+
+	WRITE_ONCE(touch->rumble, 0);
+	if (!touch->motor_on || !touch->sb->streaming)
+		return;
+
+	syncboss_rumble_message(msg, touch->id, 0);
+	for (i = 0; i < 3; i++) {
+		usleep_range(50, 100);
+		if (!syncboss_transfer(touch->sb, msg, sizeof(msg))) {
+			touch->motor_on = false;
+			return;
+		}
+	}
+	dev_warn(&touch->sb->spi->dev, "Could not stop Touch rumble\n");
+}
+
 static int syncboss_touch_open(struct input_dev *input)
 {
 	struct syncboss_touch *touch = input_get_drvdata(input);
@@ -475,6 +528,7 @@ static void syncboss_touch_close(struct input_dev *input)
 	guard(mutex)(&sb->lock);
 	touch->opened = false;
 	syncboss_touch_release(touch);
+	syncboss_touch_stop_motor(touch);
 	WRITE_ONCE(sb->touch_users, sb->touch_users - 1);
 	if (!sb->touch_users && sb->streaming && syncboss_touch_beacon(sb, false))
 		dev_warn(&sb->spi->dev, "Could not stop Touch radio\n");
@@ -485,6 +539,7 @@ static int syncboss_touch_register(struct syncboss *sb, unsigned int hand, u64 i
 	struct syncboss_touch *touch = &sb->touch[hand];
 	struct input_dev *input;
 	unsigned int i;
+	int ret;
 
 	input = devm_input_allocate_device(&sb->spi->dev);
 	if (!input)
@@ -504,6 +559,11 @@ static int syncboss_touch_register(struct syncboss *sb, unsigned int hand, u64 i
 	input_set_abs_params(input, ABS_Y, S16_MIN, S16_MAX, 0, 0);
 	input_set_abs_params(input, ABS_Z, 0, 4095, 0, 0);
 	input_set_abs_params(input, ABS_RZ, 0, 4095, 0, 0);
+	input_set_capability(input, EV_FF, FF_RUMBLE);
+	ret = input_ff_create_memless(input, NULL, syncboss_touch_play);
+	if (ret)
+		return ret;
+
 	return input_register_device(input);
 }
 
@@ -605,28 +665,65 @@ static enum hrtimer_restart syncboss_tick(struct hrtimer *timer)
 	return HRTIMER_RESTART;
 }
 
+/* Refresh both motors in the usual full-duplex sensor transfer. */
+static int syncboss_poll_transfer(struct syncboss *sb)
+{
+	u8 messages[ARRAY_SIZE(sb->touch) * SB_RUMBLE_SIZE];
+	unsigned int i, len = 0, stopping = 0;
+	ktime_t now;
+	int ret;
+
+	if (!sb->touch_users)
+		return syncboss_transfer(sb, NULL, 0);
+	now = ktime_get();
+
+	for (i = 0; i < ARRAY_SIZE(sb->touch); i++) {
+		struct syncboss_touch *touch = &sb->touch[i];
+		u8 strength;
+
+		if (!touch->opened)
+			continue;
+		if (touch->live && time_after(jiffies, touch->last_seen + HZ / 2))
+			syncboss_touch_release(touch);
+
+		strength = touch->live ? READ_ONCE(touch->rumble) : 0;
+		if (strength) {
+			if (touch->motor_on && ktime_before(now, touch->next_rumble))
+				continue;
+			touch->next_rumble = ktime_add_ms(now, 10);
+			/* Even a corrupt incoming frame may have sent the start. */
+			touch->motor_on = true;
+		} else if (touch->motor_on) {
+			stopping |= BIT(i);
+		} else {
+			continue;
+		}
+		syncboss_rumble_message(messages + len, touch->id, strength);
+		len += SB_RUMBLE_SIZE;
+	}
+
+	ret = syncboss_transfer(sb, messages, len);
+	if (!ret && stopping)
+		for (i = 0; i < ARRAY_SIZE(sb->touch); i++)
+			if (stopping & BIT(i))
+				sb->touch[i].motor_on = false;
+	return ret;
+}
+
 static void syncboss_poll(struct work_struct *work)
 {
 	struct syncboss *sb = container_of(work, struct syncboss, poll);
-	unsigned int i;
 	int ret;
 
 	guard(mutex)(&sb->lock);
 	if (!sb->streaming)
 		return;
-	ret = syncboss_transfer(sb, NULL, 0);
+	ret = syncboss_poll_transfer(sb);
 	if (!ret) {
 		sb->bad_frames = 0;
 	} else if (++sb->bad_frames == 5) {
 		WRITE_ONCE(sb->proximity, -1);
 		dev_warn_ratelimited(&sb->spi->dev, "Lost sensor stream: %d\n", ret);
-	}
-	/* Release held controls if the controller goes to sleep or loses power. */
-	for (i = 0; i < ARRAY_SIZE(sb->touch); i++) {
-		struct syncboss_touch *touch = &sb->touch[i];
-
-		if (touch->live && time_after(jiffies, touch->last_seen + HZ / 2))
-			syncboss_touch_release(touch);
 	}
 }
 
@@ -786,6 +883,7 @@ static void syncboss_stop(void *data)
 {
 	static const u8 disable[] = { SB_PROX_DISABLE, 0, 0 };
 	struct syncboss *sb = data;
+	unsigned int i;
 
 	scoped_guard(mutex, &sb->lock) {
 		hrtimer_cancel(&sb->timer);
@@ -793,6 +891,8 @@ static void syncboss_stop(void *data)
 		if (sb->motion)
 			syncboss_disable_motion(sb);
 		if (sb->streaming) {
+			for (i = 0; i < ARRAY_SIZE(sb->touch); i++)
+				syncboss_touch_stop_motor(&sb->touch[i]);
 			usleep_range(50, 100);
 			syncboss_transfer(sb, disable, sizeof(disable));
 			sb->streaming = false;
