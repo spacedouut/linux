@@ -255,3 +255,29 @@ warmup. Both display controllers counted 612 refreshes in each interval.
 The test ran off-head with the installed disks read-only. It checked
 rotation, frame delivery and display shutdown. It did not test positional
 tracking, games, SteamVR Home or how the image looked through the lenses.
+
+### Dashboard with live rotation
+
+The dashboard also reached the stock rate once the userspace adapter
+could submit work while earlier jobs were running. A worker checked
+each DRM fence and the GPU fault count before advancing the completion
+timestamp. The test requested the highest stock CPU and GPU frequencies
+and kept thermal protection enabled.
+
+| RAM boot | Stereo frames | Refreshes per eye | Seconds | Frames per second |
+| --- | ---: | ---: | ---: | ---: |
+| First | 612 | 612 | 8.500105 | 71.999 |
+| Repeat | 612 | 612 | 8.500041 | 72.000 |
+| Longer run | 1,583 | 1,585 | 22.013844 | 71.909 |
+
+The first two boots used the same image. The longer test removed a
+6,000-job limit in the adapter and reached 8,397 submissions. No GPU
+faults were reported. The presenter sampled 960 pixels per eye after
+each commit. The samples changed in each eye on every measured frame.
+OpenVR reported a changed pose on all 61 comparisons during the longer
+run. Small changes are expected from a stationary sensor.
+
+All three sessions turned both displays off and returned to fastboot
+with the boot slot unchanged. These are short, warmed-up measurements
+of the SteamVR dashboard without a signed-in Steam session. The adapter
+and launcher remain local to the RAM test.
