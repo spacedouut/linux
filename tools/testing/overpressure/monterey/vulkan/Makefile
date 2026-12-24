@@ -29,6 +29,7 @@ $(FRAG_SPV): pattern.frag | $(OUT_DIR)
 	$(SHADER_COMPILER) -V --target-env vulkan1.0 -S frag -o "$@" "$<"
 
 host-selftest: all
+	"$(PROGRAM)" --host-selftest --repeat "$(VERT_SPV)" "$(FRAG_SPV)"
 	"$(PROGRAM)" --host-selftest "$(VERT_SPV)" "$(FRAG_SPV)"
 
 clean:
