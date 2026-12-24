@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Emit gen_init_cpio entries for the ARM64 Mesa test and optional Quest firmware."""
+"""Emit GPU test files and dependencies for the ARM64 Monterey ramdisk."""
 import argparse
 import os
 from pathlib import Path
@@ -10,9 +10,11 @@ import subprocess
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("sysroot", type=Path)
-parser.add_argument("program", type=Path)
+parser.add_argument("program", type=Path, nargs="?")
 parser.add_argument("--simulate", action="store_true")
 parser.add_argument("--firmware", type=Path)
+parser.add_argument("--vulkan", type=Path,
+                    help="also package this ARM64 Vulkan test program and runtime")
 args = parser.parse_args()
 prefix = os.getenv("CROSS_COMPILE", "aarch64-linux-gnu-")
 lib = Path("usr/lib/aarch64-linux-gnu")
@@ -30,17 +32,36 @@ def install(dest, src):
     files[str(dest)] = src.resolve()
 
 
-install("bin/gpu-eyes", args.program)
+if not args.program and not args.vulkan:
+    parser.error("Supply a GPU test program")
 install("lib/ld-linux-aarch64.so.1", root / lib / "ld-linux-aarch64.so.1")
-install(lib / "libEGL_mesa.so.0", root / lib / "libEGL_mesa.so.0")
-install(lib / "gbm/dri_gbm.so", root / lib / "gbm/dri_gbm.so")
-driver = "swrast" if args.simulate else "msm"
-install(lib / f"dri/{driver}_dri.so", root / lib / f"dri/{driver}_dri.so")
-vendor = "usr/share/glvnd/egl_vendor.d/50_mesa.json"
-install(vendor, root / vendor)
+if args.program:
+    install("bin/gpu-eyes", args.program)
+    install(lib / "libEGL_mesa.so.0", root / lib / "libEGL_mesa.so.0")
+    install(lib / "gbm/dri_gbm.so", root / lib / "gbm/dri_gbm.so")
+    driver = "swrast" if args.simulate else "msm"
+    install(lib / f"dri/{driver}_dri.so", root / lib / f"dri/{driver}_dri.so")
+    vendor = "usr/share/glvnd/egl_vendor.d/50_mesa.json"
+    install(vendor, root / vendor)
+
+if args.vulkan:
+    install("bin/vk-draw", args.vulkan)
+    install("bin/vulkaninfo", root / "usr/bin/vulkaninfo")
+    for shader in ("fullscreen.vert.spv", "pattern.frag.spv"):
+        src = args.vulkan.with_name(shader)
+        install("usr/share/monterey/" + shader, src)
+        with src.open("rb") as stream:
+            if stream.read(4) != struct.pack("<I", 0x07230203):
+                raise SystemExit(f"Invalid SPIR-V shader: {src}")
+    # Keep software out of the headset image, even during driver discovery.
+    driver = "lvp" if args.simulate else "freedreno"
+    icd = f"usr/share/vulkan/icd.d/{driver}_icd.json"
+    install(icd, root / icd)
+    name = f"libvulkan_{driver}.so"
+    install(lib / name, root / lib / name)
 
 # Never run a target binary or use ldd on a foreign architecture.
-todo = [p for p in files.values() if p.suffix != ".json"]
+todo = [p for p in files.values() if p.suffix not in (".json", ".spv")]
 while todo:
     binary = todo.pop()
     info = subprocess.check_output([prefix + "readelf", "-h", "-d", binary],
@@ -84,5 +105,5 @@ if args.firmware and not args.simulate:
 for d in sorted(dirs - {"bin"}):
     print(f"dir /{d} 0755 0 0")
 for dest, src in files.items():
-    mode = "0644" if dest.startswith("lib/firmware/") or dest.endswith(".json") else "0755"
+    mode = "0644" if dest.startswith("lib/firmware/") or dest.endswith((".json", ".spv")) else "0755"
     print(f"file /{dest} {src} {mode} 0 0")

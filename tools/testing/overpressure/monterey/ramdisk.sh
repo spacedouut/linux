@@ -11,6 +11,24 @@ fi
 out=$(realpath "$1")
 busybox=$(realpath "$2")
 here=$(dirname "$(realpath "$0")")
+if [[ -n ${GPU_VULKAN:-} ]]; then
+	if [[ $GPU_VULKAN != /* ]]; then
+		echo "Set GPU_VULKAN to an absolute ARM64 Vulkan test binary" >&2
+		exit 1
+	fi
+	if [[ -z ${GPU_SYSROOT:-} ]]; then
+		echo "Set GPU_SYSROOT when GPU_VULKAN is enabled" >&2
+		exit 1
+	fi
+	if [[ ${3-} != --qemu && -z ${GPU_FIRMWARE:-} ]]; then
+		echo "Set GPU_FIRMWARE for a headset Vulkan image" >&2
+		exit 1
+	fi
+	if ! grep -qx CONFIG_MSM_GPUCC_8998=y "$out/.config"; then
+		echo "GPU_VULKAN requires CONFIG_MSM_GPUCC_8998=y" >&2
+		exit 1
+	fi
+fi
 if ! file -Lb "$busybox" | grep -q 'ARM aarch64.*statically linked'; then
 	echo "Expected a statically linked arm64 BusyBox" >&2
 	exit 1
@@ -55,18 +73,24 @@ if grep -qx CONFIG_OCULUS_SYNCBOSS=m "$out/.config" && [[ -n ${AUDIO_SYSROOT:-} 
 fi
 if grep -qx CONFIG_MSM_GPUCC_8998=y "$out/.config" && [[ -n ${GPU_SYSROOT:-} ]]; then
 	root=$(realpath "$GPU_SYSROOT")
-	lib=$root/usr/lib/aarch64-linux-gnu
-	"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" --sysroot="$root" -B"$lib/" \
-		-I"$root/usr/include/aarch64-linux-gnu" -I"$root/usr/include/libdrm" \
-		-I"$root/usr/include" -O2 -Wall -Werror "$here/display/gpu-eyes.c" \
-		-L"$lib" -Wl,-rpath-link,"$lib" -lgbm -lEGL -lGLESv2 -o "$work/gpu-eyes"
 	args=()
+	if [[ ${3-} == --qemu || -z ${GPU_VULKAN:-} ]]; then
+		lib=$root/usr/lib/aarch64-linux-gnu
+		"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" --sysroot="$root" -B"$lib/" \
+			-I"$root/usr/include/aarch64-linux-gnu" -I"$root/usr/include/libdrm" \
+			-I"$root/usr/include" -O2 -Wall -Werror "$here/display/gpu-eyes.c" \
+			-L"$lib" -Wl,-rpath-link,"$lib" -lgbm -lEGL -lGLESv2 -o "$work/gpu-eyes"
+		args+=("$work/gpu-eyes")
+	fi
 	if [[ ${3-} == --qemu || -z ${GPU_FIRMWARE:-} ]]; then
 		args+=(--simulate)
 	else
 		args+=(--firmware "$GPU_FIRMWARE")
 	fi
-	"$here/display/gpu-files.py" "$root" "$work/gpu-eyes" "${args[@]}" > "$work/gpu.list"
+	if [[ -n ${GPU_VULKAN:-} ]]; then
+		args+=(--vulkan "$GPU_VULKAN")
+	fi
+	"$here/display/gpu-files.py" "$root" "${args[@]}" > "$work/gpu.list"
 fi
 if grep -qx CONFIG_DRM_MSM_DPU=y "$out/.config"; then
 	tools+=(display/cycle-panels)
@@ -115,7 +139,9 @@ EOF_LIST
 	fi
 	if [[ -f $work/gpu.list ]]; then
 		echo "dir /tmp 1777 0 0"
-		echo "file /bin/stress-gpu $here/stress-gpu 0755 0 0"
+		if [[ -x $work/gpu-eyes ]]; then
+			echo "file /bin/stress-gpu $here/stress-gpu 0755 0 0"
+		fi
 		cat "$work/gpu.list"
 	fi
 	if [[ -x $work/cycle-panels ]]; then
