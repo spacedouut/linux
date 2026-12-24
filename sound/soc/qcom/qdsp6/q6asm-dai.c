@@ -486,10 +486,8 @@ static snd_pcm_uframes_t q6asm_dai_pointer(struct snd_soc_component *component,
 	snd_pcm_uframes_t ptr;
 
 	ptr = q6asm_get_hw_pointer(prtd->audio_client, substream->stream) * runtime->period_size;
-	if (ptr)
-		return ptr - 1;
-
-	return 0;
+	/* A completed period advances to the next frame, wrapping at the end. */
+	return ptr % runtime->buffer_size;
 }
 
 static int q6asm_dai_hw_params(struct snd_soc_component *component,

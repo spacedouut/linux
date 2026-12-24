@@ -1,14 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# Valve's kernel, followed (.github/scripts/valve.sh). Weekly, and on demand: valve/7.2 moves forward to
-# the newest commit of Valve's public branch (through the evlaV mirror), and the Layers workflow opens
-# the pull request that brings it into common/7.2. A rewritten Valve branch fails the run.
+# Import upstream’s Valve layer only when requested.
 name: Valve
 
 on:
-  # Mondays at 05:23 UTC. GitHub runs a schedule only from the default branch's copy of this file
-  # (phoenix/7.2), so a change here takes effect once it has moved up the layers into it.
-  schedule:
-    - cron: "23 5 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -31,5 +25,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          sparse-checkout: .github
       - name: Valve's newest commit
         run: bash .github/scripts/valve.sh
