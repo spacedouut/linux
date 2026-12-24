@@ -18,17 +18,19 @@ esac
 case "$seconds" in
 ''|0*|*[!0-9]*) fail "invalid wake delay" ;;
 esac
-[ "$#" -le 2 ] && [ "$seconds" -ge 10 ] && [ "$seconds" -le 120 ] ||
+if [ "$#" -gt 2 ] || [ "${#seconds}" -gt 3 ] || [ "$seconds" -lt 10 ] || [ "$seconds" -gt 120 ]; then
 	fail "expected 10 to 120 seconds"
+fi
 
 power=/sys/power
 rtc=/sys/class/rtc/rtc0
 alarm=$rtc/wakealarm
 stats=$power/suspend_stats
 grep -qw freeze "$power/state" || fail "suspend to idle unavailable"
-[ -r "$alarm" ] && [ -w "$alarm" ] &&
-	[ "$(cat "$rtc/device/power/wakeup")" = enabled ] ||
+if [ ! -r "$alarm" ] || [ ! -w "$alarm" ] ||
+	[ "$(cat "$rtc/device/power/wakeup")" != enabled ]; then
 	fail "RTC wake unavailable"
+fi
 pending=$(cat "$alarm")
 [ -z "$pending" ] || fail "RTC alarm already armed"
 if [ "$mode" = key ]; then
@@ -40,8 +42,9 @@ if [ "$mode" = key ]; then
 		key=$dev
 		break
 	done
-	[ -n "$key" ] && [ "$(cat "$key/power/wakeup")" = enabled ] ||
+	if [ -z "$key" ] || [ "$(cat "$key/power/wakeup")" != enabled ]; then
 		fail "power button wake unavailable"
+	fi
 fi
 
 # pm_wakeup_irq is available only with PM_SLEEP_DEBUG. Check the two
@@ -77,12 +80,14 @@ echo "Resumed after $elapsed seconds. RTC interrupts $alarm_delta, button interr
 [ "$(cat "$stats/success")" -eq "$((before + 1))" ] || fail "suspend did not complete"
 case "$mode" in
 timer)
-	[ "$alarm_delta" -eq 1 ] && [ "$key_delta" -eq 0 ] && [ "$elapsed" -ge "$seconds" ] ||
+	if [ "$alarm_delta" -ne 1 ] || [ "$key_delta" -ne 0 ] || [ "$elapsed" -lt "$seconds" ]; then
 		fail "expected the RTC alarm alone"
+	fi
 	;;
 key)
-	[ "$key_delta" -gt 0 ] && [ "$alarm_delta" -eq 0 ] && [ "$elapsed" -lt "$seconds" ] ||
+	if [ "$key_delta" -le 0 ] || [ "$alarm_delta" -ne 0 ] || [ "$elapsed" -ge "$seconds" ]; then
 		fail "expected Power before the RTC alarm"
+	fi
 	;;
 esac
 echo "$mode wake passed"
