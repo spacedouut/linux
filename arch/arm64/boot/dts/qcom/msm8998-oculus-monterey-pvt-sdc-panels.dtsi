@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/ {
+	oled_vddio: regulator-oled-vddio {
+		compatible = "regulator-fixed";
+		regulator-name = "oled-vddio";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-boot-on;
+		enable-active-high;
+		gpio = <&tlmm 35 GPIO_ACTIVE_HIGH>;
+		vin-supply = <&vreg_bob>;
+	};
+
+	oled_vci: regulator-oled-vci {
+		compatible = "regulator-fixed";
+		regulator-name = "oled-vci";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-boot-on;
+		enable-active-high;
+		gpio = <&tlmm 36 GPIO_ACTIVE_HIGH>;
+		vin-supply = <&vreg_bob>;
+	};
+};
+
+&mdss {
+	/* The bootloader is still fetching pixels until the MDSS reset. */
+	iommu-defer-attach;
+	resets = <&mmcc MDSS_BCR>;
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdd-supply = <&vreg_l1a_0p875>;
+	vdda-supply = <&vreg_l2a_1p2>;
+	status = "okay";
+
+	panel@0 {
+		compatible = "samsung,lightman";
+		reg = <0>;
+		rotation = <180>;
+		vdd-supply = <&vreg_l14a_1p88>;
+		avdd-supply = <&oled_avdd>;
+		vddio-supply = <&oled_vddio>;
+		vci-supply = <&oled_vci>;
+		reset-gpios = <&tlmm 8 GPIO_ACTIVE_LOW>;
+
+		port {
+			panel0_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&panel0_in>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&vreg_l1a_0p875>;
+	status = "okay";
+};
+
+&mdss_dsi1 {
+	vdd-supply = <&vreg_l1a_0p875>;
+	vdda-supply = <&vreg_l2a_1p2>;
+	status = "okay";
+
+	panel@0 {
+		compatible = "samsung,lightman";
+		reg = <0>;
+		rotation = <180>;
+		vdd-supply = <&vreg_l14a_1p88>;
+		avdd-supply = <&oled_avdd>;
+		vddio-supply = <&oled_vddio>;
+		vci-supply = <&oled_vci>;
+		reset-gpios = <&tlmm 9 GPIO_ACTIVE_LOW>;
+
+		port {
+			panel1_in: endpoint {
+				remote-endpoint = <&mdss_dsi1_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi1_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&panel1_in>;
+};
+
+&mdss_dsi1_phy {
+	vdds-supply = <&vreg_l1a_0p875>;
+	status = "okay";
+};
+
+&oled_avdd {
+	status = "okay";
+};
+
+&rpm_requests {
+	regulators-0 {
+		vreg_l14a_1p88: l14 {
+			regulator-min-microvolt = <1880000>;
+			regulator-max-microvolt = <1880000>;
+			regulator-boot-on;
+			regulator-allow-set-load;
+		};
+	};
+};

@@ -110,7 +110,7 @@ def check_syncboss(board, enabled):
     print("SyncBoss SPI mode, pins and shared supply match Monterey")
 
 
-def check_cameras(reference, board, enabled):
+def check_cameras(reference, board, enabled, panels):
     path = "/soc@0/spi@c1ba000/sensor-hub@0/camera-array"
     node = board.path_offset(path, quiet=(libfdt.NOTFOUND,))
     if (node >= 0) != enabled:
@@ -147,7 +147,7 @@ def check_cameras(reference, board, enabled):
                 sys.exit(f"Incorrect {rail} voltage")
         if rail in ("l14", "l22") and prop(board, reg, "regulator-allow-set-load") != b"":
             sys.exit(f"Missing load control for {rail}")
-        if rail == "l14":
+        if rail == "l14" and not panels:
             old = reference.path_offset("/soc/qcom,cci@ca0c000/oculus,camera@0")
             shared = reference.node_offset_by_phandle(
                 reference.getprop(old, "cam_vdig-supply").as_uint32())
@@ -287,6 +287,12 @@ def check_display(board, panels):
 
     rpm = "/remoteproc/glink-edge/rpm-requests/"
     pmic = rpm + "regulators-0/"
+    check(pmic + "l14", "regulator-boot-on")
+    check(pmic + "l14", "regulator-allow-set-load")
+    l14 = board.path_offset(pmic + "l14")
+    for key in ("regulator-system-load", "regulator-always-on"):
+        if prop(board, l14, key) is not None:
+            sys.exit("Native panels must own the display load after handoff")
     for name, pin, voltage in (("vddio", 35, 1800000), ("vci", 36, 3300000)):
         rail = "/regulator-oled-" + name
         check(rail, "gpio", tlmm, pin, 0)
@@ -484,8 +490,8 @@ def main():
         parser.error("The system reader needs the standalone PVT board")
     if args.sensors and not args.audio:
         parser.error("SyncBoss requires the audio test board")
-    if args.audio and (not args.pvt_sdc or args.radios or args.panels):
-        parser.error("Audio tests require the standalone --pvt-sdc board")
+    if args.audio and (not args.pvt_sdc or args.radios or (args.panels and not args.cameras)):
+        parser.error("Audio needs the PVT audio, sensor or camera board")
     if args.radios and (not args.pvt_sdc or args.panels):
         parser.error("Radio tests require the standalone --pvt-sdc board")
     if args.gpu and not args.panels:
@@ -504,7 +510,7 @@ def main():
     check_memory(reference, board)
     check_audio(board, args.audio)
     check_syncboss(board, args.sensors)
-    check_cameras(reference, board, args.cameras)
+    check_cameras(reference, board, args.cameras, args.panels)
     check_radios(reference, board, args.radios)
     check_gpu(reference, board, args.gpu)
     check_display(board, args.panels)

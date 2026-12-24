@@ -156,6 +156,7 @@ dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oculus-monterey.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oculus-monterey-pvt-sdc.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oculus-monterey-pvt-sdc-audio.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oculus-monterey-pvt-sdc-cameras.dtb
+dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oculus-monterey-pvt-sdc-vision.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oculus-monterey-pvt-sdc-sensors.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oculus-monterey-pvt-sdc-panels.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oculus-monterey-pvt-sdc-gpu.dtb
