@@ -284,6 +284,12 @@
 	};
 };
 
+&pm8998_lsid0 {
+	rtc@6000 {
+		wakeup-source;
+	};
+};
+
 &pm8998_gpios {
 	vol_up_default: volume-up-state {
 		pins = "gpio6";
