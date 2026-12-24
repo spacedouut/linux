@@ -311,7 +311,7 @@ static void expected_pixel(uint32_t x, uint32_t y, uint8_t rgba[4])
 	memcpy(rgba, palette[index], 4);
 }
 
-static int check_pixels(const uint8_t *pixels)
+static int check_pixels(const uint8_t *pixels, uint32_t clipped)
 {
 	uint32_t x, y;
 	uint32_t mismatches = 0;
@@ -324,6 +324,8 @@ static int check_pixels(const uint8_t *pixels)
 				((size_t)y * IMAGE_WIDTH + x) * 4u;
 
 			expected_pixel(x, y, expected);
+			if (x < clipped)
+				memset(expected, 0, 3);
 			if (memcmp(actual, expected, sizeof(expected)) == 0)
 				continue;
 
@@ -397,6 +399,7 @@ int main(int argc, char **argv)
 	const char *fragment_path = NULL;
 	const char *output_path = NULL;
 	bool host_selftest = false;
+	uint32_t frames = 1;
 	bool unsafe_to_destroy = false;
 	void *mapped = NULL;
 	int status = EXIT_FAILURE;
@@ -405,6 +408,8 @@ int main(int argc, char **argv)
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--host-selftest") == 0) {
 			host_selftest = true;
+		} else if (!strcmp(argv[i], "--repeat")) {
+			frames = 24;
 		} else if (!strcmp(argv[i], "--save-rgba") && !output_path && i + 1 < argc) {
 			output_path = argv[++i];
 		} else if (argv[i][0] == '-') {
@@ -421,7 +426,7 @@ int main(int argc, char **argv)
 	}
 	if (!vertex_path || !fragment_path) {
 		fprintf(stderr,
-			"usage: %s [--host-selftest] [--save-rgba file] vertex.spv fragment.spv\n",
+			"usage: %s [--host-selftest] [--repeat] [--save-rgba file] vertex.spv fragment.spv\n",
 			argv[0]);
 		return EXIT_FAILURE;
 	}
@@ -720,7 +725,14 @@ int main(int argc, char **argv)
 		VkPipelineLayoutCreateInfo layout_info = {
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
 		};
+		VkDynamicState scissor_state = VK_DYNAMIC_STATE_SCISSOR;
+		VkPipelineDynamicStateCreateInfo dynamic = {
+			.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+			.dynamicStateCount = 1,
+			.pDynamicStates = &scissor_state,
+		};
 		VkGraphicsPipelineCreateInfo pipeline_info = {
+			.pDynamicState = frames > 1 ? &dynamic : NULL,
 			.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
 			.stageCount = 2,
 			.pStages = stages,
@@ -776,127 +788,148 @@ int main(int argc, char **argv)
 			goto out;
 	}
 
-	{
-		VkCommandBufferBeginInfo begin_info = {
-			.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-			.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-		};
-		VkClearValue clear_value = {
-			.color = { .float32 = { 0.0f, 0.0f, 0.0f, 1.0f } },
-		};
-		VkRenderPassBeginInfo render_begin = {
-			.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-			.renderPass = render_pass,
-			.framebuffer = framebuffer,
-			.renderArea = {
-				.offset = { 0, 0 },
-				.extent = { IMAGE_WIDTH, IMAGE_HEIGHT },
-			},
-			.clearValueCount = 1,
-			.pClearValues = &clear_value,
-		};
-		VkMemoryBarrier image_barrier = {
-			.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-			.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-			.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
-		};
-		VkBufferImageCopy copy = {
-			.bufferOffset = 0,
-			.bufferRowLength = 0,
-			.bufferImageHeight = 0,
-			.imageSubresource = {
-				.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-				.mipLevel = 0,
-				.baseArrayLayer = 0,
-				.layerCount = 1,
-			},
-			.imageOffset = { 0, 0, 0 },
-			.imageExtent = { IMAGE_WIDTH, IMAGE_HEIGHT, 1 },
-		};
-		VkBufferMemoryBarrier host_barrier = {
-			.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-			.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-			.dstAccessMask = VK_ACCESS_HOST_READ_BIT,
-			.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-			.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-			.buffer = readback.buffer,
-			.offset = 0,
-			.size = VK_WHOLE_SIZE,
+	/* A stale readback must fail even when command and image storage are reused. */
+	for (uint32_t frame = 0; frame < frames; frame++) {
+		uint32_t clipped = frame * 7 % IMAGE_WIDTH;
+		VkRect2D clip = {
+			.offset = { clipped, 0 },
+			.extent = { IMAGE_WIDTH - clipped, IMAGE_HEIGHT },
 		};
 
-		if (check_vk(vkBeginCommandBuffer(command_buffer, &begin_info),
-			     "vkBeginCommandBuffer"))
-			goto out;
-		vkCmdBeginRenderPass(command_buffer, &render_begin,
-				     VK_SUBPASS_CONTENTS_INLINE);
-		vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-				  pipeline);
-		vkCmdDraw(command_buffer, 3, 1, 0, 0);
-		vkCmdEndRenderPass(command_buffer);
-		vkCmdPipelineBarrier(command_buffer,
-				     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-				     VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &image_barrier,
-				     0, NULL, 0, NULL);
-		vkCmdCopyImageToBuffer(command_buffer, image,
-				       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-				       readback.buffer, 1, &copy);
-		vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-				     VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 1,
-				     &host_barrier, 0, NULL);
-		if (check_vk(vkEndCommandBuffer(command_buffer),
-			     "vkEndCommandBuffer"))
-			goto out;
-	}
-
-	{
-		VkFenceCreateInfo fence_info = {
-			.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-		};
-		VkSubmitInfo submit_info = {
-			.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-			.commandBufferCount = 1,
-			.pCommandBuffers = &command_buffer,
-		};
-		VkResult wait_result;
-
-		if (check_vk(vkCreateFence(device, &fence_info, NULL, &fence),
-			     "vkCreateFence"))
-			goto out;
-		if (check_vk(vkQueueSubmit(queue, 1, &submit_info, fence),
-			     "vkQueueSubmit"))
+		if (frame && check_vk(vkResetCommandPool(device, command_pool, 0),
+				      "vkResetCommandPool"))
 			goto out;
 
-		wait_result = vkWaitForFences(device, 1, &fence, VK_TRUE,
-					      FENCE_TIMEOUT_NS);
-		if (wait_result != VK_SUCCESS) {
-			check_vk(wait_result, "vkWaitForFences");
-			/* Do not free resources which may still be in use by the queue. */
-			unsafe_to_destroy = true;
-			goto out;
+		{
+			VkCommandBufferBeginInfo begin_info = {
+				.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+				.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+			};
+			VkClearValue clear_value = {
+				.color = { .float32 = { 0.0f, 0.0f, 0.0f, 1.0f } },
+			};
+			VkRenderPassBeginInfo render_begin = {
+				.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+				.renderPass = render_pass,
+				.framebuffer = framebuffer,
+				.renderArea = {
+					.offset = { 0, 0 },
+					.extent = { IMAGE_WIDTH, IMAGE_HEIGHT },
+				},
+				.clearValueCount = 1,
+				.pClearValues = &clear_value,
+			};
+			VkMemoryBarrier image_barrier = {
+				.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+				.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+				.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+			};
+			VkBufferImageCopy copy = {
+				.bufferOffset = 0,
+				.bufferRowLength = 0,
+				.bufferImageHeight = 0,
+				.imageSubresource = {
+					.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+					.mipLevel = 0,
+					.baseArrayLayer = 0,
+					.layerCount = 1,
+				},
+				.imageOffset = { 0, 0, 0 },
+				.imageExtent = { IMAGE_WIDTH, IMAGE_HEIGHT, 1 },
+			};
+			VkBufferMemoryBarrier host_barrier = {
+				.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+				.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+				.dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+				.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+				.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+				.buffer = readback.buffer,
+				.offset = 0,
+				.size = VK_WHOLE_SIZE,
+			};
+
+			if (check_vk(vkBeginCommandBuffer(command_buffer, &begin_info),
+				     "vkBeginCommandBuffer"))
+				goto out;
+			vkCmdBeginRenderPass(command_buffer, &render_begin,
+					     VK_SUBPASS_CONTENTS_INLINE);
+			vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+					  pipeline);
+			if (frames > 1)
+				vkCmdSetScissor(command_buffer, 0, 1, &clip);
+			vkCmdDraw(command_buffer, 3, 1, 0, 0);
+			vkCmdEndRenderPass(command_buffer);
+			vkCmdPipelineBarrier(command_buffer,
+					     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+					     VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &image_barrier,
+					     0, NULL, 0, NULL);
+			vkCmdCopyImageToBuffer(command_buffer, image,
+					       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+					       readback.buffer, 1, &copy);
+			vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+					     VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 1,
+					     &host_barrier, 0, NULL);
+			if (check_vk(vkEndCommandBuffer(command_buffer),
+				     "vkEndCommandBuffer"))
+				goto out;
 		}
-	}
 
-	if (check_vk(vkMapMemory(device, readback.memory, 0, VK_WHOLE_SIZE, 0,
-				 &mapped),
-		     "vkMapMemory(readback)"))
-		goto out;
-	if (!readback.coherent) {
-		VkMappedMemoryRange range = {
-			.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
-			.memory = readback.memory,
-			.offset = 0,
-			.size = VK_WHOLE_SIZE,
-		};
+		{
+			VkFenceCreateInfo fence_info = {
+				.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+			};
+			VkSubmitInfo submit_info = {
+				.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+				.commandBufferCount = 1,
+				.pCommandBuffers = &command_buffer,
+			};
+			VkResult wait_result;
 
-		if (check_vk(vkInvalidateMappedMemoryRanges(device, 1, &range),
-			     "vkInvalidateMappedMemoryRanges"))
+			if (check_vk(vkCreateFence(device, &fence_info, NULL, &fence),
+				     "vkCreateFence"))
+				goto out;
+			if (check_vk(vkQueueSubmit(queue, 1, &submit_info, fence),
+				     "vkQueueSubmit"))
+				goto out;
+
+			wait_result = vkWaitForFences(device, 1, &fence, VK_TRUE,
+						      FENCE_TIMEOUT_NS);
+			if (wait_result != VK_SUCCESS) {
+				check_vk(wait_result, "vkWaitForFences");
+				/* Do not free resources which may still be in use by the queue. */
+				unsafe_to_destroy = true;
+				goto out;
+			}
+		}
+
+		if (check_vk(vkMapMemory(device, readback.memory, 0, VK_WHOLE_SIZE, 0,
+					 &mapped),
+			     "vkMapMemory(readback)"))
 			goto out;
-	}
-	if (check_pixels(mapped))
-		goto out;
-	if (output_path && save_pixels(output_path, mapped))
-		goto out;
+		if (!readback.coherent) {
+			VkMappedMemoryRange range = {
+				.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+				.memory = readback.memory,
+				.offset = 0,
+				.size = VK_WHOLE_SIZE,
+			};
 
+			if (check_vk(vkInvalidateMappedMemoryRanges(device, 1, &range),
+				     "vkInvalidateMappedMemoryRanges"))
+				goto out;
+		}
+		if (check_pixels(mapped, clipped))
+			goto out;
+		if (frame + 1 == frames && output_path && save_pixels(output_path, mapped))
+			goto out;
+
+		vkUnmapMemory(device, readback.memory);
+		mapped = NULL;
+		vkDestroyFence(device, fence, NULL);
+		fence = VK_NULL_HANDLE;
+	}
+	if (frames > 1)
+		printf("Verified %u changing frames on one device\n", frames);
 	printf("PASS: all %u pixels match the rendered %ux%u pattern\n",
 	       IMAGE_WIDTH * IMAGE_HEIGHT, IMAGE_WIDTH, IMAGE_HEIGHT);
 	status = EXIT_SUCCESS;

@@ -130,8 +130,6 @@
 
 &rpm_requests {
 	regulators-0 {
-		vdd_l16_l28-supply = <&vreg_bob>;
-
 		vreg_l15a: l15 {
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
@@ -143,15 +141,10 @@
 			regulator-allow-set-load;
 			regulator-system-load = <300000>;
 		};
-
-		vreg_l28a: l28 {
-			regulator-min-microvolt = <1808000>;
-			regulator-max-microvolt = <1808000>;
-			regulator-allow-set-load;
-			regulator-system-load = <300000>;
-		};
 	};
 };
+
+#include "msm8998-oculus-monterey-l28.dtsi"
 
 &tlmm {
 	codec_package_default: codec-package-state {

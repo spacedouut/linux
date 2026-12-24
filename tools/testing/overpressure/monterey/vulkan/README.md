@@ -6,6 +6,11 @@ GPU, reads the picture back and checks all 3,869 pixels, including alpha.
 The odd dimensions help catch errors at row ends and tile edges. The
 screens stay off. A pass says nothing about which eye sees which image.
 
+Add `--repeat` to check 24 frames on one device. A black strip changes
+width on each draw so a stale image fails the comparison. This reuses the
+command pool, image and readback buffer, waiting for each frame before
+submitting the next. With `--save-rgba` it saves only the final frame.
+
 ## Test the drawing code on a computer
 
 Install the Vulkan headers and loader, Mesa's Vulkan drivers, a C compiler

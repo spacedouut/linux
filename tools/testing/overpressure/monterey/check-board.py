@@ -84,7 +84,7 @@ def check_audio(board, enabled):
     print("Audio memory, codec, MI2S lines and both jack detectors match the PVT board")
 
 
-def check_syncboss(board, enabled):
+def check_syncboss(board, enabled, audio):
     spi = board.path_offset("/soc@0/spi@c1ba000")
     expected = b"okay\0" if enabled else b"disabled\0"
     if prop(board, spi, "status") != expected:
@@ -95,7 +95,6 @@ def check_syncboss(board, enabled):
     pins = board.path_offset("/soc@0/pinctrl@3400000")
     if prop(board, pins, "gpio-reserved-ranges") != struct.pack(">II", 0, 4):
         sys.exit("SyncBoss needs GPIOs 81-84 available to SPI 12")
-    codec = board.path_offset("/soc@0/spi@c179000/audio-codec@0")
     if (board.getprop(hub, "compatible").as_str() != "oculus,monterey-syncboss"
             or board.getprop(hub, "reg").as_uint32() != 0
             or board.getprop(hub, "spi-max-frequency").as_uint32() != 8000000
@@ -105,8 +104,15 @@ def check_syncboss(board, enabled):
     for name, gpio, polarity in (("reset", 126, 1), ("ready", 119, 0)):
         if prop(board, hub, name + "-gpios") != struct.pack(">III", tlmm, gpio, polarity):
             sys.exit(f"Incorrect SyncBoss {name} pin")
-    if board.getprop(hub, "vdd-supply") != board.getprop(codec, "amic-supply"):
-        sys.exit("SyncBoss must share L28 with the microphone")
+    rail = board.path_offset("/remoteproc/glink-edge/rpm-requests/regulators-0/l28")
+    if (board.getprop(hub, "vdd-supply").as_uint32() != board.get_phandle(rail)
+            or any(board.getprop(rail, f"regulator-{limit}-microvolt").as_uint32() != 1808000
+                   for limit in ("min", "max"))):
+        sys.exit("SyncBoss needs L28 at 1.808 V")
+    if audio:
+        codec = board.path_offset("/soc@0/spi@c179000/audio-codec@0")
+        if board.getprop(hub, "vdd-supply") != board.getprop(codec, "amic-supply"):
+            sys.exit("SyncBoss must share L28 with the microphone")
     print("SyncBoss SPI mode, pins and shared supply match Monterey")
 
 
@@ -498,7 +504,12 @@ def main():
     parser.add_argument("--sensors", action="store_true", help="expect SyncBoss on the audio board")
     parser.add_argument("--reader", action="store_true", help="standalone read-only system test")
     parser.add_argument("--cameras", action="store_true", help="expect SyncBoss tracking cameras")
+    parser.add_argument("--pvt-b-vr", action="store_true",
+                        help="expect Samsung PVT B with storage, panels and SyncBoss")
     args = parser.parse_args()
+    if args.pvt_b_vr and any(value for key, value in vars(args).items()
+                             if key not in ("pvt_b_vr", "dtb", "gpu")):
+        parser.error("--pvt-b-vr selects a complete board")
     if args.charging and (not args.pvt_sdc or args.audio or args.panels or args.radios or args.reader):
         parser.error("Charging requires the standalone PVT charger board")
     if args.cameras and not args.sensors:
@@ -511,10 +522,12 @@ def main():
         parser.error("Audio needs the PVT audio, sensor or camera board")
     if args.radios and (not args.pvt_sdc or args.panels):
         parser.error("Radio tests require the standalone --pvt-sdc board")
-    if args.gpu and not args.panels:
-        parser.error("GPU tests require --panels")
+    if args.gpu and not (args.panels or args.pvt_b_vr):
+        parser.error("GPU tests require --panels or --pvt-b-vr")
     if args.panels and not args.pvt_sdc:
         parser.error("Native panel tests require --pvt-sdc")
+    if args.pvt_b_vr:
+        args.reader = args.panels = args.sensors = True
     reference = libfdt.Fdt(subprocess.check_output(
         ["dtc", "-q", "-I", "dts", "-O", "dtb", str(REFERENCE)]))
     board = libfdt.Fdt(args.dtb.read_bytes())
@@ -526,7 +539,7 @@ def main():
             sys.exit(f"{key} differs from the selected board")
     check_memory(reference, board)
     check_audio(board, args.audio)
-    check_syncboss(board, args.sensors)
+    check_syncboss(board, args.sensors, args.audio)
     check_cameras(reference, board, args.cameras, args.panels)
     check_radios(reference, board, args.radios)
     check_gpu(reference, board, args.gpu)
