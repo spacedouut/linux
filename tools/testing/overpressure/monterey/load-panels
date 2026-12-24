@@ -11,9 +11,10 @@ fail()
 
 tree=/proc/device-tree
 devices=/sys/bus/platform/devices
-[ "$(tr -d '\000' < "$tree/model")" = "Oculus Quest (PVT, Samsung)" ] &&
-	[ -e "$tree/soc@0/display-subsystem@c900000/iommu-defer-attach" ] ||
+if [ "$(tr -d '\000' < "$tree/model")" != "Oculus Quest (PVT, Samsung)" ] ||
+   [ ! -e "$tree/soc@0/display-subsystem@c900000/iommu-defer-attach" ]; then
 	fail "Need the experimental Samsung PVT board"
+fi
 [ ! -d /sys/module/arm_smmu ] || fail "Memory driver already loaded"
 
 # Load the GPU memory driver only on the dedicated GPU board.
@@ -28,13 +29,15 @@ done
 
 echo "Starting display memory driver"
 insmod /arm_smmu.ko
-[ -L "$devices/cd00000.iommu/driver" ] &&
-	[ -L "$devices/c900000.display-subsystem/iommu_group" ] ||
+if [ ! -L "$devices/cd00000.iommu/driver" ] ||
+   [ ! -L "$devices/c900000.display-subsystem/iommu_group" ]; then
 	fail "Display memory setup failed. Check dmesg."
+fi
 if [ "$gpu" = okay ]; then
-	[ -L "$devices/5040000.iommu/driver" ] &&
-		[ -L "$devices/5000000.gpu/iommu_group" ] ||
+	if [ ! -L "$devices/5040000.iommu/driver" ] ||
+	   [ ! -L "$devices/5000000.gpu/iommu_group" ]; then
 		fail "GPU memory setup failed. Check dmesg."
+	fi
 fi
 
 echo "Starting display drivers"
@@ -54,9 +57,10 @@ for _ in 1 2 3 4 5; do
 			# Both boot panels must own L14 before discovery can cycle it.
 			for rail in /sys/class/regulator/regulator.*; do
 				[ "$(cat "$rail/name")" = l14 ] || continue
-				[ "$(cat "$rail/state")" = enabled ] &&
-					[ "$(cat "$rail/requested_microamps")" = 64000 ] ||
+				if [ "$(cat "$rail/state")" != enabled ] ||
+				   [ "$(cat "$rail/requested_microamps")" != 64000 ]; then
 					fail "Missing the two 32 mA display requests on L14"
+				fi
 				echo "Boot display holds 64 mA on L14"
 				exit 0
 			done
