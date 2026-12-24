@@ -329,7 +329,21 @@ def check_ipd(reference, board):
             or prop(board, node, "qcom,hw-settle-time") != struct.pack(">I", 200)
             or prop(board, node, "qcom,avg-samples") != struct.pack(">I", 1)):
         sys.exit("Unexpected IPD voltage scaling or sampling settings")
-    print("IPD slider matches PM8998 channel 0x17 on 4.4")
+
+    # The 4.4 driver holds L18 on even when the codec is idle.
+    stock = reference.path_offset("/soc/qcom,rpm-smd/rpm-regulator-ldoa18/regulator-l18")
+    rpm = "/remoteproc/glink-edge/rpm-requests/"
+    pmic = board.path_offset(rpm + "regulators-0")
+    bob = board.get_phandle(board.path_offset(rpm + "regulators-1/bob"))
+    rail = board.subnode_offset(pmic, "l18", quiet=(libfdt.NOTFOUND,))
+    if (rail < 0 or prop(board, rail, "status") not in (None, b"okay\0")
+            or prop(board, rail, "regulator-always-on") is None
+            or prop(board, pmic, "vdd_l18_l22-supply") != struct.pack(">I", bob)):
+        sys.exit("The IPD slider needs L18 powered from BOB even without audio")
+    for name in ("regulator-min-microvolt", "regulator-max-microvolt"):
+        if prop(board, rail, name) != reference.getprop(stock, name):
+            sys.exit(f"IPD supply {name} differs from 4.4")
+    print("IPD slider matches PM8998 channel 0x17 and L18 voltage on 4.4")
 
 
 def check_buttons(reference, board):
