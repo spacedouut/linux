@@ -889,10 +889,9 @@ static void usage(FILE *out)
 	fprintf(out,
 		"Usage: quad-stream [seconds [frame-sync-device]]\n"
 		"Run after load-cameras.\n"
-		"Stream all four Quest tracking cameras concurrently for 5 seconds "
-		"by default (1..%d).\n"
-		"Frames stay in MMAP buffers; output includes payload hashes, "
-		"rates, sequence gaps, timestamps, sync IDs, tags and frame counters.\n",
+		"Stream four Quest cameras for 5 seconds by default (1..%d).\n"
+		"Frames stay in MMAP buffers. The report includes hashes and rates,\n"
+		"sequence gaps, timestamps, sync IDs, tags and frame counters.\n",
 		MAX_RUN_SECONDS);
 }
 
