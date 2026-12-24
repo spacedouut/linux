@@ -34,3 +34,10 @@ the headset back in eleven seconds each time. The second run recorded
 one RTC interrupt and no button interrupts. The fan started at 3,958 RPM
 and settled at 2,170 RPM. Both panels stayed disabled, and the display
 configuration check passed again after resume.
+
+With the camera driver loaded, the four cameras delivered 117 matched
+sets before suspend and 116 after the timer woke the headset. Both
+two-second runs matched the SyncBoss pulses with no unmatched frames.
+A separate button test woke after eight seconds, well ahead of the
+40-second backup alarm. Linux recorded one Power interrupt and no RTC
+interrupts.
