@@ -214,7 +214,7 @@ These tests used temporary boots with internal storage disabled.
   the keyboard but kept the pairing. Once Bluetooth was on and the keyboard
   woke up, it reconnected without a command or another code. Three more
   taps gave exactly three presses and three releases.
-  Touch controllers have a separate test.
+  [Touch controllers](#touch-controllers) have a separate test.
 * **Both together** on test39 saw 38 Wi-Fi access points and 350 Bluetooth
   Low Energy reports in the first scan. After three Bluetooth power cycles
   and three Wi-Fi interface cycles, the next scan saw 36 and 295. Reports
@@ -544,6 +544,44 @@ event each time. Stop the monitor before unloading the module.
 The microphone and hub share L28. Try `load-audio` and
 `test-audio mic muted` while watching for changes. Finish with
 `return-to-fastboot`.
+
+## Touch controllers
+
+The Quest 1 talks to Touch controllers through the radio in SyncBoss.
+Use the headset they already belong to. The driver reads its pairing
+list and creates one Linux input device for each recognised hand.
+Opening the first device starts the radio beacon. Closing the last
+one stops it. The driver has no pairing or firmware update commands.
+
+The [controller protocol notes](https://github.com/nicolas-riera/Quest1-SteamOS/blob/main/docs/controllers-native.md)
+describe the LCON messages. In the 4.4 stream, message 0x8f has a
+19-byte header followed by four bytes of side information. The first
+control or motion record starts at byte 23, counting from zero.
+The [decoder](../../../../drivers/iio/imu/oculus-touch.h) uses complete
+button, stick, trigger and grip records. It ignores fragments and
+leaves pose tracking and vibration for separate work.
+
+### Test both hands
+
+On a matching Samsung PVT, use the [sensor RAM test](#sensor-ram-test)
+and load the SyncBoss module. Run `test-touch` at the USB prompt.
+For 15 seconds, tap X twice and Y once on the left, then A twice and
+B once on the right. Squeeze each trigger and grip, roll both sticks
+in a circle and release everything. The test prints press and release
+counts and the range of each axis. Check that the taps match each hand,
+that both sticks move through zero and that squeezing increases the
+trigger and grip readings. A device name alone only confirms a saved
+pairing. Finish with `return-to-fastboot`.
+
+### What has been checked
+
+On Samsung PVT B running 4.4, both paired controllers sent roughly
+500 reports per second. The new decoder accepted 5,959 reports from
+a six-second sample at rest with identifying data removed. A separate
+Linux 7.2 QEMU test used simulated reports to check both input devices,
+the shared radio start and stop, and release of held controls after
+half a second of silence. Starting the radio and receiving controls on
+a physical headset running 7.2 still need a test.
 
 ## Head rotation
 
