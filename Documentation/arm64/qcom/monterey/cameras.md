@@ -206,20 +206,37 @@ SyncBoss. With the control off, the first receiver starts the array. In
 both modes the last stop powers it down. The still tool selects the latter
 mode explicitly.
 
-On this headset, header byte 89 increments once per picture and wraps
-after 255. The test consumes each frame at most once. A complete set needs
-four matching counters and at most 8 ms between the earliest and latest
-kernel timestamps. The test rejects runs under 90% of the expected 60 sets
-per second, counter jumps, queue errors and unchanged image samples.
-Check the unmatched count too. A timed stop can leave a partial set.
+Each camera counts its own pictures in header byte 89. One camera can
+start a frame ahead of the others. Comparing absolute counts then rejects
+valid pictures for the entire run.
 
-On the final RAM build, 20 seconds produced 1,198 complete sets with no
+The test looks for a common SyncBoss ID with tag 0 followed by tag 1 on
+all four cameras. It can skip up to three startup frames on each camera
+and reports those skips. From that point every local counter must advance
+one step per frame, including the wrap from 255 to zero. All four IDs and
+tags must agree and advance in order. Delivery must stay within 8 ms across
+the four sensors. The test never changes the starting offsets midstream.
+
+Use `test-camera-timing` to check the headers against the actual hub pulses.
+Both tests reject runs under 90% of the expected 60 sets per second, counter
+jumps, queue errors and unchanged image samples.
+
+In an earlier RAM test, 20 seconds produced 1,198 complete sets with no
 counter jumps or unmatched frames. The average time between the first
 and last delivery was 668 µs and the longest was 704 µs. The motion sensor
 recorded 6,959 samples over seven seconds during capture with no gaps.
-All four camera clocks stopped afterward. Five short restarts passed.
 Delaying the last two receivers by 45 ms previously left them silent.
 All four delayed starts passed with group start enabled.
+
+On a Samsung PVT restart, camera 0 delivered an extra tag 1 before the
+first full pulse. The shared tag 0 on pulse 8 carried local counts 3, 2,
+2 and 2. The four pictures arrived within 610 µs. Replaying the recorded
+headers found the same pulse after skipping 2, 1, 1 and 1 startup frames.
+
+Ten two-second captures with the new matcher passed the pulse check.
+They delivered 1,163 complete sets. The two partial sets at the capture
+boundary each contained one extra frame. The test discarded the images
+on the headset.
 
 ## Camera timing and exposure
 

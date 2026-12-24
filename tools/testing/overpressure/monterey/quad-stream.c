@@ -605,11 +605,6 @@ static void report_camera(const struct camera *cam, double elapsed)
 	}
 }
 
-/*
- * In the tagged OV7251 mode, header byte 89 increments modulo 256.
- * Match only complete sets within less than half a 60 Hz frame period.
- * Consume each sample once, including across counter wraps.
- */
 /* Full scan of syncboss-frame-sync with both counters and the timestamp. */
 struct pulse {
 	uint32_t counter;
@@ -700,37 +695,84 @@ static bool match_pulse(struct timing *t, const size_t *next, uint64_t earliest)
 	return true;
 }
 
+/*
+ * A restart can leave one sensor a frame ahead before the first full pulse.
+ * Only search the first few headers. Once aligned, never skip a gap or
+ * change a sensor's counter origin to recover a match.
+ */
+#define STARTUP_FRAMES 3
+
+static bool find_start(size_t *first)
+{
+	for (size_t n = 0; n <= STARTUP_FRAMES && n + 1 < cameras[0].timestamp_count; n++) {
+		uint8_t id = cameras[0].meta[n].id;
+		unsigned int i;
+
+		if (cameras[0].meta[n].tag)
+			continue;
+		for (i = 0; i < CAMERAS; i++) {
+			const struct camera *cam = &cameras[i];
+			size_t j;
+
+			for (j = 0; j <= STARTUP_FRAMES && j + 1 < cam->timestamp_count; j++) {
+				const struct metadata *m = &cam->meta[j];
+
+				if (m[0].id == id && m[0].tag == 0 &&
+				    m[1].id == id && m[1].tag == 1)
+					break;
+			}
+			if (j > STARTUP_FRAMES || j + 1 >= cam->timestamp_count)
+				break;
+			first[i] = j;
+		}
+		if (i == CAMERAS)
+			return true;
+	}
+	return false;
+}
+
 static size_t report_synchronization(void)
 {
 	struct timing t = {};
-	size_t next[CAMERAS] = { 0 }, sets = 0, unmatched = 0;
+	size_t first[CAMERAS], next[CAMERAS], sets = 0, unmatched = 0;
 	uint64_t sum = 0, worst = 0;
 	unsigned int i;
+	uint8_t id;
 
+	if (!find_start(first)) {
+		fprintf(stderr, "No shared tag 0/1 pair at camera start\n");
+		return 0;
+	}
+	id = cameras[0].meta[first[0]].id;
+	printf("First shared pulse %u, startup frames skipped: %zu %zu %zu %zu\n",
+	       id, first[0], first[1], first[2], first[3]);
 	for (;;) {
 		uint64_t earliest = UINT64_MAX, latest = 0;
-		unsigned int oldest = 0;
-		bool same_counter = true;
 
 		for (i = 0; i < CAMERAS; i++) {
 			const struct camera *cam = &cameras[i];
-			uint64_t t;
+			const struct metadata *m;
+			uint64_t stamp;
 
+			next[i] = first[i] + sets;
 			if (next[i] == cam->timestamp_count)
 				goto done;
-			t = cam->timestamps[next[i]];
-			if (t < earliest) {
-				earliest = t;
-				oldest = i;
+			m = &cam->meta[next[i]];
+			if (m->tag != (sets & 1) || m->id != ((id + sets / 2) & 15) ||
+			    (uint8_t)(cam->counters[next[i]] - cam->counters[first[i]]) !=
+			    (uint8_t)sets) {
+				fprintf(stderr, "Header mismatch at set %zu, sensor %u\n", sets, i);
+				return 0;
 			}
-			if (t > latest)
-				latest = t;
-			if (cam->counters[next[i]] != cameras[0].counters[next[0]])
-				same_counter = false;
+			stamp = cam->timestamps[next[i]];
+			if (stamp < earliest)
+				earliest = stamp;
+			if (stamp > latest)
+				latest = stamp;
 		}
-		if (!same_counter || latest - earliest > MAX_SPREAD_NS) {
-			next[oldest]++;
-			continue;
+		if (latest - earliest > MAX_SPREAD_NS) {
+			fprintf(stderr, "Delivery spread exceeds 8 ms at set %zu\n", sets);
+			return 0;
 		}
 		if (pulse_count && !match_pulse(&t, next, earliest)) {
 			fprintf(stderr, "Sync mismatch at set %zu, pulse %zu, id %u tag %u\n",
@@ -742,8 +784,6 @@ static size_t report_synchronization(void)
 		if (latest - earliest > worst)
 			worst = latest - earliest;
 		sets++;
-		for (i = 0; i < CAMERAS; i++)
-			next[i]++;
 	}
 done:
 	for (i = 0; i < CAMERAS; i++) {
@@ -852,7 +892,7 @@ static void usage(FILE *out)
 		"Stream all four Quest tracking cameras concurrently for 5 seconds "
 		"by default (1..%d).\n"
 		"Frames stay in MMAP buffers; output includes payload hashes, "
-		"rates, sequence gaps, timestamps, and matching header counters.\n",
+		"rates, sequence gaps, timestamps, sync IDs, tags and frame counters.\n",
 		MAX_RUN_SECONDS);
 }
 
