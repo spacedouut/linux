@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # Valve's kernel, followed (.github/workflows/valve.yml): valve/7.2 moved forward to the newest commit of
-# Valve's public branch (through the evlaV mirror), then the Layers workflow started for it, which opens
+# Valve's public branch (from overpressure/linux), then the Layers workflow started for it, which opens
 # the pull request into the first layer. valve/7.2 is Valve's history as it is: when Valve rewrote its
 # branch, nothing moves and the run fails.
 set -euo pipefail
-MIRROR=${MIRROR:-https://github.com/evlaV/deckard-linux-no-oopsies.git}
-MIRROR_BRANCH=${MIRROR_BRANCH:-sm8650-7.2}
+MIRROR=${MIRROR:-https://github.com/overpressure/linux.git}
+MIRROR_BRANCH=${MIRROR_BRANCH:-valve/7.2}
 BASE=valve/7.2
 repo=${GITHUB_REPOSITORY:-overpressure/linux}
 summary=${GITHUB_STEP_SUMMARY:-/dev/null}
