@@ -350,6 +350,7 @@
 		vdd_l2_l8_l17-supply = <&vreg_s3a>;
 		vdd_l7_l12_l14_l15-supply = <&vreg_s5a>;
 		vdd_l13_l19_l21-supply = <&vreg_bob>;
+		vdd_l18_l22-supply = <&vreg_bob>;
 		vdd_l20_l24-supply = <&vreg_bob>;
 		vdd_lvs1_lvs2-supply = <&vreg_s4a>;
 
@@ -386,6 +387,13 @@
 		vreg_l12a_1p8: l12 {
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
+		};
+
+		/* The lens slider needs power even when the audio codec is off. */
+		vreg_l18a: l18 {
+			regulator-min-microvolt = <3312000>;
+			regulator-max-microvolt = <3312000>;
+			regulator-always-on;
 		};
 
 		vreg_l19a_3p104: l19 {
