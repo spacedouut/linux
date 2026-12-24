@@ -109,3 +109,23 @@ It also gives the compositor a
 and passes the finished images to the headset driver. These parts depend
 on the graphics stack. FEX translates x86 games separately. The ARM64
 SteamVR server ran without FEX in this test.
+
+## Starting the installed SteamVR session
+
+Running `vrcmd --waitforquit` after `vrserver --keepalive` requested a
+headset and started the compositor. This exposed another dependency.
+The installed Monado build calls Android's hardware buffer allocator.
+With a Linux Vulkan driver it found the renderer, then aborted while
+loading `libnativewindow.so`. SteamVR reported no headset.
+
+A separate RAM test used an OpenVR driver with a fixed pose, Mesa's
+Lavapipe software renderer and the Quest 1 Vulkan display layer adapted
+for Linux. The compositor needed the installed port's
+`enableLinuxVulkanAsync` setting. With that option disabled it stopped
+because it had no compute queue.
+
+On Linux 7.2 the installed ARM64 SteamVR 2.19.3 server, compositor and
+dashboard ran together. An OpenVR client connected, submitted an overlay
+and read advancing frame numbers from the compositor. The test used a
+temporary home directory and a read-only system disk. It did not sign
+in to Steam or use the Adreno GPU.
