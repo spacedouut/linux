@@ -81,6 +81,7 @@ struct lightman {
 	/* Serialize brightness transfers with startup and sleep. */
 	struct mutex lock;
 	u8 brightness;
+	bool powered;
 	bool awake;
 };
 
@@ -204,6 +205,7 @@ static int lightman_power_off(struct lightman *ctx, unsigned int count)
 {
 	int first_err = 0, ret;
 
+	ctx->powered = false;
 	ret = gpiod_set_value_cansleep(ctx->reset, 1);
 	if (ret)
 		first_err = ret;
@@ -230,12 +232,14 @@ static int lightman_power_off(struct lightman *ctx, unsigned int count)
 	return first_err;
 }
 
-static int lightman_prepare(struct drm_panel *panel)
+static int lightman_power_on(struct lightman *ctx)
 {
-	struct lightman *ctx = container_of(panel, struct lightman, panel);
+	struct drm_panel *panel = &ctx->panel;
 	int i, ret, cleanup_ret;
 
-	guard(mutex)(&ctx->lock);
+	if (ctx->powered)
+		return 0;
+
 	for (i = 0; i < ARRAY_SIZE(ctx->supplies); i++) {
 		const struct lightman_supply_config *supply =
 			&lightman_supplies[i];
@@ -268,6 +272,60 @@ static int lightman_prepare(struct drm_panel *panel)
 		}
 	}
 
+	ctx->powered = true;
+	return 0;
+
+power_off:
+	cleanup_ret = lightman_power_off(ctx, i);
+	if (cleanup_ret)
+		dev_warn(panel->dev, "Supply rollback failed: %d\n", cleanup_ret);
+	return ret;
+}
+
+static void lightman_release_supplies(void *data)
+{
+	struct lightman *ctx = data;
+
+	guard(mutex)(&ctx->lock);
+	if (ctx->powered)
+		lightman_power_off(ctx, ARRAY_SIZE(ctx->supplies));
+}
+
+/*
+ * The firmware leaves both panels running. Take a reference on each
+ * inherited supply before resetting the panel. Otherwise a camera probe
+ * can become the only consumer of VDD and shut it off under VCI/VDDIO.
+ * Reuse these references on first prepare and drop them on unprepare.
+ */
+static int lightman_handoff(struct lightman *ctx)
+{
+	int i, ret;
+
+	ret = gpiod_get_value_cansleep(ctx->reset);
+	if (ret < 0)
+		return ret;
+	if (ret)
+		return 0;
+
+	for (i = 0; i < ARRAY_SIZE(ctx->supplies); i++) {
+		ret = regulator_is_enabled(ctx->supplies[i].consumer);
+		if (ret <= 0)
+			return ret;
+	}
+
+	return lightman_power_on(ctx);
+}
+
+static int lightman_prepare(struct drm_panel *panel)
+{
+	struct lightman *ctx = container_of(panel, struct lightman, panel);
+	int ret, cleanup_ret;
+
+	guard(mutex)(&ctx->lock);
+	ret = lightman_power_on(ctx);
+	if (ret)
+		return ret;
+
 	/* Active low reset, physical sequence high, low, high. */
 	ret = gpiod_set_value_cansleep(ctx->reset, 0);
 	if (ret)
@@ -289,7 +347,7 @@ static int lightman_prepare(struct drm_panel *panel)
 	}
 
 power_off:
-	cleanup_ret = lightman_power_off(ctx, i);
+	cleanup_ret = lightman_power_off(ctx, ARRAY_SIZE(ctx->supplies));
 	if (cleanup_ret)
 		dev_warn(panel->dev, "Supply rollback failed: %d\n", cleanup_ret);
 	return ret;
@@ -371,9 +429,22 @@ static int lightman_probe(struct mipi_dsi_device *dsi)
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to get supplies\n");
 
-	ctx->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+	ctx->reset = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
 	if (IS_ERR(ctx->reset))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset), "Failed to get reset\n");
+
+	mutex_init(&ctx->lock);
+	ret = devm_add_action_or_reset(dev, lightman_release_supplies, ctx);
+	if (ret)
+		return ret;
+
+	ret = lightman_handoff(ctx);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to claim boot supplies\n");
+
+	ret = gpiod_direction_output(ctx->reset, 1);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to assert reset\n");
 
 	ret = of_drm_get_panel_orientation(dev->of_node, &ctx->orientation);
 	if (ret)
@@ -389,7 +460,6 @@ static int lightman_probe(struct mipi_dsi_device *dsi)
 	dsi->dsc = &ctx->dsc;
 	dsi->dsc_slice_per_pkt = 1;
 	ctx->panel.prepare_prev_first = true;
-	mutex_init(&ctx->lock);
 	ctx->brightness = props.brightness;
 	bl = devm_backlight_device_register(dev, dev_name(dev), dev, ctx,
 					    &lightman_bl_ops, &props);
