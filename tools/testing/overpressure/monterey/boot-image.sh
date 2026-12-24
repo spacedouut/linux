@@ -19,7 +19,13 @@ check_archive_file()
 }
 
 ramdisk="$1/monterey.cpio.gz"
-if [[ $2 == pvt-sdc-charging || $2 == pvt-sdc-audio ]] &&
+timed_return=0
+case "$2" in
+	pvt-sdc|pvt-sdc-vision|pvt-sdc-audio|pvt-sdc-charging)
+		timed_return=${MONTEREY_TIMED_RETURN:-0} ;;
+esac
+# The QEMU init path skips the return timer.
+if [[ $2 == pvt-sdc-charging || $2 == pvt-sdc-audio || $timed_return == 1 ]] &&
    gzip -dc "$ramdisk" | cpio -it --quiet | grep -x test-usb; then
 	echo "Refusing QEMU archive on the headset" >&2
 	exit 1
@@ -158,7 +164,8 @@ cat "$boot/Image.gz" "$dtb" > "$work/kernel"
 cmdline="androidboot.configfs=true androidboot.hardware=monterey"
 cmdline+=" bootver=1596585601 cursysver=1596585601 minsysver=1 buildvariant=user"
 cmdline+=" rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused loglevel=7"
-if [[ ( $2 == pvt-sdc-vision || $2 == pvt-sdc-audio || $2 == pvt-sdc-charging ) && ${MONTEREY_TIMED_RETURN:-0} == 1 ]]; then
+if [[ $timed_return == 1 ]]; then
+	check_archive_file init "$here/init"
 	cmdline+=" monterey.timed_return=1"
 elif [[ $2 == pvt-sdc-reader-calibration ]]; then
 	cmdline+=" monterey.system=calibration"
