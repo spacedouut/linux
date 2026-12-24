@@ -64,6 +64,12 @@ monterey_fg_profile_from_resistance_ohms(int resistance_ohms)
 		return -EINVAL;
 
 	measured_kohms = resistance_ohms / 1000;
+	/* The live 4.4 DT still contains a 75 kOhm demo pack. Reject its
+	 * entire tolerance band, including the overlap with the 100 kOhm pack.
+	 */
+	if (measured_kohms >= 64 && measured_kohms <= 86)
+		return -ENODATA;
+
 	for (i = 0; i < sizeof(batt_id_kohms) / sizeof(batt_id_kohms[0]); i++) {
 		int delta = measured_kohms - batt_id_kohms[i];
 		int allowed_delta = batt_id_kohms[i] * range_pct / 100;
@@ -256,6 +262,18 @@ static inline int monterey_charge_limits(struct monterey_charge_state *state,
 	state->initialized = 1;
 	*limits = next_limits;
 	return 0;
+}
+
+/* smb-lib.c uses level zero for no thermal vote and level four for stop. */
+#define MONTEREY_CHARGE_STOP 4
+
+static inline int monterey_thermal_limit(int level, int fcc_ua)
+{
+	static const int caps[] = { 3000000, 2500000, 1500000, 500000 };
+
+	if (level < 0 || level >= MONTEREY_CHARGE_STOP || fcc_ua <= 0)
+		return 0;
+	return fcc_ua < caps[level] ? fcc_ua : caps[level];
 }
 
 #endif /* _MONTEREY_CHARGE_H */

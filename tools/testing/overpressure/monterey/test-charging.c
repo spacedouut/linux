@@ -139,7 +139,11 @@ static void test_fg_resistance_selection(void)
 
 	CHECK(monterey_fg_profile_from_resistance_ohms(26000) == 3);
 	CHECK(monterey_fg_profile_from_resistance_ohms(34000) == 3);
-	CHECK(monterey_fg_profile_from_resistance_ohms(85000) == 4);
+	CHECK(monterey_fg_profile_from_resistance_ohms(75000) == -ENODATA);
+	CHECK(monterey_fg_profile_from_resistance_ohms(85000) == -ENODATA);
+	CHECK(monterey_fg_profile_from_resistance_ohms(86999) == -ENODATA);
+	CHECK(monterey_fg_profile_from_resistance_ohms(87000) == 4);
+	CHECK(monterey_fg_profile_from_resistance_ohms(98632) == 4);
 	CHECK(monterey_fg_profile_from_resistance_ohms(115999) == 4);
 	CHECK(monterey_fg_profile_from_resistance_ohms(116000) == -ENODATA);
 	CHECK(monterey_fg_profile_from_resistance_ohms(-1) == -EINVAL);
@@ -147,6 +151,14 @@ static void test_fg_resistance_selection(void)
 
 int main(void)
 {
+	CHECK(monterey_thermal_limit(-1, 1900000) == 0);
+	CHECK(monterey_thermal_limit(0, 1900000) == 1900000);
+	CHECK(monterey_thermal_limit(1, 1900000) == 1900000);
+	CHECK(monterey_thermal_limit(2, 1900000) == 1500000);
+	CHECK(monterey_thermal_limit(2, 600000) == 600000);
+	CHECK(monterey_thermal_limit(3, 600000) == 500000);
+	CHECK(monterey_thermal_limit(4, 1900000) == 0);
+	CHECK(monterey_thermal_limit(5, 1900000) == 0);
 	test_charge_tables();
 	test_hysteresis_safety();
 	test_fail_closed();
