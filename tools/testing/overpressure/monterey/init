@@ -41,8 +41,9 @@ if [ -x /test-usb ]; then
 		if vk-draw "$@"; then
 			fail "software Vulkan passed the Quest GPU check"
 		fi
-		MESA_SHADER_CACHE_DISABLE=true vk-draw --host-selftest "$@" ||
+		MESA_SHADER_CACHE_DISABLE=true vk-draw --host-selftest --save-rgba /tmp/frame.rgba "$@" ||
 			fail "Vulkan readback"
+		[ "$(wc -c < /tmp/frame.rgba)" -eq 15476 ] || fail "Vulkan frame size"
 		echo "Monterey Vulkan readback passed"
 	fi
 	if [ -x /bin/load-panels ] && load-panels; then

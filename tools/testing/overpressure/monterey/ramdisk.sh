@@ -89,6 +89,7 @@ if grep -qx CONFIG_MSM_GPUCC_8998=y "$out/.config" && [[ -n ${GPU_SYSROOT:-} ]];
 	fi
 	if [[ -n ${GPU_VULKAN:-} ]]; then
 		args+=(--vulkan "$GPU_VULKAN")
+		tools+=(vulkan/show)
 	fi
 	"$here/display/gpu-files.py" "$root" "${args[@]}" > "$work/gpu.list"
 fi
@@ -139,6 +140,9 @@ EOF_LIST
 	fi
 	if [[ -f $work/gpu.list ]]; then
 		echo "dir /tmp 1777 0 0"
+		if [[ -x $work/show ]]; then
+			echo "file /bin/vk-show $work/show 0755 0 0"
+		fi
 		if [[ -x $work/gpu-eyes ]]; then
 			echo "file /bin/stress-gpu $here/stress-gpu 0755 0 0"
 		fi
