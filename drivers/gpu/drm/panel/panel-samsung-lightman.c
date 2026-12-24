@@ -34,8 +34,43 @@ static const struct drm_display_mode lightman_mode = {
 	.type = DRM_MODE_TYPE_DRIVER,
 };
 
-/* Enable in order. Both displays share all four supplies. */
-static const char * const lightman_supplies[] = { "vdd", "avdd", "vddio", "vci" };
+struct lightman_supply_config {
+	const char *name;
+	unsigned int enable_load;
+	unsigned int disable_load;
+	unsigned int pre_on_us;
+	unsigned int post_on_us;
+};
+
+/*
+ * Each panel is a separate regulator consumer. The regulator core combines
+ * requests when both panels use the same physical supply.
+ */
+static const struct lightman_supply_config lightman_supplies[] = {
+	{
+		.name = "vdd",
+		.enable_load = 32000,
+		.disable_load = 80,
+	},
+	{
+		.name = "avdd",
+		.enable_load = 300000,
+		.disable_load = 100,
+		.pre_on_us = 10000,
+	},
+	{
+		.name = "vddio",
+		.enable_load = 300000,
+		.disable_load = 100,
+		.post_on_us = 5000,
+	},
+	{
+		.name = "vci",
+		.enable_load = 300000,
+		.disable_load = 100,
+		.post_on_us = 10000,
+	},
+};
 
 struct lightman {
 	struct drm_panel panel;
@@ -165,33 +200,86 @@ static int lightman_on(struct mipi_dsi_device *dsi, u8 brightness)
 	return ctx.accum_err;
 }
 
-static void lightman_power_off(struct lightman *ctx, int count)
+static int lightman_power_off(struct lightman *ctx, unsigned int count)
 {
-	gpiod_set_value_cansleep(ctx->reset, 1);
-	while (count--)
-		regulator_disable(ctx->supplies[count].consumer);
+	int first_err = 0, ret;
+
+	ret = gpiod_set_value_cansleep(ctx->reset, 1);
+	if (ret)
+		first_err = ret;
+	if (count)
+		usleep_range(10000, 15000);
+
+	while (count) {
+		const struct lightman_supply_config *supply;
+		struct regulator *regulator;
+		unsigned int i = --count;
+
+		supply = &lightman_supplies[i];
+		regulator = ctx->supplies[i].consumer;
+
+		ret = regulator_set_load(regulator, supply->disable_load);
+		if (ret && !first_err)
+			first_err = ret;
+
+		ret = regulator_disable(regulator);
+		if (ret && !first_err)
+			first_err = ret;
+	}
+
+	return first_err;
 }
 
 static int lightman_prepare(struct drm_panel *panel)
 {
 	struct lightman *ctx = container_of(panel, struct lightman, panel);
-	static const unsigned int delays_ms[] = { 10, 5, 5, 10 };
-	int i, ret;
+	int i, ret, cleanup_ret;
 
 	guard(mutex)(&ctx->lock);
 	for (i = 0; i < ARRAY_SIZE(ctx->supplies); i++) {
-		ret = regulator_enable(ctx->supplies[i].consumer);
+		const struct lightman_supply_config *supply =
+			&lightman_supplies[i];
+		struct regulator *regulator = ctx->supplies[i].consumer;
+		int was_enabled;
+
+		was_enabled = regulator_is_enabled(regulator);
+		if (was_enabled < 0) {
+			ret = was_enabled;
+			goto power_off;
+		}
+		if (!was_enabled && supply->pre_on_us)
+			usleep_range(supply->pre_on_us, supply->pre_on_us);
+
+		ret = regulator_set_load(regulator, supply->enable_load);
 		if (ret)
 			goto power_off;
-		fsleep(delays_ms[i] * USEC_PER_MSEC);
+
+		ret = regulator_enable(regulator);
+		if (!was_enabled && supply->post_on_us)
+			usleep_range(supply->post_on_us, supply->post_on_us);
+		if (ret) {
+			cleanup_ret = regulator_set_load(regulator,
+							supply->disable_load);
+			if (cleanup_ret)
+				dev_warn(panel->dev,
+					 "Failed to reset %s load after enable error: %d\n",
+					 supply->name, cleanup_ret);
+			goto power_off;
+		}
 	}
 
 	/* Active low reset, physical sequence high, low, high. */
-	gpiod_set_value_cansleep(ctx->reset, 0);
+	ret = gpiod_set_value_cansleep(ctx->reset, 0);
+	if (ret)
+		goto power_off;
 	usleep_range(10000, 11000);
-	gpiod_set_value_cansleep(ctx->reset, 1);
+	ret = gpiod_set_value_cansleep(ctx->reset, 1);
+	if (ret)
+		goto power_off;
 	usleep_range(10000, 11000);
-	gpiod_set_value_cansleep(ctx->reset, 0);
+	ret = gpiod_set_value_cansleep(ctx->reset, 0);
+	if (ret)
+		goto power_off;
 	usleep_range(10000, 11000);
 
 	ret = lightman_on(to_mipi_dsi_device(panel->dev), ctx->brightness);
@@ -201,7 +289,9 @@ static int lightman_prepare(struct drm_panel *panel)
 	}
 
 power_off:
-	lightman_power_off(ctx, i);
+	cleanup_ret = lightman_power_off(ctx, i);
+	if (cleanup_ret)
+		dev_warn(panel->dev, "Supply rollback failed: %d\n", cleanup_ret);
 	return ret;
 }
 
@@ -226,11 +316,15 @@ static int lightman_disable(struct drm_panel *panel)
 static int lightman_unprepare(struct drm_panel *panel)
 {
 	struct lightman *ctx = container_of(panel, struct lightman, panel);
+	int ret;
 
 	guard(mutex)(&ctx->lock);
 	ctx->awake = false;
-	lightman_power_off(ctx, ARRAY_SIZE(ctx->supplies));
-	return 0;
+	ret = lightman_power_off(ctx, ARRAY_SIZE(ctx->supplies));
+	if (ret)
+		dev_err(panel->dev, "Failed to release panel supplies: %d\n", ret);
+
+	return ret;
 }
 
 static int lightman_get_modes(struct drm_panel *panel, struct drm_connector *connector)
@@ -271,7 +365,7 @@ static int lightman_probe(struct mipi_dsi_device *dsi)
 		return PTR_ERR(ctx);
 
 	for (i = 0; i < ARRAY_SIZE(ctx->supplies); i++)
-		ctx->supplies[i].supply = lightman_supplies[i];
+		ctx->supplies[i].supply = lightman_supplies[i].name;
 
 	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ctx->supplies), ctx->supplies);
 	if (ret)

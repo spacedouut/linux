@@ -118,9 +118,9 @@ static int monterey_is_enabled(struct regulator_dev *rdev)
 {
 	struct monterey_avdd *avdd = rdev_get_drvdata(rdev);
 
-	/* Consumers enable request handling. The panels gate the rail. */
+	/* Preserve the boot-on state until the first panel takes control. */
 	guard(mutex)(&avdd->lock);
-	return avdd->armed && !avdd->fault;
+	return (avdd->handoff || avdd->armed) && !avdd->fault;
 }
 
 static const struct regulator_ops monterey_ops = {
