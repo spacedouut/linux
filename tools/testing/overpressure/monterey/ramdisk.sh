@@ -160,7 +160,11 @@ EOF_LIST
 	fi
 	if grep -qx CONFIG_DRM_MSM=m "$out/.config"; then
 		echo "dir /display 0755 0 0"
-		for module in soc/qcom/{mdt_loader,ubwc_config} gpu/drm/{drm_exec,drm_gpuvm,scheduler/gpu-sched,msm/msm}; do
+		# The audio DSP selects a built-in MDT loader on the combined board.
+		if grep -qx CONFIG_QCOM_MDT_LOADER=m "$out/.config"; then
+			echo "file /display/mdt_loader.ko $out/drivers/soc/qcom/mdt_loader.ko 0644 0 0"
+		fi
+		for module in soc/qcom/ubwc_config gpu/drm/{drm_exec,drm_gpuvm,scheduler/gpu-sched,msm/msm}; do
 			echo "file /display/${module##*/}.ko $out/drivers/$module.ko 0644 0 0"
 		done
 	fi

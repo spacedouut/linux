@@ -18,11 +18,12 @@ devices=/sys/bus/platform/devices
 
 # Load the GPU memory driver only on the dedicated GPU board.
 gpu=$(tr -d '\000' < "$tree/soc@0/gpu@5000000/status")
-if [ "$gpu" != okay ]; then
-	echo deferred > "$devices/5040000.iommu/driver_override"
-fi
-for id in 1680000 16c0000; do
-	echo deferred > "$devices/$id.iommu/driver_override"
+for device in "$devices"/*.iommu; do
+	[ "$device" = "$devices/cd00000.iommu" ] && continue
+	if [ "$gpu" = okay ] && [ "$device" = "$devices/5040000.iommu" ]; then
+		continue
+	fi
+	echo deferred > "$device/driver_override"
 done
 
 echo "Starting display memory driver"
@@ -37,7 +38,10 @@ if [ "$gpu" = okay ]; then
 fi
 
 echo "Starting display drivers"
-for module in mdt_loader ubwc_config drm_exec drm_gpuvm gpu-sched msm; do
+if [ -f /display/mdt_loader.ko ]; then
+	insmod /display/mdt_loader.ko
+fi
+for module in ubwc_config drm_exec drm_gpuvm gpu-sched msm; do
 	insmod "/display/$module.ko"
 done
 for _ in 1 2 3 4 5; do

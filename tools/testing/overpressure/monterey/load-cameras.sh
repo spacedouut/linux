@@ -8,6 +8,11 @@ if [ ! -d "$devices/ca00020.camss" ] || [ ! -d "$devices/cd00000.iommu" ]; then
 	echo "Boot the Samsung PVT camera test image first" >&2
 	exit 1
 fi
+if [ -e /proc/device-tree/soc@0/display-subsystem@c900000/iommu-defer-attach ] &&
+   [ ! -e /display-ready ]; then
+	echo "Display handoff incomplete. Check dmesg." >&2
+	exit 1
+fi
 # Bind only multimedia memory, leaving USB and the other devices alone.
 if [ ! -d /sys/module/arm_smmu ]; then
 	for device in "$devices"/*.iommu; do

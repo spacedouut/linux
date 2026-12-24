@@ -6,7 +6,7 @@ if [[ $# != 3 ]]; then
 	echo "Usage: $0 kernel-output board output.img" >&2
 	echo "Boards: pvt-sdc, pvt-b-sdc, pvt-sdc-panels, pvt-sdc-gpu," >&2
 	echo "        pvt-sdc-radios, pvt-sdc-audio, pvt-sdc-sensors," >&2
-	echo "        pvt-sdc-cameras, pvt-sdc-reader-{a,b,calibration}" >&2
+	echo "        pvt-sdc-cameras, pvt-sdc-vision, pvt-sdc-reader-{a,b,calibration}" >&2
 	exit 2
 fi
 here=$(dirname "$(realpath "$0")")
@@ -32,12 +32,23 @@ case "$2" in
 		gzip -dc "$1/monterey.cpio.gz" |
 			cpio -i --quiet --to-stdout init | cmp - "$here/init"
 		;;
-	pvt-sdc-audio|pvt-sdc-sensors|pvt-sdc-cameras)
+	pvt-sdc-audio|pvt-sdc-sensors|pvt-sdc-cameras|pvt-sdc-vision)
 		dtb="$dtb-$2.dtb"
 		args=(--pvt-sdc --audio)
-		if [[ $2 == pvt-sdc-cameras ]]; then
+		if [[ $2 == pvt-sdc-cameras || $2 == pvt-sdc-vision ]]; then
 			grep -qx CONFIG_VIDEO_MONTEREY_CAMERAS=m "$1/.config" || exit 1
 			args+=(--cameras)
+		fi
+		if [[ $2 == pvt-sdc-vision ]]; then
+			grep -qx CONFIG_DRM_MSM=m "$1/.config" || exit 1
+			# A stale camera archive would bind memory without handing off the display.
+			for tool in init bin/load-panels bin/load-cameras; do
+				source=$here/${tool##*/}
+				if [[ $tool == bin/load-cameras ]]; then source+=.sh; fi
+				gzip -dc "$1/monterey.cpio.gz" |
+					cpio -i --quiet --to-stdout "$tool" | cmp - "$source"
+			done
+			args+=(--panels)
 		fi
 		if [[ $2 != pvt-sdc-audio ]]; then
 			grep -qx CONFIG_OCULUS_SYNCBOSS=m "$1/.config" || exit 1
@@ -63,6 +74,11 @@ case "$2" in
 			grep -qx CONFIG_QCOM_CPR3_GFX=y "$1/.config" || exit 1
 			grep -qx CONFIG_DEVFREQ_THERMAL=y "$1/.config" || exit 1
 		fi
+		;;
+	*) echo "Unknown board revision" >&2; exit 2 ;;
+esac
+case "$2" in
+	pvt-sdc-panels|pvt-sdc-gpu|pvt-sdc-vision)
 		for option in DRM_MSM_DPU DRM_MSM_DSI DRM_MSM_DSI_10NM_PHY DRM_PANEL_SAMSUNG_LIGHTMAN; do
 			grep -qx "CONFIG_$option=y" "$1/.config" || { echo "Need CONFIG_$option=y"; exit 1; }
 		done
@@ -70,7 +86,6 @@ case "$2" in
 			grep -Eq "^CONFIG_$option=[ym]$" "$1/.config" || { echo "Need CONFIG_$option"; exit 1; }
 		done
 		;;
-	*) echo "Unknown board revision" >&2; exit 2 ;;
 esac
 "$here/check-board.py" "${args[@]}" "$dtb"
 work=$(mktemp -d)
@@ -120,7 +135,9 @@ cat "$boot/Image.gz" "$dtb" > "$work/kernel"
 cmdline="androidboot.configfs=true androidboot.hardware=monterey"
 cmdline+=" bootver=1596585601 cursysver=1596585601 minsysver=1 buildvariant=user"
 cmdline+=" rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused loglevel=7"
-if [[ $2 == pvt-sdc-reader-calibration ]]; then
+if [[ $2 == pvt-sdc-vision && ${MONTEREY_TIMED_RETURN:-0} == 1 ]]; then
+	cmdline+=" monterey.timed_return=1"
+elif [[ $2 == pvt-sdc-reader-calibration ]]; then
 	cmdline+=" monterey.system=calibration"
 elif [[ $2 == pvt-sdc-reader-? ]]; then
 	cmdline+=" monterey.system=system_${2##*-}"

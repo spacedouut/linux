@@ -26,6 +26,12 @@ grep -q '^Monterey USB loopback passed' "$work/console.log"
 if grep -qx CONFIG_OCULUS_SYNCBOSS=m "$1/.config"; then
 	grep -q '^Monterey SyncBoss module loaded' "$work/console.log"
 fi
+if grep -qx CONFIG_VIDEO_MONTEREY_CAMERAS=m "$1/.config"; then
+	grep -q '^Monterey camera module loaded' "$work/console.log"
+fi
+if grep -qx CONFIG_DRM_MSM=m "$1/.config"; then
+	grep -q '^Monterey display modules loaded' "$work/console.log"
+fi
 if grep -qx CONFIG_ATH10K_SNOC=m "$1/.config"; then
 	grep -q '^Monterey radio modules loaded' "$work/console.log"
 fi
