@@ -125,6 +125,7 @@ file /bin/check-speed $work/check-speed 0755 0 0
 file /bin/stress-cpu $here/stress-cpu 0755 0 0
 file /bin/stress-common $here/stress-common 0644 0 0
 file /bin/check-cooling $here/check-cooling 0755 0 0
+file /bin/test-suspend $here/test-suspend 0755 0 0
 file /bin/check-battery $here/check-battery 0755 0 0
 file /bin/check-ipd $here/check-ipd.sh 0755 0 0
 EOF_LIST

@@ -45,6 +45,7 @@ The [lens slider test](peripherals.md#lens-spacing-ipd) reads voltage and uses o
 The [camera test](cameras.md) streams all four tracking cameras together.
 The [SteamOS boot test](steamos.md) uses the Samsung PVT B storage reader.
 See [thermal protection](thermal.md) for the fan, processor and power chips.
+The [sleep test](sleep.md) checks timed and power-button wake.
 
 The standard test runs from memory and starts a command prompt over a USB cable.
 It leaves the native display driver and internal storage disabled.
