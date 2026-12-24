@@ -11,6 +11,54 @@ The [4.4 capture](live-fdt.dts) came from a [PVT B](https://github.com/facebooki
 The 4.4 driver bindings confirm which drivers attached on PVT B. The
 7.2 results below apply to Samsung PVT only.
 
+## Lens spacing (IPD)
+
+The slider changes the distance between the lens centres. It cannot
+measure the wearer's pupils. The first test is whether its voltage
+changes smoothly from one end to the other.
+
+Both Samsung boards inherit [Meta's voltage input](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-dvt.dtsi#L159-L171).
+The 4.4 live tree and the sensor service in the test headset's saved
+system image agree on PM8998 channel 0x17. The rev2 ADC calls it
+`ADC5_GPIO6`. This is an analogue channel number. Leave the digital
+Volume Up pin alone. The Linux device tree uses 1:1 absolute scaling,
+200 µs settling and decimation 1024 (register setting 2).
+
+The kernel exposes a voltage through IIO. This Qualcomm driver returns
+microvolts in `in_voltage_ipd_sensor_input`. Use the label to find the
+input because the IIO device number depends on probe order. The
+[RAM test](../../../../tools/testing/overpressure/monterey/check-ipd.sh)
+converts the voltage to millimetres outside the kernel.
+
+### Test the slider
+
+Build the [USB RAM test](README.md#linux-72-ram-test) with the rev2 ADC
+change and the matching board description. Use the plain `pvt-sdc`
+image on the Samsung PVT test headset. Storage stays disabled.
+
+* For a voltage check, leave `IPD_CAL` unset.
+* To check distance, set `IPD_CAL` before running `ramdisk.sh` to the
+  private `ipd/` folder from **this headset's** Overpressure extraction.
+  Keep the resulting image private. QEMU always uses invented values.
+* After boot, run `check-ipd` once. Run `check-ipd 150` and gently slide
+  from one end to the other and back over about 15 seconds. Pause at
+  both ends. Check that readings repeat and that Volume Up still works.
+
+The four factory files are `IPD_MIN` and `IPD_MAX` in millivolts and
+`IAD_MIN` and `IAD_MAX` in millimetres of travel. The test follows
+[Nicolas Riera's lens notes](https://github.com/nicolas-riera/Quest1-SteamOS/blob/main/docs/quest1-lens.md#ipd--iad-physical-slider).
+It limits the reading to the calibrated range, converts each voltage
+to a resistance ratio, interpolates the travel and adds 54.6 mm.
+Compare the results with the headset's own readings before using this
+conversion for rendering.
+
+QEMU checks both ends, a point between them, missing and invalid
+calibration and ambiguous inputs. Physical travel, noise and direction
+still need testing. If the voltage stays flat, check the shared L18
+supply first. The 4.4 driver mentions that supply for IPD and our
+audio board uses it for the codec. The voltage test leaves the
+regulators and the separate PMI8998 test multiplexer alone.
+
 ## What to collect
 
 Use the working 4.4 system or a local firmware backup. Start with a read-only

@@ -311,6 +311,27 @@ def check_display(board, panels):
     print("Both Samsung panels, DSI links, supplies and reset lines match")
 
 
+def check_ipd(reference, board):
+    old = reference.path_offset("/soc/qcom,spmi@800f000/qcom,pm8998@0/vadc@3100/chan@17")
+    adc = board.path_offset("/soc@0/spmi@800f000/pmic@0/adc@3100")
+    if (board.getprop(adc, "compatible").as_str() != "qcom,spmi-adc-rev2"
+            or prop(board, adc, "status") not in (None, b"okay\0")):
+        sys.exit("The IPD slider needs the PM8998 rev2 ADC")
+    node = board.subnode_offset(adc, "channel@17")
+    for name in ("reg", "label"):
+        if prop(board, node, name) != reference.getprop(old, name):
+            sys.exit(f"IPD slider {name} differs from 4.4")
+    # The old binding used register codes for decimation and settling time.
+    if (prop(board, node, "status") not in (None, b"okay\0")
+            or prop(board, node, "qcom,ratiometric") is not None
+            or prop(board, node, "qcom,pre-scaling") != struct.pack(">II", 1, 1)
+            or prop(board, node, "qcom,decimation") != struct.pack(">I", 1024)
+            or prop(board, node, "qcom,hw-settle-time") != struct.pack(">I", 200)
+            or prop(board, node, "qcom,avg-samples") != struct.pack(">I", 1)):
+        sys.exit("Unexpected IPD voltage scaling or sampling settings")
+    print("IPD slider matches PM8998 channel 0x17 on 4.4")
+
+
 def check_buttons(reference, board):
     old_pmic = "/soc/qcom,spmi@800f000/qcom,pm8998@0"
     pmic = "/soc@0/spmi@800f000/pmic@0"
@@ -465,6 +486,7 @@ def main():
     check_radios(reference, board, args.radios)
     check_gpu(reference, board, args.gpu)
     check_display(board, args.panels)
+    check_ipd(reference, board)
     check_buttons(reference, board)
     check_battery(board)
     check_fan(board)

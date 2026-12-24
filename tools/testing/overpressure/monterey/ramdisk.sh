@@ -81,6 +81,7 @@ done
 	cat <<EOF_LIST
 dir /bin 0755 0 0
 dir /dev 0755 0 0
+dir /etc 0755 0 0
 dir /proc 0755 0 0
 dir /sys 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
@@ -94,7 +95,20 @@ file /bin/stress-cpu $here/stress-cpu 0755 0 0
 file /bin/stress-common $here/stress-common 0644 0 0
 file /bin/check-cooling $here/check-cooling 0755 0 0
 file /bin/check-battery $here/check-battery 0755 0 0
+file /bin/check-ipd $here/check-ipd.sh 0755 0 0
 EOF_LIST
+	if [[ -n ${IPD_CAL:-} && ${3-} != --qemu ]]; then
+		cal=$(realpath "$IPD_CAL")
+		echo "dir /etc/ipd 0700 0 0"
+		for key in IPD_MIN IPD_MAX IAD_MIN IAD_MAX; do
+			if [[ ! -f $cal/$key || -L $cal/$key || ! -s $cal/$key ||
+			      $(stat -c %s "$cal/$key") -gt 32 ]]; then
+				echo "Missing or invalid IPD calibration file $key" >&2
+				exit 1
+			fi
+			echo "file /etc/ipd/$key $cal/$key 0400 0 0"
+		done
+	fi
 	if [[ ${MONTEREY_READER:-0} == 1 ]]; then
 		echo "file /bin/read-system $here/read-system 0755 0 0"
 		echo "file /bin/reader-usb $here/reader-usb 0755 0 0"
@@ -184,7 +198,6 @@ EOF_LIST
 			root=$(realpath "$RADIO_SYSROOT")
 			echo "file /bin/btmgmt $root/usr/bin/btmgmt 0755 0 0"
 			if [[ -x $root/usr/bin/dbus-daemon ]]; then
-				echo "dir /etc 0755 0 0"
 				echo "file /etc/monterey-bus.conf $here/monterey-bus.conf 0644 0 0"
 				echo "file /bin/start-bluetooth $here/start-bluetooth.sh 0755 0 0"
 				for tool in bluetoothctl dbus-daemon dbus-send dbus-uuidgen; do
@@ -222,6 +235,7 @@ EOF_LIST
 	fi
 	if [[ ${3-} == --qemu ]]; then
 		echo "file /test-usb $here/test-usb 0755 0 0"
+		echo "file /test-ipd $here/test-ipd.sh 0755 0 0"
 		echo "file /dummy_hcd.ko $out/drivers/usb/gadget/udc/dummy_hcd.ko 0644 0 0"
 		echo "file /cdc-acm.ko $out/drivers/usb/class/cdc-acm.ko 0644 0 0"
 	fi

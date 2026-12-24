@@ -21,6 +21,7 @@ done
 grep -Eq '^LOAD 0 1 [1-9][0-9]* [1-9][0-9]* [1-9][0-9]*' "$work/console.log"
 grep -Eq '^CPU_TIME 0 [1-9][0-9]* [1-9][0-9]*' "$work/console.log"
 grep -qx CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y "$1/.config"
+grep -q '^Monterey IPD conversion passed' "$work/console.log"
 grep -q '^Monterey USB loopback passed' "$work/console.log"
 if grep -qx CONFIG_OCULUS_SYNCBOSS=m "$1/.config"; then
 	grep -q '^Monterey SyncBoss module loaded' "$work/console.log"
