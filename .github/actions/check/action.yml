@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: GPL-2.0-only
+name: Check changed files
+description: Run the checks for a proposed merge or a direct Monterey push
+inputs:
+  before:
+    description: Previous branch tip for a push
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Select checks and check whitespace
+      id: changes
+      shell: bash
+      env:
+        BEFORE: ${{ inputs.before }}
+      run: .github/scripts/changes.sh "$BEFORE"
+    - name: Check local documentation links
+      if: steps.changes.outputs.docs == 'true'
+      shell: bash
+      run: |
+        mapfile -d '' paths < "$RUNNER_TEMP/paths"
+        for path in "${paths[@]}"; do
+          case "$path" in
+            *.md|*.markdown|*.MD)
+              if [[ $path == */* ]]; then printf '%s\n' "${path%/*}"; fi ;;
+          esac
+        done | sort -u | git sparse-checkout add --stdin
+        test "$(readlink CLAUDE.md)" = AGENTS.md
+        python3 .github/scripts/check-docs.py "${paths[@]}"
+    - name: Check CI scripts, workflows and routing
+      if: steps.changes.outputs.ci == 'true'
+      shell: bash
+      env:
+        VERSION: 1.7.12
+        SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+      run: |
+        shellcheck .github/scripts/*.sh
+        .github/scripts/test-ci.sh
+        archive=$RUNNER_TEMP/actionlint.tar.gz
+        curl -fsSLo "$archive" \
+          "https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz"
+        echo "$SHA256  $archive" | sha256sum -c -
+        tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+        "$RUNNER_TEMP/actionlint" -color
+    - name: Prepare build dependencies
+      if: steps.changes.outputs.kernel == 'true' || steps.changes.outputs.tools == 'true'
+      shell: bash
+      env:
+        KERNEL: ${{ steps.changes.outputs.kernel }}
+        TOOLS: ${{ steps.changes.outputs.tools }}
+      run: |
+        packages=()
+        if [[ $KERNEL == true ]]; then
+          git sparse-checkout disable
+          packages+=(gcc-aarch64-linux-gnu libc6-dev-arm64-cross flex bison bc libelf-dev libssl-dev ccache)
+        else
+          git sparse-checkout add tools/testing/overpressure tools/include include/uapi include/dt-bindings arch/arm64/include/uapi
+        fi
+        if [[ $TOOLS == true ]]; then
+          mapfile -d '' paths < "$RUNNER_TEMP/paths"
+          .github/scripts/check-tools.sh --packages "${paths[@]}" > "$RUNNER_TEMP/packages"
+          mapfile -t extra < "$RUNNER_TEMP/packages"
+          packages+=("${extra[@]}")
+        fi
+        if ((${#packages[@]})); then
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+        fi
+    - name: Reuse kernel objects
+      if: steps.changes.outputs.kernel == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ccache
+        key: arm64-gcc-v1-${{ steps.changes.outputs.tree }}
+        restore-keys: arm64-gcc-v1-
+    - name: Compile kernel changes
+      if: steps.changes.outputs.kernel == 'true'
+      shell: bash
+      env:
+        CCACHE_DIR: ${{ runner.temp }}/ccache
+        CCACHE_MAXSIZE: 250M
+      run: |
+        mapfile -d '' paths < "$RUNNER_TEMP/paths"
+        .github/scripts/check-kernel.sh "${paths[@]}"
+    - name: Test changed utilities
+      if: steps.changes.outputs.tools == 'true'
+      shell: bash
+      run: |
+        mapfile -d '' paths < "$RUNNER_TEMP/paths"
+        .github/scripts/check-tools.sh "${paths[@]}"
+    - name: Record the tested Monterey tree
+      if: github.base_ref == 'monterey/7.2' || (github.event_name == 'push' && github.ref_name == 'msm8998/7.2')
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: checked-${{ steps.changes.outputs.tree }}
+        path: ${{ runner.temp }}/checked
+        retention-days: 7
+        overwrite: true
