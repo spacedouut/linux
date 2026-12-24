@@ -51,6 +51,7 @@
 #define SB_TOUCH_QUEUE_WRITE	0xe2
 #define SB_TOUCH_HAPTIC		0x97
 #define SB_RUMBLE_SIZE		24
+#define SB_RUMBLE_STOPS		3
 
 struct syncboss_touch {
 	struct syncboss *sb;
@@ -60,7 +61,7 @@ struct syncboss_touch {
 	ktime_t next_rumble;
 	unsigned int hand;
 	u8 rumble;
-	bool motor_on;
+	u8 stops_left;
 	bool opened;
 	bool live;
 };
@@ -480,21 +481,21 @@ static void syncboss_rumble_message(u8 *msg, u64 id, u8 strength)
 static void syncboss_touch_stop_motor(struct syncboss_touch *touch)
 {
 	u8 msg[SB_RUMBLE_SIZE];
+	u8 pending = touch->stops_left;
 	int i;
 
 	WRITE_ONCE(touch->rumble, 0);
-	if (!touch->motor_on || !touch->sb->streaming)
+	if (!pending || !touch->sb->streaming)
 		return;
 
 	syncboss_rumble_message(msg, touch->id, 0);
-	for (i = 0; i < 3; i++) {
-		usleep_range(50, 100);
-		if (!syncboss_transfer(touch->sb, msg, sizeof(msg))) {
-			touch->motor_on = false;
-			return;
-		}
+	for (i = 0; i < SB_RUMBLE_STOPS && touch->stops_left; i++) {
+		usleep_range(500, 800);
+		if (!syncboss_transfer(touch->sb, msg, sizeof(msg)))
+			touch->stops_left--;
 	}
-	dev_warn(&touch->sb->spi->dev, "Could not stop Touch rumble\n");
+	if (touch->stops_left == pending)
+		dev_warn(&touch->sb->spi->dev, "Could not stop Touch rumble\n");
 }
 
 static int syncboss_touch_open(struct input_dev *input)
@@ -688,12 +689,16 @@ static int syncboss_poll_transfer(struct syncboss *sb)
 
 		strength = touch->live ? READ_ONCE(touch->rumble) : 0;
 		if (strength) {
-			if (touch->motor_on && ktime_before(now, touch->next_rumble))
+			if (touch->stops_left == SB_RUMBLE_STOPS &&
+			    ktime_before(now, touch->next_rumble))
 				continue;
 			touch->next_rumble = ktime_add_ms(now, 10);
-			/* Even a corrupt incoming frame may have sent the start. */
-			touch->motor_on = true;
-		} else if (touch->motor_on) {
+			/* The radio does not acknowledge writes. Repeat the stop. */
+			touch->stops_left = SB_RUMBLE_STOPS;
+		} else if (touch->stops_left) {
+			if (touch->stops_left < SB_RUMBLE_STOPS &&
+			    ktime_before(now, touch->next_rumble))
+				continue;
 			stopping |= BIT(i);
 		} else {
 			continue;
@@ -703,11 +708,16 @@ static int syncboss_poll_transfer(struct syncboss *sb)
 	}
 
 	ret = syncboss_transfer(sb, messages, len);
-	if (!ret && stopping)
-		for (i = 0; i < ARRAY_SIZE(sb->touch); i++)
-			if (stopping & BIT(i))
-				sb->touch[i].motor_on = false;
-	return ret;
+	if (ret || !stopping)
+		return ret;
+
+	for (i = 0; i < ARRAY_SIZE(sb->touch); i++) {
+		if (stopping & BIT(i)) {
+			sb->touch[i].stops_left--;
+			sb->touch[i].next_rumble = ktime_add_ms(now, 8);
+		}
+	}
+	return 0;
 }
 
 static void syncboss_poll(struct work_struct *work)
