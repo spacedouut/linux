@@ -558,8 +558,14 @@ describe the LCON messages. In the 4.4 stream, message 0x8f has a
 19-byte header followed by four bytes of side information. The first
 control or motion record starts at byte 23, counting from zero.
 The [decoder](../../../../drivers/iio/imu/oculus-touch.h) uses complete
-button, stick, trigger and grip records. It ignores fragments and
-leaves pose tracking and vibration for separate work.
+button, stick, trigger and grip records. It ignores fragments.
+Pose tracking is separate.
+
+Each hand supports Linux rumble effects (`FF_RUMBLE`). Touch has one
+motor per hand, so the stronger of the two requested levels sets its
+strength. The driver sends the level with the usual sensor traffic.
+It sends zero when the effect ends, the input closes or the controller
+stops sending reports for half a second.
 
 ### Test both hands
 
@@ -571,7 +577,14 @@ in a circle and release everything. The test prints press and release
 counts and the range of each axis. Check that the taps match each hand,
 that both sticks move through zero and that squeezing increases the
 trigger and grip readings. A device name alone only confirms a saved
-pairing. Finish with `return-to-fastboot`.
+pairing.
+
+To check vibration, keep both controllers awake and run
+`test-touch --rumble left`, then `test-touch --rumble right`. Each
+command requests a quarter-second pulse at quarter strength. Only the
+selected hand should buzz. The command can confirm that Linux accepted
+the request. The radio sends no confirmation that the motor ran.
+Finish with `return-to-fastboot`.
 
 ### What has been checked
 
@@ -585,13 +598,21 @@ Each press had a matching release. Both sticks moved through nearly
 their full range and centred again. All four triggers and grips went
 from 0 to 4095 and back.
 
+On the same 4.4 headset we sent a short pulse to each controller in
+turn. Each controller's accelerometer picked up its own pulse and
+settled afterwards.
+
 We replayed the control changes through a simulated SyncBoss in Linux
 7.2 under QEMU. The input devices produced the same button counts and
 axis ranges as the physical test. A separate simulation checked that
 both hands shared one radio start and stop and that held controls
-released after half a second of silence. Starting the radio and
-receiving controls directly on a physical headset running 7.2 still
-need a test.
+released after half a second of silence. We checked rumble separately
+and on both hands together, including stopping after the test program
+was killed, retrying a failed stop and dropping the effect when reports
+went quiet. The ordinary input test sent no motor commands.
+
+We still need to check the radio, inputs and vibration together on a
+physical headset running 7.2 with paired controllers.
 
 ## Head rotation
 
