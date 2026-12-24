@@ -55,17 +55,13 @@ runs:
           git sparse-checkout disable
           packages+=(gcc-aarch64-linux-gnu libc6-dev-arm64-cross flex bison bc libelf-dev libssl-dev ccache)
         else
-          git sparse-checkout add tools/testing/overpressure tools/include include/uapi arch/arm64/include/uapi
+          git sparse-checkout add tools/testing/overpressure tools/include include/uapi include/dt-bindings arch/arm64/include/uapi
         fi
         if [[ $TOOLS == true ]]; then
-          while IFS= read -r -d '' path; do
-            case "$path" in
-              tools/testing/overpressure/monterey/vulkan/*)
-                packages+=(libvulkan-dev glslang-tools mesa-vulkan-drivers) ;;
-              tools/testing/overpressure/monterey/display/*)
-                packages+=(libdrm-dev libgbm-dev libegl-dev libgles-dev) ;;
-            esac
-          done < "$RUNNER_TEMP/paths"
+          mapfile -d '' paths < "$RUNNER_TEMP/paths"
+          .github/scripts/check-tools.sh --packages "${paths[@]}" > "$RUNNER_TEMP/packages"
+          mapfile -t extra < "$RUNNER_TEMP/packages"
+          packages+=("${extra[@]}")
         fi
         if ((${#packages[@]})); then
           sudo apt-get update
