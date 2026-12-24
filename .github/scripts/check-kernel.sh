@@ -34,7 +34,7 @@ for path in "$@"; do
 	"$dts"/*Makefile) trees=true; all_trees=true ;;
 	"$dts"/*|include/dt-bindings/*) trees=true ;;
 	tools/testing/overpressure/*.config|arch/arm64/configs/*|*/Kconfig*|Kconfig*|Makefile) prepare=true ;;
-	"$tools"/fan-sim.c|"$tools"/display/mock-dsi.c)
+	"$tools"/fan-sim.c|"$tools"/display/mock-*.c)
 		if [[ -f $path ]]; then modules+=("$path"); prepare=true; fi ;;
 	tools/*|Documentation/*|.github/*|scripts/*|arch/arm/*|arch/x86/*) ;;
 	*.c|*.S)

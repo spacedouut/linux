@@ -22,9 +22,33 @@ route docs Documentation/arm64/qcom/monterey/README.md .github/README.md
 route ci .github/scripts/changes.sh .github/workflows/build.yml .github/actions/check/action.yml
 route kernel drivers/gpu/drm/msm/msm_drv.c arch/arm64/boot/dts/qcom/msm8998.dtsi
 route kernel tools/testing/overpressure/monterey/fan-sim.c tools/testing/overpressure/monterey/display/mock-dsi.c
+route kernel tools/testing/overpressure/monterey/display/mock-syncboss.c
 route tools tools/testing/overpressure/monterey/test-ipd.sh
 route 'kernel tools' include/uapi/linux/input.h
 route 'docs ci kernel tools' 'docs/space here.md' .github/layers sound/soc/qcom/foo.c tools/testing/overpressure/monterey/display/gpu-eyes.c
+
+# A PR update's "before" is the old source tip. Only a push should use it.
+(
+	export RUNNER_TEMP="$scratch/events"
+	mkdir "$RUNNER_TEMP"
+	ln -s "$PWD/.github" "$RUNNER_TEMP/.github"
+	cd "$RUNNER_TEMP"
+	git init -q -b target
+	git config user.name 'CI test'
+	git config user.email 'ci@example.invalid'
+	git commit -qm initial --allow-empty
+	before=$(git rev-parse HEAD)
+	echo existing > board.md
+	git add board.md
+	git commit -qm board
+	echo new > driver.c
+	git add driver.c
+	git commit -qm driver
+	GITHUB_OUTPUT=/dev/null GITHUB_EVENT_NAME=pull_request .github/scripts/changes.sh "$before" > /dev/null
+	printf 'driver.c\0' | cmp - paths
+	GITHUB_OUTPUT=/dev/null GITHUB_EVENT_NAME=push .github/scripts/changes.sh "$before" > /dev/null
+	printf 'board.md\0driver.c\0' | cmp - paths
+)
 
 # A board variant can include another board which includes a common .dtsi.
 # Exercise real dependency discovery with a Makefile that records its targets.

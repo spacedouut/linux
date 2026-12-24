@@ -7,6 +7,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/sched.h>
+#include <linux/delay.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/jiffies.h>
@@ -16,6 +17,8 @@
 
 #define ADSP_STATE_READY_TIMEOUT_MS    3000
 #define Q6_READY_TIMEOUT_MS 100
+#define Q6_READY_RETRY_DELAY_MS 20
+#define AVCS_SERVICES_AND_STATIC_MODULES_READY BIT(0)
 #define AVCS_CMD_ADSP_EVENT_GET_STATE		0x0001290C
 #define AVCS_CMDRSP_ADSP_EVENT_GET_STATE	0x0001290D
 #define AVCS_GET_VERSIONS       0x00012905
@@ -61,6 +64,7 @@ struct q6core {
 	struct avcs_cmdrsp_get_version *svc_version;
 	bool fwk_version_supported;
 	bool get_state_supported;
+	bool get_state_unsupported;
 	bool get_version_supported;
 	bool is_version_requested;
 };
@@ -75,8 +79,9 @@ static int q6core_callback(struct apr_device *adev, const struct apr_resp_pkt *d
 
 	result = data->payload;
 	switch (hdr->opcode) {
-	case APR_BASIC_RSP_RESULT:{
-		result = data->payload;
+	case APR_BASIC_RSP_RESULT: {
+		if (data->payload_size < (int)sizeof(*result))
+			return -EINVAL;
 		switch (result->opcode) {
 		case AVCS_GET_VERSIONS:
 			if (result->status == ADSP_EUNSUPPORTED)
@@ -89,8 +94,9 @@ static int q6core_callback(struct apr_device *adev, const struct apr_resp_pkt *d
 			core->resp_received = true;
 			break;
 		case AVCS_CMD_ADSP_EVENT_GET_STATE:
-			if (result->status == ADSP_EUNSUPPORTED)
-				core->get_state_supported = false;
+			core->get_state_unsupported =
+				result->status == ADSP_EUNSUPPORTED;
+			core->get_state_supported = false;
 			core->resp_received = true;
 			break;
 		}
@@ -131,8 +137,17 @@ static int q6core_callback(struct apr_device *adev, const struct apr_resp_pkt *d
 		break;
 	}
 	case AVCS_CMDRSP_ADSP_EVENT_GET_STATE:
+		if (data->payload_size < (int)sizeof(core->avcs_state)) {
+			dev_err(&adev->dev,
+				"ADSP state response is too short (%d bytes)\n",
+				data->payload_size);
+			return -EINVAL;
+		}
+
 		core->get_state_supported = true;
-		core->avcs_state = result->opcode;
+		core->get_state_unsupported = false;
+		memcpy(&core->avcs_state, data->payload, sizeof(core->avcs_state));
+		dev_dbg(&adev->dev, "ADSP replied with state %u\n", core->avcs_state);
 
 		core->resp_received = true;
 		break;
@@ -151,13 +166,14 @@ static int q6core_callback(struct apr_device *adev, const struct apr_resp_pkt *d
 static int q6core_get_fwk_versions(struct q6core *core)
 {
 	struct apr_device *adev = core->adev;
-	struct apr_pkt pkt;
+	struct apr_pkt pkt = {};
 	int rc;
 
 	pkt.hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
 				      APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
 	pkt.hdr.pkt_size = APR_HDR_SIZE;
 	pkt.hdr.opcode = AVCS_CMD_GET_FWK_VERSION;
+	core->resp_received = false;
 
 	rc = apr_send_pkt(adev, &pkt);
 	if (rc < 0)
@@ -181,13 +197,14 @@ static int q6core_get_fwk_versions(struct q6core *core)
 static int q6core_get_svc_versions(struct q6core *core)
 {
 	struct apr_device *adev = core->adev;
-	struct apr_pkt pkt;
+	struct apr_pkt pkt = {};
 	int rc;
 
 	pkt.hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
 				      APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
 	pkt.hdr.pkt_size = APR_HDR_SIZE;
 	pkt.hdr.opcode = AVCS_GET_VERSIONS;
+	core->resp_received = false;
 
 	rc = apr_send_pkt(adev, &pkt);
 	if (rc < 0)
@@ -206,10 +223,12 @@ static int q6core_get_svc_versions(struct q6core *core)
 static bool __q6core_is_adsp_ready(struct q6core *core)
 {
 	struct apr_device *adev = core->adev;
-	struct apr_pkt pkt;
+	struct apr_pkt pkt = {};
 	int rc;
 
+	core->resp_received = false;
 	core->get_state_supported = false;
+	core->get_state_unsupported = false;
 
 	pkt.hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
 				      APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
@@ -225,13 +244,12 @@ static bool __q6core_is_adsp_ready(struct q6core *core)
 	if (rc > 0 && core->resp_received) {
 		core->resp_received = false;
 
-		if (core->avcs_state)
+		if (core->get_state_unsupported)
 			return true;
-	}
 
-	/* assume that the adsp is up if we not support this command */
-	if (!core->get_state_supported)
-		return true;
+		return core->get_state_supported &&
+			(core->avcs_state & AVCS_SERVICES_AND_STATIC_MODULES_READY);
+	}
 
 	return false;
 }
@@ -318,8 +336,13 @@ bool q6core_is_adsp_ready(void)
 			ret = false;
 			break;
 		}
+
+		msleep(Q6_READY_RETRY_DELAY_MS);
 	}
 
+	if (!ret)
+		dev_err(&g_core->adev->dev, "ADSP readiness timeout, state=%u\n",
+			g_core->avcs_state);
 	mutex_unlock(&g_core->lock);
 	return ret;
 }
