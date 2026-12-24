@@ -230,6 +230,18 @@ The left panel must stay out of reset and keep power during the failure.
 We also try startup and shutdown in reverse order. The simulated pins
 model a cold start with both panel requests high before power comes on.
 
+The test boots twice. One boot starts with the supplies off. The other
+starts with the supplies on and both reset pins high, like the bootloader
+handoff. On the second boot it tests camera discovery before the first
+picture, while Linux holds the panels in reset. On both boots it tests
+discovery with both screens on. The real camera driver talks to
+a [simulated SyncBoss](../../../../tools/testing/overpressure/monterey/display/mock-syncboss.c).
+It checks the [shared power requests](cameras.md#shared-power-and-the-first-boot)
+during discovery and again when the hub receives the release command.
+It repeats the test with a failed ID read on the fourth sensor. Expect a
+camera discovery error on that pass. The screen power and reset pins
+must stay unchanged in both runs.
+
 QEMU has no Snapdragon 835 display controller. The guest reads the mode
 from each driver, checks that they agree and uses two virtual graphics
 cards to [draw the pictures](../../../../tools/testing/overpressure/monterey/display/scanout.c).
@@ -299,7 +311,7 @@ The [new driver](../../../../drivers/regulator/oculus-monterey-avdd.c)
 is built into `monterey-test2`. Both Samsung boards have the
 [same wiring](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey.dtsi).
 Both standard USB board files leave the supply disabled.
-Only the experimental PVT board file enables it alongside both panels.
+The native display, GPU and combined camera boards enable it alongside both panels.
 The packaging check verifies the expected state for each image.
 
 The vendor driver in `drivers/regulator/ovr-oled-avdd-regulator.c` watches
@@ -322,6 +334,23 @@ it drives both outputs to their off levels and ignores requests. Re-enabling
 it checks both requests immediately. An optional overcurrent signal locks
 the supply off for the rest of that driver instance. Neither Samsung board
 file lists that signal.
+
+When the bootloader leaves reset deasserted and all four supplies on,
+the panel driver claims them before asserting reset. This keeps the
+camera driver from turning off L14 under the other screen supplies.
+The panel stays dark until a display client requests a picture. The
+first startup reuses those requests. The first shutdown or driver
+removal releases them. If no display client starts, the boot supplies
+can therefore stay enabled while both screens are dark.
+
+Each Samsung panel requests 32 mA on L14 and 300 mA each on AVDD,
+VDDIO and VCI before enabling them in that order. For a cold supply the
+driver waits 10 ms before AVDD, 5 ms after VDDIO and 10 ms after VCI.
+It skips those waits on supplies already on. Shutdown holds reset for
+10–15 ms before releasing supplies in reverse order. Just before each
+release it sets the request to 80 µA for L14 and 100 µA for the others.
+Only L14 forwards load changes to the power controller. The other three
+drivers switch outputs and have no way to program a current request.
 
 The old WLED node contains a 7300 mV target but is disabled on both revisions.
 The 1.8 V value in the new binding describes the control interface. Neither
