@@ -193,3 +193,41 @@ The repeat logged no overlay texture errors. The screens refreshed at
 72 Hz while software rendering produced about two new stereo pictures per
 second at 576 × 320 total. This is a startup check. It does not establish
 playable performance, positional tracking, controller input or sign-in.
+
+## Dashboard on the Adreno 540
+
+Two RAM boots of the same PVT B GPU image ran the installed SteamVR
+2.19.3 dashboard with Qualcomm Vulkan. The SteamOS user ran the compositor
+and the dashboard with the installed libhybris and a temporary adapter.
+The adapter translated the Android GPU calls to the standard MSM render
+node and shared buffers through DMA-BUF. No KGSL kernel driver was loaded.
+
+The compositor waited indefinitely for a timestamp until the adapter
+exposed the fixed A540 always-on counter requested by the Vulkan driver.
+This is KGSL group 27, counter 0, the same register pair that Linux reads
+for `MSM_PARAM_TIMESTAMP`. The test checked MSM completion fences and the
+GPU fault counter. The MSM busy meter showed GPU activity on both runs.
+
+The headset was tilted nearly vertical. The test driver used its starting
+orientation as straight ahead and continued to apply live SyncBoss
+rotation. The checker required changing content in each half of the
+compositor image late in the run. This caught an earlier run in which
+OpenVR reported a visible dashboard but the right half was black.
+
+| Run | Distinct stereo updates | Verified pixels | Left and right refreshes | Time |
+| --- | ---: | ---: | ---: | ---: |
+| First | 273 | 507,780 | 756 and 756 | 10.506 s |
+| Repeat | 262 | 487,320 | 756 and 756 | 10.502 s |
+
+The presenter sampled about 25 to 26 new pictures per second at 576 × 320
+total. It copied them through CPU memory to the two DRM buffers, dimmed
+and scaled them, and checked pixels there. The panels refreshed at 72 Hz.
+These measurements cover the dashboard with no one wearing the headset.
+They do not measure game performance or verify the optics.
+
+The disks stayed read-only. Both runs turned off the displays and returned
+to fastboot with the same slot state. The private image used a test kernel
+that omitted the ARM64 vDSO getrandom entry so the installed Bionic
+compatibility library could use its thread-local storage slot. The normal
+getrandom system call remained available. The kernel build above does not
+include that local change or the userspace adapter.
