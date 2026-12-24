@@ -1,47 +1,62 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# A change moves up the layers by pull request (.github/layers, .github/scripts/layers.sh): when a
-# branch moves, every layer built on it that lacks its commits gets a pull request from it, unless one
-# is open. The Valve workflow starts this for valve/7.2, whose own tree has no workflows.
-#
-# The workflow's own token opens the pull requests, and a pull request opened with it starts no workflow:
-# layers.sh starts each one's Build itself (a workflow_dispatch, which that token may start) on the pull
-# request's base with its head, and that run sets the status ci on the head's commit (build.yml).
 name: Layers
 
 on:
   push:
-    # Valve starts Layers explicitly. Monterey has no downstream branch.
     branches: [common/7.2, msm8998/7.2]
   workflow_dispatch:
     inputs:
       from:
-        description: "The branch whose commits move up"
+        description: Branch to bring into the next layer
         required: true
         type: choice
         options: [valve/7.2, common/7.2, msm8998/7.2]
 
 permissions:
   contents: read
+  pull-requests: write
+  statuses: write
 
 concurrency:
   group: layers-${{ inputs.from || github.ref_name }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   layers:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: write # the pull requests up the layers
-      actions: write # their Build runs
-    env:
-      FROM: ${{ inputs.from || github.ref_name }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
-      - name: Pull requests from ${{ env.FROM }}
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Open the next pull request
+        id: layer
         env:
           GH_TOKEN: ${{ github.token }}
+          FROM: ${{ inputs.from || github.ref_name }}
         run: bash .github/scripts/layers.sh "$FROM"
+      - name: Check out the proposed merge
+        if: steps.layer.outputs.head
+        env:
+          PR: ${{ steps.layer.outputs.pr }}
+          HEAD_SHA: ${{ steps.layer.outputs.head }}
+        run: |
+          for delay in 1 2 4 8 16; do
+            git fetch --no-tags --filter=blob:none --depth=2 origin "refs/pull/$PR/merge" && break
+            sleep "$delay"
+          done
+          test "$(git rev-parse FETCH_HEAD^2)" = "$HEAD_SHA"
+          git checkout --detach FETCH_HEAD
+      - uses: ./.github/actions/check
+        if: steps.layer.outputs.head
+      - name: Report the result on the source commit
+        if: always() && steps.layer.outputs.head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ steps.layer.outputs.head }}
+          RESULT: ${{ job.status }}
+        run: |
+          if [ "$RESULT" != success ]; then RESULT=failure; fi
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" --silent -f context=ci -f state="$RESULT" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
