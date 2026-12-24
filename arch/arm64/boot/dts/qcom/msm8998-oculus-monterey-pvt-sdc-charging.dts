@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "msm8998-oculus-monterey-pvt-sdc.dts"
+
+&pmi8998_charger {
+	compatible = "oculus,monterey-charger";
+	monitored-battery = <&fuel_gauge>;
+	io-channels = <&pmi8998_rradc 0>;
+	io-channel-names = "batt-id";
+	status = "okay";
+};

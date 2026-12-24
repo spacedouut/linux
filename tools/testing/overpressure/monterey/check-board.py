@@ -386,10 +386,20 @@ def check_buttons(reference, board):
     print("Volume and Power button mappings match 4.4")
 
 
-def check_battery(board):
+def check_battery(board, charging):
     pmic = "/soc@0/spmi@800f000/pmic@2/"
     charger = board.path_offset(pmic + "charger@1000")
-    if prop(board, charger, "status") != b"disabled\0":
+    if charging:
+        gauge = board.path_offset(pmic + "battery@4000")
+        adc = board.path_offset(pmic + "adc@4500")
+        if (prop(board, charger, "status") != b"okay\0" or
+                prop(board, charger, "compatible") != b"oculus,monterey-charger\0" or
+                prop(board, charger, "reg") != struct.pack(">I", 0x1000) or
+                prop(board, charger, "monitored-battery") != prop(board, gauge, "phandle") or
+                prop(board, charger, "io-channel-names") != b"batt-id\0" or
+                prop(board, charger, "io-channels") != struct.pack(">II", board.get_phandle(adc), 0)):
+            sys.exit("Unexpected Monterey charger or battery ID wiring")
+    elif prop(board, charger, "status") != b"disabled\0":
         sys.exit("Charger control enabled in the read-only battery test")
     # Earlier images have no fuel gauge.
     gauge = board.path_offset(pmic + "battery@4000", quiet=(libfdt.NOTFOUND,))
@@ -399,7 +409,8 @@ def check_battery(board):
             prop(board, gauge, "reg") != struct.pack(">II", 0x4000, 0x4100) or
             prop(board, gauge, "status") not in (None, b"okay\0")):
         sys.exit("Unexpected PMI8998 fuel gauge configuration")
-    print("Battery gauge registers match, charger control disabled")
+    print("Monterey charger and gauge match" if charging else
+          "Battery gauge registers match, charger control disabled")
 
 
 def check_fan(board):
@@ -482,11 +493,14 @@ def main():
     parser.add_argument("--panels", action="store_true", help="expect native Samsung display")
     parser.add_argument("--gpu", action="store_true", help="expect native Adreno 540")
     parser.add_argument("--radios", action="store_true", help="expect the Samsung PVT WCN3990 test")
+    parser.add_argument("--charging", action="store_true", help="expect the PVT charger board")
     parser.add_argument("--audio", action="store_true", help="expect Samsung PVT audio")
     parser.add_argument("--sensors", action="store_true", help="expect SyncBoss on the audio board")
     parser.add_argument("--reader", action="store_true", help="standalone read-only system test")
     parser.add_argument("--cameras", action="store_true", help="expect SyncBoss tracking cameras")
     args = parser.parse_args()
+    if args.charging and (not args.pvt_sdc or args.audio or args.panels or args.radios or args.reader):
+        parser.error("Charging requires the standalone PVT charger board")
     if args.cameras and not args.sensors:
         parser.error("Cameras require SyncBoss")
     if args.reader and (not args.pvt_sdc or args.panels or args.radios or args.audio):
@@ -519,7 +533,7 @@ def main():
     check_display(board, args.panels)
     check_ipd(reference, board)
     check_buttons(reference, board)
-    check_battery(board)
+    check_battery(board, args.charging)
     check_fan(board)
     check_cpu_speeds(reference, board)
     soc = "/soc@0/"

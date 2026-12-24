@@ -19,6 +19,11 @@ mount -t configfs none /sys/kernel/config || fail "cannot mount configfs"
 mount -t pstore none /sys/fs/pstore || echo "No saved crash log"
 echo "Monterey RAM test: $(uname -r)" >/dev/kmsg
 
+# Bound the first hardware test even if no USB shell opens.
+if [ ! -x /test-usb ] && grep -qw 'monterey[.]timed_return=1' /proc/cmdline; then
+	(sleep 30; return-to-fastboot) </dev/null >/dev/kmsg 2>&1 &
+fi
+
 # Only the QEMU test archive contains these modules and the test client.
 if [ -x /test-usb ]; then
 	if show-eyes --black; then
@@ -86,6 +91,11 @@ if [ -x /test-usb ]; then
 		done
 		echo "Monterey display modules loaded"
 	fi
+	if [ -f /monterey_charger.ko ]; then
+		insmod /qcom-spmi-rradc.ko || fail "PMI8998 ADC module"
+		insmod /monterey_charger.ko || fail "Monterey charger module"
+		echo "Monterey charger modules loaded"
+	fi
 	insmod /cdc-acm.ko || fail "USB serial test driver"
 	insmod /dummy_hcd.ko || fail "USB loopback controller"
 elif [ ! -x /bin/cycle-panels ]; then
@@ -97,10 +107,6 @@ fi
 # Leave sensors off and the console available even if memory setup fails.
 if [ -x /bin/load-cameras ] && [ ! -x /test-usb ]; then
 	if [ -e /proc/device-tree/soc@0/display-subsystem@c900000/iommu-defer-attach ]; then
-		# A short first boot can recover even if the USB shell never opens.
-		if grep -qw 'monterey[.]timed_return=1' /proc/cmdline; then
-			(sleep 30; return-to-fastboot) </dev/null >/dev/kmsg 2>&1 &
-		fi
 		# Both devices use the same SMMU. Let DRM handle the boot display.
 		if load-panels >/dev/kmsg 2>&1; then
 			touch /display-ready

@@ -5,7 +5,7 @@ set -euo pipefail
 if [[ $# != 3 ]]; then
 	echo "Usage: $0 kernel-output board output.img" >&2
 	echo "Boards: pvt-sdc, pvt-b-sdc, pvt-sdc-panels, pvt-sdc-gpu," >&2
-	echo "        pvt-sdc-radios, pvt-sdc-audio, pvt-sdc-sensors," >&2
+	echo "        pvt-sdc-charging, pvt-sdc-radios, pvt-sdc-audio, pvt-sdc-sensors," >&2
 	echo "        pvt-sdc-cameras, pvt-sdc-vision, pvt-sdc-reader-{a,b,calibration}" >&2
 	exit 2
 fi
@@ -21,6 +21,15 @@ check_archive_file()
 ramdisk="$1/monterey.cpio.gz"
 case "$2" in
 	pvt-sdc) dtb="$dtb-pvt-sdc.dtb"; args=(--pvt-sdc) ;;
+	pvt-sdc-charging)
+		dtb="$dtb-$2.dtb"
+		args=(--pvt-sdc --charging)
+		grep -qx CONFIG_CHARGER_MONTEREY=m "$1/.config" || exit 1
+		grep -qx CONFIG_QCOM_SPMI_RRADC=m "$1/.config" || exit 1
+		check_archive_file init "$here/init"
+		check_archive_file monterey_charger.ko "$1/drivers/power/supply/monterey_charger.ko"
+		check_archive_file qcom-spmi-rradc.ko "$1/drivers/iio/adc/qcom-spmi-rradc.ko"
+		;;
 	pvt-b-sdc) dtb="$dtb.dtb"; args=() ;;
 	pvt-sdc-reader-a|pvt-sdc-reader-b|pvt-sdc-reader-calibration)
 		dtb="$dtb-pvt-sdc-reader.dtb"
@@ -144,7 +153,7 @@ cat "$boot/Image.gz" "$dtb" > "$work/kernel"
 cmdline="androidboot.configfs=true androidboot.hardware=monterey"
 cmdline+=" bootver=1596585601 cursysver=1596585601 minsysver=1 buildvariant=user"
 cmdline+=" rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused loglevel=7"
-if [[ $2 == pvt-sdc-vision && ${MONTEREY_TIMED_RETURN:-0} == 1 ]]; then
+if [[ ( $2 == pvt-sdc-vision || $2 == pvt-sdc-audio || $2 == pvt-sdc-charging ) && ${MONTEREY_TIMED_RETURN:-0} == 1 ]]; then
 	cmdline+=" monterey.timed_return=1"
 elif [[ $2 == pvt-sdc-reader-calibration ]]; then
 	cmdline+=" monterey.system=calibration"

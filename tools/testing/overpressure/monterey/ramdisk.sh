@@ -125,6 +125,10 @@ file /bin/check-cooling $here/check-cooling 0755 0 0
 file /bin/check-battery $here/check-battery 0755 0 0
 file /bin/check-ipd $here/check-ipd.sh 0755 0 0
 EOF_LIST
+	if grep -qx CONFIG_CHARGER_MONTEREY=m "$out/.config"; then
+		echo "file /qcom-spmi-rradc.ko $out/drivers/iio/adc/qcom-spmi-rradc.ko 0644 0 0"
+		echo "file /monterey_charger.ko $out/drivers/power/supply/monterey_charger.ko 0644 0 0"
+	fi
 	if [[ -n ${IPD_CAL:-} && ${3-} != --qemu ]]; then
 		cal=$(realpath "$IPD_CAL")
 		echo "dir /etc/ipd 0700 0 0"
