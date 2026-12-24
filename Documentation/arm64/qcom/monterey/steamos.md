@@ -104,3 +104,8 @@ and his kernel cover LSE and LDAPR. His 4.4 system also backports system
 calls such as `statx` and `pidfd_open` that 7.2 already has. His
 [Vulkan compatibility layer](https://github.com/nicolas-riera/Quest1-SteamOS/blob/e8937b0484f917b52a79485dfa0161949b04cd68/docs/steamvr-port.md#L363-L374)
 handles graphics features such as timeline semaphores in userspace.
+It also gives the compositor a
+[virtual direct-mode display](https://github.com/nicolas-riera/Quest1-SteamOS/blob/e8937b0484f917b52a79485dfa0161949b04cd68/src/vklayer-steamvr/quest1_display.c#L1-L9)
+and passes the finished images to the headset driver. These parts depend
+on the graphics stack. FEX translates x86 games separately. The ARM64
+SteamVR server ran without FEX in this test.
