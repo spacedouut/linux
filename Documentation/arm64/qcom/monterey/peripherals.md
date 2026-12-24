@@ -14,8 +14,8 @@ The 4.4 driver bindings confirm which drivers attached on PVT B. The
 ## Lens spacing (IPD)
 
 The slider changes the distance between the lens centres. It cannot
-measure the wearer's pupils. The first test is whether its voltage
-changes smoothly from one end to the other.
+measure the wearer's pupils. The Samsung PVT test headset reported
+about 59.1 to 69.9 mm as the slider moved between its stops.
 
 Both Samsung boards inherit [Meta's voltage input](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/vs1-dvt.dtsi#L159-L171).
 The 4.4 live tree and the sensor service in the test headset's saved
@@ -23,6 +23,11 @@ system image agree on PM8998 channel 0x17. The rev2 ADC calls it
 `ADC5_GPIO6`. This is an analogue channel number. Leave the digital
 Volume Up pin alone. The Linux device tree uses 1:1 absolute scaling,
 200 µs settling and decimation 1024 (register setting 2).
+
+The slider and the audio codec share the PM8998 L18 supply. The
+[4.4 driver](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/iio/adc/qcom-rradc.c#L1364-L1376)
+keeps it on at 3.312 V. The Quest board description does the same so
+the slider works even when the codec is off.
 
 The kernel exposes a voltage through IIO. This Qualcomm driver returns
 microvolts in `in_voltage_ipd_sensor_input`. Use the label to find the
@@ -52,12 +57,21 @@ to a resistance ratio, interpolates the travel and adds 54.6 mm.
 Compare the results with the headset's own readings before using this
 conversion for rendering.
 
+### Slider results
+
+Without L18 the input stayed near 1 mV and the reported spacing stuck
+at the lower limit. With L18 on, the same RAM test used the four
+settings that Overpressure copied from this headset. It recorded 799
+readings, repeated travel in both directions and a Volume Up press
+and release. The last 150 readings at rest spanned just 0.01 mm.
+
+Some readings jumped back by more than 1 mm during movement. Check
+how the headset software handles those jumps before using the values
+to move the rendered view. The test did not independently measure
+the physical distance between the lenses.
+
 QEMU checks both ends, a point between them, missing and invalid
-calibration and ambiguous inputs. Physical travel, noise and direction
-still need testing. If the voltage stays flat, check the shared L18
-supply first. The 4.4 driver mentions that supply for IPD and our
-audio board uses it for the codec. The voltage test leaves the
-regulators and the separate PMI8998 test multiplexer alone.
+calibration and ambiguous inputs.
 
 ## What to collect
 

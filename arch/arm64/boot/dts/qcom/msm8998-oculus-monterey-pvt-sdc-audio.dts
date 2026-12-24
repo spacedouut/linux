@@ -130,7 +130,6 @@
 
 &rpm_requests {
 	regulators-0 {
-		vdd_l18_l22-supply = <&vreg_bob>;
 		vdd_l16_l28-supply = <&vreg_bob>;
 
 		vreg_l15a: l15 {
@@ -140,9 +139,7 @@
 			regulator-system-load = <300000>;
 		};
 
-		vreg_l18a: l18 {
-			regulator-min-microvolt = <3312000>;
-			regulator-max-microvolt = <3312000>;
+		l18 {
 			regulator-allow-set-load;
 			regulator-system-load = <300000>;
 		};
