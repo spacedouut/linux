@@ -70,8 +70,15 @@ afterwards. The other three display supplies still reported enabled.
 Test50 claims the inherited panel supplies before the first picture.
 The combined RAM image requires L14 to be enabled with a 64 mA request
 before marking the display ready. Check `/display-ready` instead of relying
-on every message reaching the kernel log. The new handoff has passed in
-QEMU and still needs a hardware check.
+on every message reaching the kernel log.
+
+On the Samsung PVT headset, test50 reported both outputs disabled and
+L14 enabled with 64 mA requested before discovery, immediately after all
+four sensor IDs passed and again two seconds later. L22 was off at each
+check. The display check passed over USB. The timed image returned to
+fastboot with the same boot slot and retry counts. These snapshots
+confirm the requests around discovery. They cannot tell us what the
+voltage did between samples or explain the earlier bright bands.
 
 ## Take a photo
 
