@@ -309,11 +309,47 @@ within 50 ms before delivery, then follows successive pulses and tags
 in order. It checks that the four cameras agree. The V4L2 timestamps
 still tell us when Linux received each picture.
 
+## Position and rotation against a known target
+
+We pointed the Samsung PVT headset at eight numbered squares on a
+monitor and moved it side to side, then nodded it by hand. The headset
+ran test50 from RAM. A separate program on the host used this headset's
+factory lens settings and camera locations to work out where it was
+relative to the screen. We discarded the pictures after extracting the
+corners. The kernel supplied camera frames, timing pulses and motion
+readings.
+
+* **Capture.** In seven seconds the four cameras produced 417 complete
+  sets with no unmatched frames. The largest gap between deliveries
+  within a set was 335 µs. Linux reported both display outputs disabled
+  and the shared L14 request at 64 mA before and after capture.
+* **Movement.** We kept about five sets per second for analysis. All 35
+  sampled sets gave a position and rotation using all four cameras.
+  The estimated movement spanned 20.7 cm sideways, 5.2 cm vertically
+  and 4.8 cm in depth. We did not independently measure the distance
+  moved. An ARM64 replay in QEMU reproduced all 35 host C results
+  from the measured corners.
+* **Factory settings.** For each set we left out one camera, estimated
+  the pose from the other three and predicted where the missing camera
+  would see the corners. Repeating this for each camera gave 2,352
+  comparisons. The median error was 2.3 pixels and 90% were within
+  3.9 pixels on the 640 × 480 images. Camera 2 had the largest median
+  error at 3.2 pixels. This checks agreement between cameras on this
+  target. It does not establish absolute position accuracy.
+* **Head turns.** We recorded 7,491 motion samples. In an offline replay
+  we used the gyro to advance the last orientation and applied half the
+  difference each time a camera estimate arrived. Before each correction
+  the median difference from the next camera estimate was 0.30°. Holding
+  the last camera orientation gave 0.98°. We used a nominal delay of
+  one frame after each pulse for the second picture of the pair.
+
 ## What remains
 
-The pulse identifies a pair of pictures. We still need to measure when
-each exposure begins relative to that pulse. The factory lens model
-also needs a check against a known scene before use for position tracking.
+We still need to measure when each exposure begins relative to its
+pulse. A close match to gyro motion cannot establish that time. This
+test used a known target and processed the data after capture. Live
+position tracking in an ordinary room and recovery after losing sight
+of the scene remain untested.
 
 ## Read the camera libraries from RAM
 
