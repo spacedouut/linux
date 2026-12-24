@@ -576,12 +576,22 @@ pairing. Finish with `return-to-fastboot`.
 ### What has been checked
 
 On Samsung PVT B running 4.4, both paired controllers sent roughly
-500 reports per second. The new decoder accepted 5,959 reports from
-a six-second sample at rest with identifying data removed. A separate
-Linux 7.2 QEMU test used simulated reports to check both input devices,
-the shared radio start and stop, and release of held controls after
-half a second of silence. Starting the radio and receiving controls on
-a physical headset running 7.2 still need a test.
+500 reports per second. The decoder accepted 5,959 reports from a
+six-second sample at rest with identifying data removed.
+
+During the button test the left controller reported two X taps and one
+Y tap. The right reported two A taps, one B tap and one stick click.
+Each press had a matching release. Both sticks moved through nearly
+their full range and centred again. All four triggers and grips went
+from 0 to 4095 and back.
+
+We replayed the control changes through a simulated SyncBoss in Linux
+7.2 under QEMU. The input devices produced the same button counts and
+axis ranges as the physical test. A separate simulation checked that
+both hands shared one radio start and stop and that held controls
+released after half a second of silence. Starting the radio and
+receiving controls directly on a physical headset running 7.2 still
+need a test.
 
 ## Head rotation
 
