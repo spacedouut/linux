@@ -76,8 +76,31 @@ instruction in `steamclient.so` while running `vrserver`. The instruction
 was `SWPA`, an Arm Large System Extensions (LSE) atomic swap. The
 [Quest 1 processor lacks LSE](https://github.com/nicolas-riera/Quest1-SteamOS/blob/56affaac41bd994e49b6fcfe2ac7040d9fc2b5c0/docs/steamvr-port.md#L78-L87).
 [Nicolas's 4.4 kernel emulates these operations](https://github.com/nicolas-riera/Quest1-SteamOS/blob/56affaac41bd994e49b6fcfe2ac7040d9fc2b5c0/kernel/lse_emul.c).
-This 7.2 kernel does not.
+The initial 7.2 build did not.
 
 Monado opened its socket but selected a simulated headset and then
 faulted. This reader image has neither the Android graphics services nor
 a live graphics or tracking device. No SteamVR frame reached the panels.
+
+## SteamVR on the Snapdragon 835
+
+The SteamOS test config enables `CONFIG_ARM64_LSE_EMULATION`. On an older
+CPU, Linux handles 64-bit applications' LSE atomic instructions and the
+Armv8.3 LDAPR load when they trap. It leaves the CPU features reported to
+applications alone. The system-wide count of completed emulations is in
+`/sys/module/lse_emul/parameters/count`.
+
+With emulation enabled, the installed `vrserver` ran until the eight-second
+test timeout. The counter rose from 0 to 11,197 during the test. Linux
+reported no undefined instruction. The disks stayed read-only and the
+headset returned to fastboot with the same slot state.
+
+Monado still selected a simulated headset and crashed. Its log also
+reported a missing `libvulkan.so`. The diagnostic did not establish the
+cause of the crash or start a working compositor.
+
+[Nicolas's instruction survey](https://github.com/nicolas-riera/Quest1-SteamOS/blob/e8937b0484f917b52a79485dfa0161949b04cd68/docs/steamvr-port.md#L79-L99)
+and his kernel cover LSE and LDAPR. His 4.4 system also backports system
+calls such as `statx` and `pidfd_open` that 7.2 already has. His
+[Vulkan compatibility layer](https://github.com/nicolas-riera/Quest1-SteamOS/blob/e8937b0484f917b52a79485dfa0161949b04cd68/docs/steamvr-port.md#L363-L374)
+handles graphics features such as timeline semaphores in userspace.
