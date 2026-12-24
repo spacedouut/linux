@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/* PVT B with storage, both Samsung panels and the sensor hub. */
+#include "msm8998-oculus-monterey-pvt-b-sdc-reader.dts"
+#include "msm8998-oculus-monterey-pvt-sdc-panels.dtsi"
+#include "msm8998-oculus-monterey-l28.dtsi"
+#include "msm8998-oculus-monterey-syncboss.dtsi"
