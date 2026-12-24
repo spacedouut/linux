@@ -1898,6 +1898,17 @@ endif # COMPAT
 
 menu "ARMv8.1 architectural features"
 
+config ARM64_LSE_EMULATION
+	bool "Emulate LSE atomics and LDAPR for 64-bit user applications"
+	depends on !CPU_BIG_ENDIAN
+	help
+	  Run applications built with unconditional Armv8.1 LSE atomics or
+	  Armv8.3 LDAPR instructions on older CPUs such as the Kryo 280.
+	  Unsupported instructions trap into the kernel on every use. This
+	  does not advertise additional hardware capabilities to applications.
+
+	  If unsure, say N.
+
 config ARM64_HW_AFDBM
 	bool "Support for hardware updates of the Access and Dirty page flags"
 	default y
