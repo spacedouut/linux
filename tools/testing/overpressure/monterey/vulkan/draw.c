@@ -9,11 +9,13 @@
 #include <vulkan/vulkan.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define IMAGE_WIDTH 73u
 #define IMAGE_HEIGHT 53u
@@ -343,8 +345,26 @@ static int check_pixels(const uint8_t *pixels)
 		return -1;
 	}
 
-	printf("PASS: all %u pixels match the rendered %ux%u pattern\n",
-	       IMAGE_WIDTH * IMAGE_HEIGHT, IMAGE_WIDTH, IMAGE_HEIGHT);
+	return 0;
+}
+
+/* Only publish checked pixels and refuse to overwrite a previous run. */
+static int save_pixels(const char *path, const void *pixels)
+{
+	const size_t size = IMAGE_WIDTH * IMAGE_HEIGHT * 4;
+	int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+	ssize_t written;
+
+	if (fd < 0) {
+		perror(path);
+		return -1;
+	}
+	written = write(fd, pixels, size);
+	if (close(fd) || written != (ssize_t)size) {
+		fprintf(stderr, "could not save complete frame to %s\n", path);
+		unlink(path);
+		return -1;
+	}
 	return 0;
 }
 
@@ -375,6 +395,7 @@ int main(int argc, char **argv)
 	size_t fragment_word_count = 0;
 	const char *vertex_path = NULL;
 	const char *fragment_path = NULL;
+	const char *output_path = NULL;
 	bool host_selftest = false;
 	bool unsafe_to_destroy = false;
 	void *mapped = NULL;
@@ -384,6 +405,11 @@ int main(int argc, char **argv)
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--host-selftest") == 0) {
 			host_selftest = true;
+		} else if (!strcmp(argv[i], "--save-rgba") && !output_path && i + 1 < argc) {
+			output_path = argv[++i];
+		} else if (argv[i][0] == '-') {
+			fprintf(stderr, "invalid option or missing argument: %s\n", argv[i]);
+			return EXIT_FAILURE;
 		} else if (!vertex_path) {
 			vertex_path = argv[i];
 		} else if (!fragment_path) {
@@ -395,7 +421,7 @@ int main(int argc, char **argv)
 	}
 	if (!vertex_path || !fragment_path) {
 		fprintf(stderr,
-			"usage: %s [--host-selftest] vertex.spv fragment.spv\n",
+			"usage: %s [--host-selftest] [--save-rgba file] vertex.spv fragment.spv\n",
 			argv[0]);
 		return EXIT_FAILURE;
 	}
@@ -868,7 +894,11 @@ int main(int argc, char **argv)
 	}
 	if (check_pixels(mapped))
 		goto out;
+	if (output_path && save_pixels(output_path, mapped))
+		goto out;
 
+	printf("PASS: all %u pixels match the rendered %ux%u pattern\n",
+	       IMAGE_WIDTH * IMAGE_HEIGHT, IMAGE_WIDTH, IMAGE_HEIGHT);
 	status = EXIT_SUCCESS;
 
 out:
