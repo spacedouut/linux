@@ -51,18 +51,41 @@ def check_memory(reference, board):
     print(f"All {len(required)} fixed 4.4 memory ranges covered without overlaps")
 
 
-def check_audio(board, enabled):
+def check_audio(board, enabled, fastrpc):
     adsp = board.path_offset("/soc@0/remoteproc@17300000")
     iommu = board.path_offset("/soc@0/iommu@5100000")
-    expected = b"okay\0" if enabled else b"disabled\0"
+    expected = b"okay\0" if enabled or fastrpc else b"disabled\0"
     if prop(board, adsp, "status") != expected or prop(board, iommu, "status") != expected:
         sys.exit("Unexpected audio processor state")
-    if not enabled:
+    rpc = board.path_offset("/soc@0/remoteproc@17300000/glink-edge/fastrpc", quiet=(libfdt.NOTFOUND,))
+    if (rpc >= 0) != fastrpc:
+        sys.exit("Unexpected FastRPC device")
+    if not enabled and not fastrpc:
         return
 
     region = board.node_offset_by_phandle(board.getprop(adsp, "memory-region").as_uint32())
     if board.getprop(region, "reg") != struct.pack(">QQ", 0x89a00000, 0x1a00000):
         sys.exit("Unexpected audio firmware memory")
+    if fastrpc:
+        if (prop(board, adsp, "firmware-name") != b"qcom/monterey/adsp.mdt\0"
+                or prop(board, rpc, "label") != b"adsp\0"
+                or prop(board, rpc, "qcom,glink-channels") != b"fastrpcglink-apps-dsp\0"
+                or prop(board, rpc, "qcom,non-secure-domain") is not None):
+            sys.exit("Expected the secure Quest ADSP channel")
+        ids = []
+        bank = board.first_subnode(rpc)
+        while bank >= 0:
+            sid = board.getprop(bank, "reg").as_uint32()
+            if (prop(board, bank, "iommus") != struct.pack(">II", board.get_phandle(iommu), sid)
+                    or prop(board, bank, "dma-coherent") is None):
+                sys.exit(f"Wrong FastRPC mapping for stream {sid}")
+            ids.append(sid)
+            bank = board.next_subnode(bank, quiet=(libfdt.NOTFOUND,))
+        if ids != [8, 9, 10, 11, 5, 6, 7]:
+            sys.exit("Unexpected FastRPC session order")
+        print("Secure ADSP channel and seven FastRPC streams match Monterey")
+        return
+
     codec = board.path_offset("/soc@0/spi@c179000/audio-codec@0")
     control = board.path_offset("/soc@0/i2c@c1b6000/audio-codec@2c")
     if board.getprop(codec, "cmedia,control") != board.getprop(control, "phandle"):
@@ -506,9 +529,12 @@ def main():
     parser.add_argument("--cameras", action="store_true", help="expect SyncBoss tracking cameras")
     parser.add_argument("--pvt-b-vr", action="store_true",
                         help="expect Samsung PVT B with storage, panels and SyncBoss")
+    parser.add_argument("--fastrpc", action="store_true", help="expect the PVT B VR GPU board with ADSP")
     args = parser.parse_args()
+    if args.fastrpc and not (args.pvt_b_vr and args.gpu):
+        parser.error("--fastrpc requires --pvt-b-vr --gpu")
     if args.pvt_b_vr and any(value for key, value in vars(args).items()
-                             if key not in ("pvt_b_vr", "dtb", "gpu")):
+                             if key not in ("pvt_b_vr", "dtb", "gpu", "fastrpc")):
         parser.error("--pvt-b-vr selects a complete board")
     if args.charging and (not args.pvt_sdc or args.audio or args.panels or args.radios or args.reader):
         parser.error("Charging requires the standalone PVT charger board")
@@ -538,7 +564,7 @@ def main():
         if reference.getprop(0, key) != board.getprop(0, key):
             sys.exit(f"{key} differs from the selected board")
     check_memory(reference, board)
-    check_audio(board, args.audio)
+    check_audio(board, args.audio, args.fastrpc)
     check_syncboss(board, args.sensors, args.audio)
     check_cameras(reference, board, args.cameras, args.panels)
     check_radios(reference, board, args.radios)

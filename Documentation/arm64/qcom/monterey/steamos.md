@@ -55,6 +55,28 @@ make "qcom/$board"
 This builds the kernel and modules. The RAM launcher and the OpenVR
 driver used below are separate userspace test programs.
 
+## Test the tracking processor separately
+
+For a FastRPC test, start with the PVT B VR fragment above. This variant
+adds the audio DSP and its memory controller to the GPU board. It leaves
+the cameras and audio codecs off. The usual VR boards are unchanged.
+
+```sh
+cat "$t/fastrpc.config" >> "$KBUILD_OUTPUT/fragment"
+make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/fragment" alldefconfig
+board=msm8998-oculus-monterey-pvt-b-sdc-vr-dsp.dtb
+make -j4 Image.gz modules "qcom/$board"
+"$t/check-board.py" --pvt-b-vr --gpu --fastrpc "$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/$board"
+```
+
+Include the headset’s matching `adsp.mdt` and its numbered firmware
+segments in `/lib/firmware/qcom/monterey/` in the initramfs. When loading
+`arm_smmu`, allow `5100000.iommu` to bind alongside the display and GPU
+memory controllers. Check that the ADSP reports `running` and that
+`/dev/fastrpc-adsp-secure` appears. These checks confirm that Linux can
+reach the DSP. Starting a tracking session also needs a userspace listener
+and the headset’s tracking libraries and calibration.
+
 ## What the test boots
 
 [Nicolas Riera's init script](https://github.com/nicolas-riera/Quest1-SteamOS/blob/56affaac41bd994e49b6fcfe2ac7040d9fc2b5c0/initrd/init)
