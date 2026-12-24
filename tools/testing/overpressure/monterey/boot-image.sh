@@ -12,6 +12,13 @@ fi
 here=$(dirname "$(realpath "$0")")
 boot="$1/arch/arm64/boot"
 dtb="$boot/dts/qcom/msm8998-oculus-monterey"
+# A camera archive must match the kernel and its display handoff path.
+check_archive_file()
+{
+	gzip -dc "$ramdisk" | cpio -i --quiet --to-stdout "$1" | cmp - "$2"
+}
+
+ramdisk="$1/monterey.cpio.gz"
 case "$2" in
 	pvt-sdc) dtb="$dtb-pvt-sdc.dtb"; args=(--pvt-sdc) ;;
 	pvt-b-sdc) dtb="$dtb.dtb"; args=() ;;
@@ -37,18 +44,20 @@ case "$2" in
 		args=(--pvt-sdc --audio)
 		if [[ $2 == pvt-sdc-cameras || $2 == pvt-sdc-vision ]]; then
 			grep -qx CONFIG_VIDEO_MONTEREY_CAMERAS=m "$1/.config" || exit 1
+			check_archive_file init "$here/init"
+			check_archive_file bin/load-cameras "$here/load-cameras.sh"
+			check_archive_file monterey-cameras.ko \
+				"$1/drivers/media/platform/oculus/monterey-cameras.ko"
 			args+=(--cameras)
-		fi
-		if [[ $2 == pvt-sdc-vision ]]; then
-			grep -qx CONFIG_DRM_MSM=m "$1/.config" || exit 1
-			# A stale camera archive would bind memory without handing off the display.
-			for tool in init bin/load-panels bin/load-cameras; do
-				source=$here/${tool##*/}
-				if [[ $tool == bin/load-cameras ]]; then source+=.sh; fi
-				gzip -dc "$1/monterey.cpio.gz" |
-					cpio -i --quiet --to-stdout "$tool" | cmp - "$source"
-			done
-			args+=(--panels)
+			if [[ $2 == pvt-sdc-vision ]]; then
+				grep -qx CONFIG_DRM_MSM=m "$1/.config" || exit 1
+				check_archive_file bin/load-panels "$here/load-panels"
+				check_archive_file display/msm.ko "$1/drivers/gpu/drm/msm/msm.ko"
+				args+=(--panels)
+			elif gzip -dc "$ramdisk" | cpio -it --quiet | grep -x bin/load-panels; then
+				echo "Use pvt-sdc-vision with a native display archive" >&2
+				exit 1
+			fi
 		fi
 		if [[ $2 != pvt-sdc-audio ]]; then
 			grep -qx CONFIG_OCULUS_SYNCBOSS=m "$1/.config" || exit 1
