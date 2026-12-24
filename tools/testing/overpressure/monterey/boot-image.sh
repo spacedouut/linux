@@ -166,7 +166,7 @@ if [[ $2 == pvt-sdc-audio ]]; then
 	for module in q6core q6afe q6adm q6asm; do
 		check_archive_file "$module.ko" "$1/sound/soc/qcom/qdsp6/$module.ko"
 	done
-	cmdline+=" monterey.audio=1"
+	cmdline+=" monterey.audio=1 printk.time=1"
 fi
 mkbootimg --header_version 0 --base 0 --pagesize 4096 \
 	--kernel_offset 0x8000 --ramdisk_offset 0x1000000 \
