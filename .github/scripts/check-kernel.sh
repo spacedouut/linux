@@ -3,8 +3,9 @@
 # Run from the kernel root. Keep generated files out of the source tree.
 set -euo pipefail
 export ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-}
+command -v "${CROSS_COMPILE}gcc" >/dev/null || { echo "missing ${CROSS_COMPILE}gcc" >&2; exit 1; }
 build=$(mktemp -d)
-trap 'rm -rf "$build"' EXIT
+trap 'rm -rf -- "$build"' EXIT
 export KBUILD_OUTPUT=$build
 declare -A targets=()
 dts=arch/arm64/boot/dts

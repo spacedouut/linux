@@ -5,6 +5,9 @@ set -euo pipefail
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 scripts=.github/scripts
+for script in changes routes check-kernel check-tools layers tested-tree; do
+	test -x "$scripts/$script.sh" || { echo "Missing executable: $script.sh" >&2; exit 1; }
+done
 
 route() {
 	local expected=$1 actual
