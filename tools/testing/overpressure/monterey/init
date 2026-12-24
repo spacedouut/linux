@@ -92,6 +92,7 @@ if [ -x /test-usb ]; then
 		echo "Monterey display modules loaded"
 	fi
 	if [ -f /monterey_charger.ko ]; then
+		/test-charging || fail "Monterey charging policy"
 		insmod /qcom-spmi-rradc.ko || fail "PMI8998 ADC module"
 		insmod /monterey_charger.ko || fail "Monterey charger module"
 		echo "Monterey charger modules loaded"

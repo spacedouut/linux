@@ -99,6 +99,9 @@ fi
 if grep -qx CONFIG_DRM_MSM_DPU=y "$out/.config"; then
 	tools+=(display/cycle-panels)
 fi
+if [[ ${3-} == --qemu ]] && grep -qx CONFIG_CHARGER_MONTEREY=m "$out/.config"; then
+	tools+=(test-charging)
+fi
 for tool in "${tools[@]}"; do
 	"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" -Os -static -nostdlib -no-pie -s \
 		-fno-asynchronous-unwind-tables -fno-stack-protector \
@@ -276,6 +279,9 @@ EOF_LIST
 		fi
 	fi
 	if [[ ${3-} == --qemu ]]; then
+		if [[ -x $work/test-charging ]]; then
+			echo "file /test-charging $work/test-charging 0755 0 0"
+		fi
 		echo "file /test-usb $here/test-usb 0755 0 0"
 		echo "file /test-ipd $here/test-ipd.sh 0755 0 0"
 		echo "file /dummy_hcd.ko $out/drivers/usb/gadget/udc/dummy_hcd.ko 0644 0 0"
