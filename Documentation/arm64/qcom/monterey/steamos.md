@@ -152,3 +152,34 @@ dashboard ran together. An OpenVR client connected, submitted an overlay
 and read advancing frame numbers from the compositor. The test used a
 temporary home directory and a read-only system disk. It did not sign
 in to Steam or use the Adreno GPU.
+
+## Dashboard on the native panels
+
+Two short RAM boots of the same PVT B image started the installed ARM64
+SteamVR 2.19.3 dashboard. A Linux OpenVR driver took orientation from
+the SyncBoss IIO device. It reported 998 gravity samples before switching
+to live orientation on each boot. This checks rotation only. Nobody wore
+the headset or verified tracking accuracy through the lenses.
+
+The launcher skipped Android hardware services, the Android memory
+allocator and the installed Monado driver. It used a temporary home,
+the Linux Vulkan loader and Mesa Lavapipe. The adapted Vulkan layer
+still supplied the display interface and shared timeline semaphores.
+The kernel handled LSE and LDAPR traps, cooling and the physical panels.
+
+The test client asked SteamVR to open the dashboard without drawing an
+overlay of its own. The presenter copied completed stereo frames into
+DRM buffers and checked sampled pixels in both buffers. OpenVR kept
+reporting a visible dashboard and advancing frame numbers. Both runs
+switched the panels off and returned to fastboot with unchanged slot state.
+
+| Run | Distinct stereo updates | Verified pixels | Left and right refreshes | Time |
+| --- | ---: | ---: | ---: | ---: |
+| First | 24 | 44,640 | 756 and 757 | 10.504 s |
+| Repeat | 23 | 42,780 | 756 and 757 | 10.500 s |
+
+One dashboard texture timed out on the first run and succeeded on retry.
+The repeat logged no overlay texture errors. The screens refreshed at
+72 Hz while software rendering produced about two new stereo pictures per
+second at 576 × 320 total. This is a startup check. It does not establish
+playable performance, positional tracking, controller input or sign-in.
