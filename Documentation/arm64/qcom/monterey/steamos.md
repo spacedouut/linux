@@ -22,6 +22,29 @@ make -j4 Image.gz modules "qcom/$board"
 "$t/check-board.py" --reader "$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/$board"
 ```
 
+## Build with the Samsung panels and head motion
+
+For the PVT B VR test, use a separate output directory. This board
+enables storage, both panels and SyncBoss. It leaves the cameras, audio
+DSP, charging controls and GPU disabled. The GPU fragment supplies the
+clock and regulator options from the tested kernel configuration.
+
+```sh
+t=tools/testing/overpressure/monterey
+mkdir -p "$KBUILD_OUTPUT"
+grep -hv '^CONFIG_LOCALVERSION=' arch/arm64/configs/monterey.config \
+    "$t/reader.config" "$t/steamos.config" "$t/panels.config" \
+    "$t/gpu.config" "$t/sensors.config" | awk '!seen[$0]++' > "$KBUILD_OUTPUT/fragment"
+cat "$t/pvt-b-vr.config" >> "$KBUILD_OUTPUT/fragment"
+make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/fragment" alldefconfig
+board=msm8998-oculus-monterey-pvt-b-sdc-vr.dtb
+make -j4 Image.gz modules "qcom/$board"
+"$t/check-board.py" --pvt-b-vr "$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/$board"
+```
+
+This builds the kernel and modules. The RAM launcher and the OpenVR
+driver used below are separate userspace test programs.
+
 ## What the test boots
 
 [Nicolas Riera's init script](https://github.com/nicolas-riera/Quest1-SteamOS/blob/56affaac41bd994e49b6fcfe2ac7040d9fc2b5c0/initrd/init)
@@ -44,7 +67,7 @@ normal desktop, Steam client and Android hardware services.
 
 The [4.4 display path](https://github.com/nicolas-riera/Quest1-SteamOS/blob/56affaac41bd994e49b6fcfe2ac7040d9fc2b5c0/docs/direct-scanout.md)
 uses Qualcomm framebuffer commands. Our native display path uses DRM/KMS.
-The PVT B reader keeps the display, GPU and cameras out of the test.
+The storage-only PVT B reader leaves display control to the bootloader.
 A running SteamVR server alone cannot show that the compositor drew a
 frame or that head tracking worked.
 
