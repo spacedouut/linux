@@ -463,6 +463,10 @@ void do_el0_undef(struct pt_regs *regs, unsigned long esr)
 	if (user_insn_read(regs, &insn))
 		goto out_err;
 
+	if (IS_ENABLED(CONFIG_ARM64_LSE_EMULATION) && !compat_user_mode(regs) &&
+	    try_emulate_lse(regs, insn))
+		return;
+
 	if (try_emulate_mrs(regs, insn))
 		return;
 
