@@ -17,6 +17,7 @@ export KBUILD_OUTPUT=$build
 declare -A targets=()
 dts=arch/arm64/boot/dts
 tools=tools/testing/overpressure/monterey
+modules=()
 trees=false
 all_trees=false
 prepare=false
@@ -33,6 +34,8 @@ for path in "$@"; do
 	"$dts"/*Makefile) trees=true; all_trees=true ;;
 	"$dts"/*|include/dt-bindings/*) trees=true ;;
 	tools/testing/overpressure/*.config|arch/arm64/configs/*|*/Kconfig*|Kconfig*|Makefile) prepare=true ;;
+	"$tools"/fan-sim.c|"$tools"/display/mock-dsi.c)
+		if [[ -f $path ]]; then modules+=("$path"); prepare=true; fi ;;
 	tools/*|Documentation/*|.github/*|scripts/*|arch/arm/*|arch/x86/*) ;;
 	*.c|*.S)
 		if [[ -f $path ]]; then targets["${path%.*}.o"]=1; else prepare=true; fi ;;
@@ -89,3 +92,19 @@ fi
 args=()
 if command -v ccache >/dev/null; then args+=("CC=ccache ${CROSS_COMPILE}gcc"); fi
 make -s -j"$(nproc)" "${args[@]}" "${!targets[@]}"
+
+# The hardware simulators are external modules. Compile the objects without
+# linking a complete kernel or booting the emulator.
+if ((${#modules[@]})); then
+	make -s -j"$(nproc)" "${args[@]}" modules_prepare
+	mkdir "$build/sim"
+	for source in "${modules[@]}"; do
+		cp "$source" "$build/sim/"
+		name=${source##*/}
+		echo "obj-m += ${name%.c}.o" >> "$build/sim/Kbuild"
+	done
+	for source in "${modules[@]}"; do
+		name=${source##*/}
+		make -s "${args[@]}" M="$build/sim" "${name%.c}.o"
+	done
+fi

@@ -21,6 +21,7 @@ route() {
 route docs Documentation/arm64/qcom/monterey/README.md .github/README.md
 route ci .github/scripts/changes.sh .github/workflows/build.yml .github/actions/check/action.yml
 route kernel drivers/gpu/drm/msm/msm_drv.c arch/arm64/boot/dts/qcom/msm8998.dtsi
+route kernel tools/testing/overpressure/monterey/fan-sim.c tools/testing/overpressure/monterey/display/mock-dsi.c
 route tools tools/testing/overpressure/monterey/test-ipd.sh
 route 'kernel tools' include/uapi/linux/input.h
 route 'docs ci kernel tools' 'docs/space here.md' .github/layers sound/soc/qcom/foo.c tools/testing/overpressure/monterey/display/gpu-eyes.c

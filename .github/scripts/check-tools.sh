@@ -170,11 +170,12 @@ if ((${#python_files[@]})); then
 		echo "python3 is required for changed Monterey Python tools." >&2
 		exit 1
 	}
-	PYTHONPYCACHEPREFIX="$build/pycache" python3 -m py_compile "${python_files[@]}"
+	python3 -c 'import pathlib, sys; [compile(pathlib.Path(p).read_bytes(), p, "exec") for p in sys.argv[1:]]' \
+		"${python_files[@]}"
 fi
 if $run_calibration; then
 	echo "Running Monterey camera calibration unit tests."
-	PYTHONPYCACHEPREFIX="$build/pycache" python3 "$monterey/test-camera-calibration.py"
+	python3 "$monterey/test-camera-calibration.py"
 fi
 
 for source in "${c_sources[@]}"; do
@@ -184,7 +185,7 @@ for source in "${c_sources[@]}"; do
 	output=$build/$name
 	case $source in
 	"$monterey/display/mock-dsi.c"|"$monterey/fan-sim.c")
-		echo "Skipping kernel module $source (requires a configured full kernel build tree)."
+		# The kernel check builds these external modules.
 		;;
 	"$monterey/vulkan/draw.c")
 		# The Vulkan Makefile builds and runs this source in host-selftest below.
