@@ -503,8 +503,8 @@ def main():
         parser.error("Charging requires the standalone PVT charger board")
     if args.cameras and not args.sensors:
         parser.error("Cameras require SyncBoss")
-    if args.reader and (not args.pvt_sdc or args.panels or args.radios or args.audio):
-        parser.error("The system reader needs the standalone PVT board")
+    if args.reader and (args.panels or args.radios or args.audio):
+        parser.error("The system reader needs a standalone Samsung board")
     if args.sensors and not args.audio:
         parser.error("SyncBoss requires the audio test board")
     if args.audio and (not args.pvt_sdc or args.radios or (args.panels and not args.cameras)):

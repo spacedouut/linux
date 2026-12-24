@@ -153,6 +153,7 @@ dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-hp-envy-x2.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-lenovo-miix-630.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-mtp.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oculus-monterey.dtb
+dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oculus-monterey-pvt-b-sdc-reader.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oculus-monterey-pvt-sdc.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oculus-monterey-pvt-sdc-audio.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= msm8998-oculus-monterey-pvt-sdc-cameras.dtb
