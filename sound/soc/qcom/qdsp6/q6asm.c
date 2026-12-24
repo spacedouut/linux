@@ -1650,6 +1650,10 @@ static int q6asm_probe(struct apr_device *adev)
 	struct device *dev = &adev->dev;
 	struct q6asm *q6asm;
 
+	if (of_machine_is_compatible("qcom,msm8998") && !q6core_is_adsp_ready())
+		return dev_err_probe(dev, -EPROBE_DEFER,
+				     "ADSP is not ready\n");
+
 	q6asm = devm_kzalloc(dev, sizeof(*q6asm), GFP_KERNEL);
 	if (!q6asm)
 		return -ENOMEM;
