@@ -55,3 +55,29 @@ small, disposable ext4 partition under Linux 7.2. The diagnostic checked
 PID 1, the overlay and disk protection. The disk checksum stayed the same.
 A separate run stalled the service deliberately and the timer restarted
 the virtual machine.
+
+## Samsung PVT B result
+
+The first RAM image stalled at the logo and left no saved crash log.
+A storage-disabled 7.2 image then reached the USB console. The revised
+initramfs arms its return timer immediately, waits for the USB controller
+and starts the console before mounting the SteamOS partition.
+
+Two temporary boots ran the installed systemd 258.2-2-arch as PID 1 on
+Linux 7.2. The diagnostic checked that the disks stayed read-only and
+that the root filesystem was an overlay. Both runs returned to fastboot.
+They used a single diagnostic service, so the normal desktop and Steam
+session remain untested.
+
+On the first run the temporary home hid the Steam client library. The
+second exposed the installed library directories with read-only bind
+mounts. The virtual X server started. Linux reported an undefined
+instruction in `steamclient.so` while running `vrserver`. The instruction
+was `SWPA`, an Arm Large System Extensions (LSE) atomic swap. The
+[Quest 1 processor lacks LSE](https://github.com/nicolas-riera/Quest1-SteamOS/blob/56affaac41bd994e49b6fcfe2ac7040d9fc2b5c0/docs/steamvr-port.md#L78-L87).
+[Nicolas's 4.4 kernel emulates these operations](https://github.com/nicolas-riera/Quest1-SteamOS/blob/56affaac41bd994e49b6fcfe2ac7040d9fc2b5c0/kernel/lse_emul.c).
+This 7.2 kernel does not.
+
+Monado opened its socket but selected a simulated headset and then
+faulted. This reader image has neither the Android graphics services nor
+a live graphics or tracking device. No SteamVR frame reached the panels.

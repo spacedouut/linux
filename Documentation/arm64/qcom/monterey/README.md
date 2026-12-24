@@ -65,7 +65,7 @@ Both use processor ID `<319 0x20001>`. Choose the board using the revision, not 
 | Revision | Board ID | File | Evidence |
 |---|---|---|---|
 | Samsung PVT | `<8 0xe>` | [PVT](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-sdc.dts) | [Warm starts](pvt-sdc-boot.txt) and [cold start testing](pvt-sdc-cold-boot.txt) on the second headset |
-| Samsung PVT B | `<8 0xc>` | [PVT B](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey.dts) | 4.4 snapshot and offline checks only |
+| Samsung PVT B | `<8 0xc>` | [PVT B](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey.dts) | [Linux 7.2 and the installed SteamOS service manager](steamos.md#samsung-pvt-b-result) |
 
 The firmware leaves gaps in the RAM available to Linux. The board file reserves
 those ranges, including the 36 MiB splash screen at the address observed after
