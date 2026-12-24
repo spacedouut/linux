@@ -75,8 +75,9 @@ static int q6core_callback(struct apr_device *adev, const struct apr_resp_pkt *d
 
 	result = data->payload;
 	switch (hdr->opcode) {
-	case APR_BASIC_RSP_RESULT:{
-		result = data->payload;
+	case APR_BASIC_RSP_RESULT: {
+		if (data->payload_size < (int)sizeof(*result))
+			return -EINVAL;
 		switch (result->opcode) {
 		case AVCS_GET_VERSIONS:
 			if (result->status == ADSP_EUNSUPPORTED)
@@ -151,13 +152,14 @@ static int q6core_callback(struct apr_device *adev, const struct apr_resp_pkt *d
 static int q6core_get_fwk_versions(struct q6core *core)
 {
 	struct apr_device *adev = core->adev;
-	struct apr_pkt pkt;
+	struct apr_pkt pkt = {};
 	int rc;
 
 	pkt.hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
 				      APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
 	pkt.hdr.pkt_size = APR_HDR_SIZE;
 	pkt.hdr.opcode = AVCS_CMD_GET_FWK_VERSION;
+	core->resp_received = false;
 
 	rc = apr_send_pkt(adev, &pkt);
 	if (rc < 0)
@@ -181,13 +183,14 @@ static int q6core_get_fwk_versions(struct q6core *core)
 static int q6core_get_svc_versions(struct q6core *core)
 {
 	struct apr_device *adev = core->adev;
-	struct apr_pkt pkt;
+	struct apr_pkt pkt = {};
 	int rc;
 
 	pkt.hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
 				      APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
 	pkt.hdr.pkt_size = APR_HDR_SIZE;
 	pkt.hdr.opcode = AVCS_GET_VERSIONS;
+	core->resp_received = false;
 
 	rc = apr_send_pkt(adev, &pkt);
 	if (rc < 0)

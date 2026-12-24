@@ -184,7 +184,7 @@ for source in "${c_sources[@]}"; do
 	name=${name%.c}
 	output=$build/$name
 	case $source in
-	"$monterey/display/mock-dsi.c"|"$monterey/fan-sim.c")
+	"$monterey"/display/mock-*.c|"$monterey/fan-sim.c")
 		# The kernel check builds these external modules.
 		;;
 	"$monterey/vulkan/draw.c")
