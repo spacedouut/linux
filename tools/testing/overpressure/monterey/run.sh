@@ -34,3 +34,6 @@ if grep -qx CONFIG_MSM_GPUCC_8998=y "$1/.config" && [[ -n ${GPU_SYSROOT:-} ]]; t
 	grep -q '^Shader readback passed' "$work/console.log"
 	grep -q '^Stress shader passed' "$work/console.log"
 fi
+if [[ -n ${GPU_VULKAN:-} ]]; then
+	grep -q '^Monterey Vulkan readback passed' "$work/console.log"
+fi

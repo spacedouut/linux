@@ -4,6 +4,59 @@ The Adreno 540 on the Samsung PVT Quest now changes speed automatically
 from **180 to 710 MHz**. Linux runs the clock and voltage controls as soon
 as the graphics driver loads. The test image supplies the drawing program.
 
+## Vulkan
+
+The Samsung PVT Quest [rendered a **73 × 53 Vulkan picture**](pvt-sdc-vulkan.txt) on the Adreno
+540 under Linux 7.2. Two draws matched all 3,869 pixels, including alpha.
+The GPU went to sleep between runs. Changing one term in the fragment
+shader made the check fail on 2,915 pixels, exactly as on the host.
+Both good pictures also matched the host file byte for byte.
+
+The [drawing test](../../../../tools/testing/overpressure/monterey/vulkan/README.md)
+uses one triangle, a six-colour pattern and a copy back to CPU memory.
+The headset mode requires Qualcomm device `0x05040001`. QEMU exercises
+the same test separately with software rendering.
+
+### Which driver worked
+
+Mesa 26.0.3 stopped at device discovery. Turnip reported that the 540
+was unsupported. For the hardware test we loaded the headset's own
+Android Vulkan driver directly in a private RAM image. It reported
+Adreno 540 and Vulkan 1.1.128. The driver used its Android runtime,
+graphics allocator and shader compiler. The image also enabled the
+system DMA buffer heap. The final run used the usual Linux firmware
+pair listed [below](#build-the-test).
+
+A test adapter in userspace translated the Android driver's KGSL calls
+to the Linux MSM render device. It handled a single draw per process
+and kept all 21 buffers alive until the GPU finished. It checked both
+the completion signal and the GPU fault counter. During development the
+GPU reset and the signal still arrived. The fault check caught that.
+
+The cause was a mistake in the adapter's alignment code. Removing the
+start of a mapping moved the origin that [the MSM driver](../../../../drivers/gpu/drm/msm/msm_gem.c)
+uses to find each page. In one buffer the GPU looked 8 KiB past the
+commands. Keeping the full mapping and returning an aligned pointer
+inside it fixed the problem. The clean boot recorded zero GPU faults
+across the two passing draws and the deliberately incorrect picture.
+
+The hardware experiment used private files and a single-purpose adapter.
+It did not exercise the desktop Vulkan loader, a swapchain or SteamVR.
+No kernel driver changes were needed.
+
+### Sending the picture to both panels
+
+The CPU scaled the same verified picture into two 1440 × 1600 display
+buffers. Copying and scaling took 44.25 ms and 26.08 ms on this run.
+The program read back both buffers, enabled both outputs together and
+checked that each controller was using the expected buffer. Both counted
+**144 refreshes in 2.003 seconds**. Both switched off, the GPU went to
+sleep and the headset returned to fastboot with unchanged slot settings.
+
+This measures refreshes of a single still picture. Nobody checked the
+lenses during this run. A VR application will need to share buffers
+directly or use a faster way to present a fresh pair every 13.9 ms.
+
 ## Automatic speed and cooling
 
 On the [test33 RAM boot](pvt-sdc-gpu-speed.txt), occasional drawing ran at

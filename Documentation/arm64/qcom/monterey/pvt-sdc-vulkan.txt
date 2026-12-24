@@ -1,0 +1,44 @@
+Samsung PVT Quest 1, Linux 7.2.0-monterey-vk1+, RAM boot
+
+Mesa 26.0.3 with the Linux Vulkan loader
+Mesa exit 1
+TU: error: ../src/freedreno/vulkan/tu_device.cc:1606: device Turnip Adreno (TM) 540 is unsupported (VK_ERROR_INITIALIZATION_FAILED)
+
+Quest Vulkan driver using the private one-draw adapter
+Each suspended line is the GPU power state. wrong.spv changes column * 3 to column * 2.
+suspended
+pattern.frag.spv exit 0
+DRM queue 0 fence 1 signalled, status 1, 21 objects, faults 0 -> 0
+selected Vulkan device: Adreno (TM) 540 (vendor 0x5143, device 0x5040001, API 1.1.128)
+PASS: all 3869 pixels match the rendered 73x53 pattern
+suspended
+wrong.spv exit 1
+DRM queue 0 fence 1 signalled, status 1, 21 objects, faults 0 -> 0
+2915 of 3869 pixels did not match
+selected Vulkan device: Adreno (TM) 540 (vendor 0x5143, device 0x5040001, API 1.1.128)
+suspended
+pattern.frag.spv exit 0
+DRM queue 0 fence 1 signalled, status 1, 21 objects, faults 0 -> 0
+selected Vulkan device: Adreno (TM) 540 (vendor 0x5143, device 0x5040001, API 1.1.128)
+PASS: all 3869 pixels match the rendered 73x53 pattern
+suspended
+4c4fe5953b072679821c89418d43fda8bfbb08e38e38290fedf03f7915bbede9  first.rgba
+4c4fe5953b072679821c89418d43fda8bfbb08e38e38290fedf03f7915bbede9  last.rgba
+
+Software reference on the host
+4c4fe5953b072679821c89418d43fda8bfbb08e38e38290fedf03f7915bbede9  reference.rgba
+
+Presentation of the second correct frame
+4c4fe5953b072679821c89418d43fda8bfbb08e38e38290fedf03f7915bbede9  last.rgba
+Both screens set to 96/255
+Output 1 connector 36 CRTC 88 plane 40 clock 218655 kHz
+Output 2 connector 39 CRTC 90 plane 46 clock 218655 kHz
+Verified 1440x1600 framebuffer 93, CPU copy and scaling took 44250 us
+Verified 1440x1600 framebuffer 94, CPU copy and scaling took 26077 us
+CRTC 88 framebuffer 93 refreshed 144 times in 2003 ms
+CRTC 90 framebuffer 94 refreshed 144 times in 2003 ms
+Both panels are off
+Display exit 0
+disabled
+disabled
+suspended

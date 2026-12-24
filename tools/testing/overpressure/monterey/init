@@ -35,6 +35,17 @@ if [ -x /test-usb ]; then
 		GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=true \
 			gpu-eyes --simulate || fail "Mesa simulation"
 	fi
+	if [ -x /bin/vk-draw ]; then
+		export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+		set -- /usr/share/monterey/fullscreen.vert.spv /usr/share/monterey/pattern.frag.spv
+		if vk-draw "$@"; then
+			fail "software Vulkan passed the Quest GPU check"
+		fi
+		MESA_SHADER_CACHE_DISABLE=true vk-draw --host-selftest --save-rgba /tmp/frame.rgba "$@" ||
+			fail "Vulkan readback"
+		[ "$(wc -c < /tmp/frame.rgba)" -eq 15476 ] || fail "Vulkan frame size"
+		echo "Monterey Vulkan readback passed"
+	fi
 	if [ -x /bin/load-panels ] && load-panels; then
 		fail "headset panel setup ran on a virtual machine"
 	fi
