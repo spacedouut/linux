@@ -785,8 +785,9 @@ config CHARGER_MONTEREY
 	help
 	  Monitor the USB charger on an Oculus Quest 1 using the PMI8998
 	  fuel gauge and battery ID. Expose online state, charge status,
-	  USB input limit, charge current and voltage settings.
-	  The module is called monterey_charger.
+	  USB input limit, charge current and voltage settings. With manage=1
+	  the driver takes control and initially inhibits charging. The normal
+	  setting leaves charging to firmware. The module is monterey_charger.
 
 config CHARGER_PM8916_LBC
 	tristate "Qualcomm PM8916 Linear Battery Charger support"

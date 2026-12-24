@@ -19,6 +19,11 @@ check_archive_file()
 }
 
 ramdisk="$1/monterey.cpio.gz"
+if [[ $2 == pvt-sdc-charging || $2 == pvt-sdc-audio ]] &&
+   gzip -dc "$ramdisk" | cpio -it --quiet | grep -x test-usb; then
+	echo "Refusing QEMU archive on the headset" >&2
+	exit 1
+fi
 case "$2" in
 	pvt-sdc) dtb="$dtb-pvt-sdc.dtb"; args=(--pvt-sdc) ;;
 	pvt-sdc-charging)
