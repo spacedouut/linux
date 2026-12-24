@@ -10,13 +10,15 @@ name: Layers
 
 on:
   push:
-    branches: ["*/[0-9]*"]
+    # Valve starts Layers explicitly. Monterey has no downstream branch.
+    branches: [common/7.2, msm8998/7.2]
   workflow_dispatch:
     inputs:
       from:
-        description: "the branch whose commits move up (valve/7.2, common/7.2, ...)"
+        description: "The branch whose commits move up"
         required: true
-        type: string
+        type: choice
+        options: [valve/7.2, common/7.2, msm8998/7.2]
 
 permissions:
   contents: read

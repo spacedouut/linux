@@ -45,4 +45,4 @@ else
 fi
 # A push by the workflow's token starts no workflow: the Layers workflow is started by hand, from the
 # default branch (valve/7.2's own tree has no workflows).
-gh workflow run layers.yml --repo "$repo" --ref "${GITHUB_REF_NAME:-phoenix/7.2}" -f from="$BASE"
+gh workflow run layers.yml --repo "$repo" -f from="$BASE"
