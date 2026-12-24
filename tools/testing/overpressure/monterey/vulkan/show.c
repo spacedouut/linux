@@ -114,9 +114,9 @@ static int read_active(struct eye *eye, uint64_t *sequence)
 /* Keep errors recoverable until both panels have been switched off. */
 static int measure(struct eye eyes[2])
 {
-	uint64_t start[2], finish;
+	uint64_t start[2], finish, count[2];
 	struct timespec begin, end;
-	int failed = 0;
+	long long ms;
 
 	for (int i = 0; i < 2; i++) {
 		/* Keep vblank interrupts enabled past the end of the measurement. */
@@ -138,20 +138,21 @@ static int measure(struct eye eyes[2])
 			return 1;
 	if (sleep(2) || clock_gettime(CLOCK_MONOTONIC, &end))
 		return 1;
+	ms = (end.tv_sec - begin.tv_sec) * 1000 +
+		(end.tv_nsec - begin.tv_nsec) / 1000000;
+	if (ms < 1990 || ms > 2100)
+		return 1;
 	for (int i = 0; i < 2; i++) {
-		long long ms = (end.tv_sec - begin.tv_sec) * 1000 +
-			(end.tv_nsec - begin.tv_nsec) / 1000000;
-		unsigned long long count;
-
 		if (read_active(&eyes[i], &finish) || finish < start[i])
 			return 1;
-		count = finish - start[i];
+		count[i] = finish - start[i];
 		printf("CRTC %u framebuffer %u refreshed %llu times in %lld ms\n",
-		       eyes[i].crtc, eyes[i].fb, count, ms);
-		if (ms < 1990 || ms > 2100 || count < 140 || count > 150)
-			failed = 1;
+		       eyes[i].crtc, eyes[i].fb, (unsigned long long)count[i], ms);
+		if (count[i] < (70ULL * ms + 999) / 1000 || count[i] > 74ULL * ms / 1000)
+			return 1;
 	}
-	return failed;
+	/* Consecutive reads can straddle one refresh. */
+	return count[0] > count[1] + 1 || count[1] > count[0] + 1;
 }
 
 int main(int argc, char **argv)
