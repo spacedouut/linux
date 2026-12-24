@@ -145,8 +145,16 @@ def check_cameras(reference, board, enabled):
         for limit in ("min", "max"):
             if board.getprop(reg, f"regulator-{limit}-microvolt").as_uint32() != uv:
                 sys.exit(f"Incorrect {rail} voltage")
-        if rail == "l14" and prop(board, reg, "regulator-always-on") != b"":
-            sys.exit("Keep the boot display supply on")
+        if rail in ("l14", "l22") and prop(board, reg, "regulator-allow-set-load") != b"":
+            sys.exit(f"Missing load control for {rail}")
+        if rail == "l14":
+            old = reference.path_offset("/soc/qcom,cci@ca0c000/oculus,camera@0")
+            shared = reference.node_offset_by_phandle(
+                reference.getprop(old, "cam_vdig-supply").as_uint32())
+            load = reference.getprop(shared, "qcom,proxy-consumer-current")
+            if (prop(board, reg, "regulator-always-on") != b""
+                    or prop(board, reg, "regulator-system-load") != load):
+                sys.exit("Keep the boot display supply and its load request on")
     print("All four camera clocks, input pins and supplies match Monterey")
 
 

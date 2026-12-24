@@ -56,7 +56,11 @@
 		vreg_l14a_1p88: l14 {
 			regulator-min-microvolt = <1880000>;
 			regulator-max-microvolt = <1880000>;
-			/* The bootloader still drives both OLEDs from this rail. */
+			/*
+			 * This image leaves the bootloader driving both OLEDs.
+			 * Keep its 4.4 proxy load when the cameras release L14.
+			 */
+			regulator-system-load = <32000>;
 			regulator-always-on;
 			regulator-allow-set-load;
 		};
