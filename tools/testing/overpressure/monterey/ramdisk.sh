@@ -54,6 +54,9 @@ if grep -qx CONFIG_SND_SOC_MONTEREY=m "$out/.config" && [[ ${3-} != --qemu ]]; t
 		done
 	fi
 	if grep -qx CONFIG_OCULUS_SYNCBOSS=m "$out/.config"; then
+		"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" --sysroot="$root" -B"$lib/" \
+			-I"$root/usr/include/aarch64-linux-gnu" -I"$root/usr/include" \
+			-Os -Wall -Werror -s -static "$here/test-touch.c" -o "$work/test-touch"
 		kernel=$(realpath "$here/../../../..")
 		mkdir -p "$work/include/linux/iio"
 		cp "$kernel"/include/uapi/linux/iio/{events,types}.h "$work/include/linux/iio/"
@@ -205,6 +208,7 @@ EOF_LIST
 		module=$out/drivers/iio/imu/oculus-syncboss.ko
 		echo "file /oculus-syncboss.ko $module 0644 0 0"
 		if [[ ${3-} != --qemu ]]; then
+			echo "file /bin/test-touch $work/test-touch 0755 0 0"
 			echo "file /bin/iio_event_monitor $work/iio_event_monitor 0755 0 0"
 			cal=$(realpath "${PROX_CAL:?Set PROX_CAL to the target calibration directory}")
 			for key in CAL_VERSION THDH THDL CANC; do
