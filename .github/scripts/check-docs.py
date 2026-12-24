@@ -218,7 +218,9 @@ def tracked_paths(paths):
         return set()
     if result.returncode != 0:
         return set()
-    return {os.fsdecode(path) for path in result.stdout.split(b"\0") if path}
+    tracked = {os.fsdecode(path) for path in result.stdout.split(b"\0") if path}
+    # A literal directory pathspec returns the files beneath that directory.
+    return tracked | {str(parent) for path in tracked for parent in Path(path).parents}
 
 
 def main(arguments):
