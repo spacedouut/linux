@@ -3,9 +3,9 @@
 **overpressure/linux** is Valve's Steam Frame kernel (`linux-valve` 7.2) with the
 [overpressure](https://github.com/overpressure/overpressure) project's changes for other standalone VR headsets, one
 branch per layer: `valve/7.2` (Valve's own history, untouched) -> `common/7.2` (fixes any headset can meet, and the
-CI in `.github/`) -> `sm8250/7.2` (the Snapdragon XR2) -> `phoenix/7.2` (the PICO 4, the default branch) and
-`hollywood/7.2` (the Meta Quest 2). The Snapdragon 835 path runs from
-`common/7.2` through `msm8998/7.2` to `monterey/7.2` (Meta Quest 1). A headset's release is an annotated tag `<headset>/7.2-N`, which the headset's
+CI in `.github/`) -> `sm8250/7.2` (the Snapdragon XR2) -> `phoenix/7.2` (the PICO 4, upstream’s default branch) and
+`hollywood/7.2` (the Meta Quest 2). This fork keeps those XR2 branches as references. Its active Snapdragon 835 path runs from
+`common/7.2` through `msm8998/7.2` to `monterey/7.2` (Meta Quest 1, the default branch here). A headset's release is an annotated tag `<headset>/7.2-N`, which the headset's
 repository pins. This repository's own README is [.github/README.md](.github/README.md); `README` at the root is the
 kernel's.
 
@@ -18,7 +18,7 @@ The tree is large: clone one branch, without blobs, and check out only what you 
 (`git clone --filter=blob:none --single-branch --branch <layer>/7.2 https://github.com/overpressure/linux`).
 A kernel is built with overpressure's tooling in its build container, by the headset's `kernel.json`, from a
 checkout of overpressure with the headset in `devices/<codename>/` and this tree in `out/linux`, as
-[the Build workflow](.github/workflows/build.yml) does:
+[the Full kernel workflow](.github/workflows/full.yml) does:
 
 ```sh
 uv run python -m overpressure container run -- \
@@ -34,9 +34,9 @@ and how they are tested on the headset: phoenix's
 ## Layout
 
 - `.github/layers`: each branch and the branch it takes its changes from.
-- `.github/workflows/`: `valve.yml` (Mondays: `valve/7.2` forward to Valve's newest commit), `layers.yml` (opens
-  the merge pull requests up the layers), `build.yml` (builds each headset's kernel, lints, releases tags; its `ci`
-  is the required check). `.github/scripts/`: their shell scripts.
+- `.github/workflows/` contains the manual import from upstream (`valve.yml`), layer pull requests
+  (`layers.yml`), the required `ci` check (`build.yml`) and manual or release builds (`full.yml`).
+  The shared checks live in `.github/actions/check/` and `.github/scripts/`.
 - Everything else is the kernel ([branches](.github/README.md#branches), [workflows](.github/README.md#workflows)).
 
 ## Hard rules
