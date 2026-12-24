@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+&rpm_requests {
+	regulators-0 {
+		vdd_l26-supply = <&vreg_s3a>;
+
+		vreg_l20a: l20 {
+			regulator-min-microvolt = <2960000>;
+			regulator-max-microvolt = <2960000>;
+			regulator-allow-set-load;
+		};
+
+		vreg_l26a: l26 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-allow-set-load;
+		};
+	};
+};
+
+&ufshc {
+	vcc-supply = <&vreg_l20a>;
+	vccq-supply = <&vreg_l26a>;
+	vccq2-supply = <&vreg_s4a>;
+	vdd-hba-supply = <&vreg_l26a>;
+	vcc-max-microamp = <750000>;
+	vccq-max-microamp = <560000>;
+	vccq2-max-microamp = <750000>;
+	status = "okay";
+};
+
+&ufsphy {
+	vdda-phy-supply = <&vreg_l1a_0p875>;
+	vdda-pll-supply = <&vreg_l2a_1p2>;
+	status = "okay";
+};

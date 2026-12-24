@@ -43,6 +43,9 @@ The [head rotation test](peripherals.md#head-rotation) uses that same
 buffer to show distant dots while the wearer looks around.
 The [lens slider test](peripherals.md#lens-spacing-ipd) reads voltage and uses optional factory calibration.
 The [camera test](cameras.md) streams all four tracking cameras together.
+The [SteamOS boot test](steamos.md) uses the Samsung PVT B storage reader.
+See [thermal protection](thermal.md) for the fan, processor and power chips.
+The [sleep test](sleep.md) checks timed and power-button wake.
 
 The standard test runs from memory and starts a command prompt over a USB cable.
 It leaves the native display driver and internal storage disabled.
@@ -62,7 +65,7 @@ Both use processor ID `<319 0x20001>`. Choose the board using the revision, not 
 | Revision | Board ID | File | Evidence |
 |---|---|---|---|
 | Samsung PVT | `<8 0xe>` | [PVT](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-sdc.dts) | [Warm starts](pvt-sdc-boot.txt) and [cold start testing](pvt-sdc-cold-boot.txt) on the second headset |
-| Samsung PVT B | `<8 0xc>` | [PVT B](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey.dts) | 4.4 snapshot and offline checks only |
+| Samsung PVT B | `<8 0xc>` | [PVT B](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey.dts) | [Linux 7.2 and the installed SteamOS service manager](steamos.md#samsung-pvt-b-result) |
 
 The firmware leaves gaps in the RAM available to Linux. The board file reserves
 those ranges, including the 36 MiB splash screen at the address observed after
