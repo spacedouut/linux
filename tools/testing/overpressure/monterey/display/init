@@ -36,7 +36,55 @@ expect()
 	echo "PASS $2"
 }
 
+for rail in /sys/class/regulator/regulator.*; do
+	case "$(cat "$rail/name")" in
+	vdd) vdd=$rail/requested_microamps ;;
+	camera-analog) analog=$rail/requested_microamps ;;
+	esac
+done
+
+phase=/sys/module/mock_cameras/parameters/phase
+wait_for_phase()
+{
+	for _ in $(seq 1 100); do
+		if [ -r "$phase" ] && [ "$(cat "$phase")" = "$1" ]; then
+			return
+		fi
+		sleep 0.05
+	done
+	echo "Timed out waiting for camera phase $1"
+	dmesg | tail -30
+	exit 1
+}
+
+check_cameras()
+{
+	insmod /mock-cameras.ko reject_id="$1" &
+	pid=$!
+	wait_for_phase 1
+	test "$(cat "$analog")" = 320000
+	test "$(cat "$vdd")" = 484000
+	expect 01111111 "both panels stay on during camera discovery"
+	echo 2 > "$phase"
+	wait_for_phase 3
+	test "$(cat "$analog")" = 0
+	test "$(cat "$vdd")" = 64000
+	expect 01111111 "camera power released before the hub receives command 41"
+	echo 4 > "$phase"
+	wait "$pid"
+	if [ "$1" = 0 ]; then
+		test -L camera-array/driver
+	else
+		test ! -L camera-array/driver
+	fi
+	test "$(cat "$analog")" = 0
+	test "$(cat "$vdd")" = 64000
+	expect 01111111 "camera release preserves both display requests"
+	rmmod mock_cameras
+}
+
 expect 10000000 "cold state"
+test "$(cat "$vdd")" = 0
 for bl in "$bl_left" "$bl_right"; do
 	test "$(cat "$bl/max_brightness")" = 255
 	test "$(cat "$bl/brightness")" = 255
@@ -54,8 +102,12 @@ if echo fault > "$right/state" 2>/dev/null; then
 	exit 1
 fi
 expect 01111011 "right startup failed without disturbing left"
+test "$(cat "$vdd")" = 32000
 echo on > "$right/state"
 expect 01111111 "both on after retry"
+test "$(cat "$vdd")" = 64000
+check_cameras 0
+check_cameras 1
 echo 1 > "$bl_left/brightness"
 test "$(cat "$bl_right/brightness")" = 255
 echo 0 > "$bl_left/brightness"
@@ -76,8 +128,10 @@ sha256sum /left.rgb /right.rgb
 
 echo off > "$left/state"
 expect 01110111 "right stays on"
+test "$(cat "$vdd")" = 32000
 echo off > "$right/state"
 expect 10000000 "last panel off"
+test "$(cat "$vdd")" = 0
 if set-brightness 256 2>/dev/null; then exit 1; fi
 echo 128 > "$bl_left/brightness"
 expect 10000000 "brightness while off leaves power off"

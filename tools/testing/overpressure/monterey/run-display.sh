@@ -12,11 +12,13 @@ here=$(dirname "$(realpath "$0")")
 root=$(realpath "$here/../../../..")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for option in GPIO_SIM DRM_PANEL_SAMSUNG_LIGHTMAN DRM_VIRTIO_GPU VIRTIO_MMIO; do
+for option in GPIO_SIM DRM_PANEL_SAMSUNG_LIGHTMAN DRM_VIRTIO_GPU VIRTIO_MMIO \
+	V4L2_ASYNC VIDEO_V4L2_SUBDEV_API; do
 	grep -qx "CONFIG_$option=y" "$out/.config" || { echo "Need CONFIG_$option=y"; exit 1; }
 done
 
-cp "$here/display/"{Makefile,mock-dsi.c} "$work"
+cp "$here/display/"{Makefile,mock-dsi.c,mock-syncboss.c} "$work"
+cp "$root/drivers/media/platform/oculus/monterey-cameras.c" "$work"
 make -C "$out" M="$work" W=1 modules
 "${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" -Os -static -nostdlib -no-pie -s \
 	-Wall -Werror -fno-asynchronous-unwind-tables -fno-stack-protector \
@@ -43,6 +45,7 @@ slink /bin/sh busybox 0777 0 0
 file /init $here/display/init 0755 0 0
 file /scanout $work/scanout 0755 0 0
 file /mock-dsi.ko $work/mock-dsi.ko 0644 0 0
+file /mock-cameras.ko $work/mock-cameras.ko 0644 0 0
 EOF_LIST
 
 timeout 60 "$here/display/capture.py" "$out" "$work" qemu-system-aarch64 "${args[@]}" \
