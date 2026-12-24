@@ -11,6 +11,32 @@ The [4.4 capture](live-fdt.dts) came from a [PVT B](https://github.com/facebooki
 The 4.4 driver bindings confirm which drivers attached on PVT B. The
 7.2 results below apply to Samsung PVT only.
 
+## Status and camera lights
+
+The light beside Power is a multicolour status LED. It starts off.
+Linux exposes it as `rgb:status` and leaves the choice of colour to
+userspace. On Samsung PVT, the channels are blue, green, red in that
+order and the maximum brightness is 511. To show red for two seconds
+on the RAM image, first check the order and range.
+
+```sh
+led=/sys/class/leds/rgb:status
+cat "$led/multi_index" "$led/max_brightness"
+echo "0 0 511" > "$led/multi_intensity"
+echo 140 > "$led/brightness"
+sleep 2
+echo 0 > "$led/brightness"
+```
+
+The side light cycled through red, green, blue and white while the
+front light stayed dark. The fan kept running throughout.
+
+On a separate [camera test](cameras.md) boot, the white front light
+came on during each four-second burst and went dark in the gap.
+No separate light command was needed. All four cameras delivered frames
+both times. The first burst matched 237 sets of four frames. The second
+matched only one set and left 946 frames unmatched.
+
 ## Lens spacing (IPD)
 
 The slider changes the distance between the lens centres. It cannot
