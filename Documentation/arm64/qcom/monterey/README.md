@@ -22,7 +22,7 @@ boards to Linux drivers, firmware requirements and first hardware tests.
 
 The first USB and cold start logs are from `monterey-test1`. The current
 configuration builds `monterey-test41` with [volume button support](peripherals.md#volume-buttons).
-The separate [test42 audio image](peripherals.md#speaker-ram-test) plays stereo sound
+The separate [test42 audio image](peripherals.md#audio-ram-test) plays stereo sound
 on the Samsung PVT speakers. Linux
 controls [CPU speed](cpu-speed.md) and [fan speed](fan.md) from boot.
 [Two RAM boots](pvt-sdc-kernel-cooling.txt) used no startup scripts for either.
