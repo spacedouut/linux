@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* PVT B with the Quest audio DSP available for tracking. */
+#include "msm8998-oculus-monterey-pvt-b-sdc-vr-gpu.dts"
+
+&lpass_q6_smmu {
+	status = "okay";
+};
+
+&remoteproc_adsp {
+	firmware-name = "qcom/monterey/adsp.mdt";
+	status = "okay";
+
+	glink-edge {
+		fastrpc {
+			compatible = "qcom,fastrpc";
+			qcom,glink-channels = "fastrpcglink-apps-dsp";
+			label = "adsp";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			/*
+			 * The 4.4 driver tags each address with the IOMMU
+			 * stream ID. Keep its session order and leave the
+			 * secure memory context (2) out of the pool.
+			 */
+			compute-cb@8 {
+				compatible = "qcom,fastrpc-compute-cb";
+				reg = <8>;
+				iommus = <&lpass_q6_smmu 8>;
+				dma-coherent;
+			};
+
+			compute-cb@9 {
+				compatible = "qcom,fastrpc-compute-cb";
+				reg = <9>;
+				iommus = <&lpass_q6_smmu 9>;
+				dma-coherent;
+			};
+
+			compute-cb@a {
+				compatible = "qcom,fastrpc-compute-cb";
+				reg = <10>;
+				iommus = <&lpass_q6_smmu 10>;
+				dma-coherent;
+			};
+
+			compute-cb@b {
+				compatible = "qcom,fastrpc-compute-cb";
+				reg = <11>;
+				iommus = <&lpass_q6_smmu 11>;
+				dma-coherent;
+			};
+
+			compute-cb@5 {
+				compatible = "qcom,fastrpc-compute-cb";
+				reg = <5>;
+				iommus = <&lpass_q6_smmu 5>;
+				dma-coherent;
+			};
+
+			compute-cb@6 {
+				compatible = "qcom,fastrpc-compute-cb";
+				reg = <6>;
+				iommus = <&lpass_q6_smmu 6>;
+				dma-coherent;
+			};
+
+			compute-cb@7 {
+				compatible = "qcom,fastrpc-compute-cb";
+				reg = <7>;
+				iommus = <&lpass_q6_smmu 7>;
+				dma-coherent;
+			};
+		};
+	};
+};
