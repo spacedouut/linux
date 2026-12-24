@@ -40,7 +40,7 @@ static inline int syncboss_touch_decode(const u8 *data, size_t len,
 	if (!data || !report)
 		return -EINVAL;
 	*report = decoded;
-	if (len < SYNCBOSS_TOUCH_CHUNK_OFFSET)
+	if (len < SYNCBOSS_TOUCH_CHUNK_OFFSET || len > SYNCBOSS_TOUCH_HEADER_SIZE + 52)
 		return -EMSGSIZE;
 
 	if (data[SYNCBOSS_TOUCH_INPUT_OFFSET] != SYNCBOSS_TOUCH_INPUT_TYPE ||

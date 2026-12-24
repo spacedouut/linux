@@ -456,7 +456,8 @@ static int syncboss_touch_open(struct input_dev *input)
 	if (!sb->touch_users) {
 		ret = syncboss_touch_beacon(sb, true);
 		if (ret) {
-			syncboss_touch_beacon(sb, false);
+			if (syncboss_touch_beacon(sb, false))
+				dev_warn(&sb->spi->dev, "Touch radio state unknown after start failure\n");
 			return ret;
 		}
 	}
