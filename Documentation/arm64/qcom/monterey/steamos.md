@@ -42,6 +42,16 @@ make -j4 Image.gz modules "qcom/$board"
 "$t/check-board.py" --pvt-b-vr "$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/$board"
 ```
 
+To use the Adreno 540, build the GPU variant as well. It shares the GPU
+power and cooling settings with the Samsung PVT board. Supply the
+[GPU firmware](gpu.md#build-the-test) before opening the render device.
+
+```sh
+board=msm8998-oculus-monterey-pvt-b-sdc-vr-gpu.dtb
+make "qcom/$board"
+"$t/check-board.py" --pvt-b-vr --gpu "$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/$board"
+```
+
 This builds the kernel and modules. The RAM launcher and the OpenVR
 driver used below are separate userspace test programs.
 

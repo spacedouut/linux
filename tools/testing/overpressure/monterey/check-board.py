@@ -508,7 +508,7 @@ def main():
                         help="expect Samsung PVT B with storage, panels and SyncBoss")
     args = parser.parse_args()
     if args.pvt_b_vr and any(value for key, value in vars(args).items()
-                             if key not in ("pvt_b_vr", "dtb")):
+                             if key not in ("pvt_b_vr", "dtb", "gpu")):
         parser.error("--pvt-b-vr selects a complete board")
     if args.charging and (not args.pvt_sdc or args.audio or args.panels or args.radios or args.reader):
         parser.error("Charging requires the standalone PVT charger board")
@@ -522,8 +522,8 @@ def main():
         parser.error("Audio needs the PVT audio, sensor or camera board")
     if args.radios and (not args.pvt_sdc or args.panels):
         parser.error("Radio tests require the standalone --pvt-sdc board")
-    if args.gpu and not args.panels:
-        parser.error("GPU tests require --panels")
+    if args.gpu and not (args.panels or args.pvt_b_vr):
+        parser.error("GPU tests require --panels or --pvt-b-vr")
     if args.panels and not args.pvt_sdc:
         parser.error("Native panel tests require --pvt-sdc")
     if args.pvt_b_vr:
