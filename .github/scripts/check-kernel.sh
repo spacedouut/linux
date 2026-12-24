@@ -4,7 +4,14 @@
 set -euo pipefail
 export ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-}
 command -v "${CROSS_COMPILE}gcc" >/dev/null || { echo "missing ${CROSS_COMPILE}gcc" >&2; exit 1; }
-build=$(mktemp -d)
+# ccache sees the output directory in compiler paths. Use the same name
+# across isolated runner jobs, and a private directory for local checks.
+if [[ -n ${RUNNER_TEMP:-} ]]; then
+	build=$RUNNER_TEMP/arm64-check
+	mkdir -- "$build"
+else
+	build=$(mktemp -d)
+fi
 trap 'rm -rf -- "$build"' EXIT
 export KBUILD_OUTPUT=$build
 declare -A targets=()

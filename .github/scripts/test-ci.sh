@@ -25,6 +25,23 @@ route tools tools/testing/overpressure/monterey/test-ipd.sh
 route 'kernel tools' include/uapi/linux/input.h
 route 'docs ci kernel tools' 'docs/space here.md' .github/layers sound/soc/qcom/foo.c tools/testing/overpressure/monterey/display/gpu-eyes.c
 
+# A board variant can include another board which includes a common .dtsi.
+# Exercise real dependency discovery with a Makefile that records its targets.
+(
+	checker=$PWD/$scripts/check-kernel.sh
+	cd "$scratch"
+	dts=arch/arm64/boot/dts/qcom
+	mkdir -p "$dts" drivers/clock
+	touch "$dts/shared.dtsi" "$dts/msm8998-other.dts"
+	echo '#include "shared.dtsi"' > "$dts/msm8998-base.dts"
+	echo '#include "msm8998-base.dts"' > "$dts/msm8998-variant.dts"
+	echo '#include "clock.h"' > drivers/clock/clock.c
+	printf '%%:\n\t@echo "$@" >> built\n' > Makefile
+	ln -s "$(command -v gcc)" test-gcc
+	MAKEFLAGS=-r CROSS_COMPILE="$scratch/test-" "$checker" "$dts/shared.dtsi" drivers/clock/clock.h
+	diff -u <(printf '%s\n' defconfig drivers/clock/clock.o qcom/msm8998-{base,variant}.dtb) <(LC_ALL=C sort built)
+)
+
 # A sparse doc checkout can link to files and directories outside the cone.
 (
 	checker=$PWD/$scripts/check-docs.py
