@@ -28,10 +28,43 @@
 	vdd: regulator-vdd {
 		compatible = "regulator-fixed";
 		regulator-name = "vdd";
+		regulator-allow-set-load;
 		regulator-min-microvolt = <1880000>;
 		regulator-max-microvolt = <1880000>;
 		enable-active-high;
 		gpio = <&pins 8 GPIO_ACTIVE_HIGH>;
+	};
+
+	cam_io: regulator-camera-io {
+		compatible = "regulator-fixed";
+		regulator-name = "camera-io";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+	};
+
+	cam_analog: regulator-camera-analog {
+		compatible = "regulator-fixed";
+		regulator-name = "camera-analog";
+		regulator-allow-set-load;
+		regulator-min-microvolt = <2864000>;
+		regulator-max-microvolt = <2864000>;
+	};
+
+	mclk: camera-clock {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+	};
+
+	camera-array {
+		compatible = "oculus,monterey-cameras";
+		clocks = <&mclk>, <&mclk>, <&mclk>, <&mclk>,
+			 <&mclk>, <&mclk>, <&mclk>, <&mclk>;
+		clock-names = "mclk0", "mclk1", "mclk2", "mclk3",
+			      "mclk0-src", "mclk1-src", "mclk2-src", "mclk3-src";
+		dovdd-supply = <&cam_io>;
+		avdd-supply = <&cam_analog>;
+		dvdd-supply = <&vdd>;
 	};
 
 	avdd: regulator-avdd {

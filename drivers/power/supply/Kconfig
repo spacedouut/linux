@@ -779,6 +779,16 @@ config BATTERY_QCOM_PMI8998_FG
 	  leaves the battery profile and charger configuration untouched.
 	  The module is called qcom_pmi8998_fg.
 
+config CHARGER_MONTEREY
+	tristate "Oculus Quest 1 PMI8998 charger"
+	depends on BATTERY_QCOM_PMI8998_FG && QCOM_SPMI_RRADC
+	help
+	  Monitor the USB charger on an Oculus Quest 1 using the PMI8998
+	  fuel gauge and battery ID. Expose online state, charge status,
+	  USB input limit, charge current and voltage settings. With manage=1
+	  the driver takes control and initially inhibits charging. The normal
+	  setting leaves charging to firmware. The module is monterey_charger.
+
 config CHARGER_PM8916_LBC
 	tristate "Qualcomm PM8916 Linear Battery Charger support"
 	depends on MFD_SPMI_PMIC || COMPILE_TEST

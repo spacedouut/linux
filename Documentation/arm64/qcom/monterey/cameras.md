@@ -15,8 +15,14 @@ type and length. Unsolicited sensor readings still go to IIO.
 
 The [camera driver](../../../../drivers/media/platform/oculus/monterey-cameras.c)
 asks which cameras are present, checks the chip ID on each channel,
-then releases the cameras and turns off their clocks. The power line
-shared with the screens stays on. Loading the driver never starts video.
+then stops the camera clocks and releases the camera power requests
+before sending command 41 to the hub. Loading the driver never starts
+video. It does briefly power all four sensors.
+
+For each sensor Linux enables I/O, analog and digital power in that order.
+It sets the clock source to 24 MHz, enables it, waits 1–2 ms, enables the
+output and waits another 1–2 ms. It repeats this for each of the four
+sensors. The camera driver never resets the screens or changes brightness.
 
 Two details matter when repeating this work.
 
@@ -31,6 +37,49 @@ Two details matter when repeating this work.
   lower requests, starting the cameras made even the chip IDs read as zero.
   A fresh RAM boot restored detection.
 
+## Shared power and the first boot
+
+The old test47 camera image left the bootloader driving the screens.
+During a later test the right eye showed a pink band and the left showed
+a white one. The bands grew brighter. The boot menu and Horizon still
+displayed normally. The logs do not establish when the fault started or
+what caused it. Retire that image.
+
+Use the combined `pvt-sdc-vision` board for testing. Its startup script
+loads the native display driver and asks Linux to check both outputs
+together without showing a picture. If that fails, `load-cameras` stops.
+The [display handoff](samsung-display.md#why-the-order-matters) still
+differs from 4.4. The check alone cannot confirm that the lenses are dark.
+
+The screens and cameras share L14, a 1.88 V supply. Each active screen
+requests 32 mA and each active camera requests 105 mA. With both screens
+on, starting all four cameras takes the request from 64 to 484 mA.
+Releasing them leaves 64 mA. After both panels have completed a normal
+shutdown their contribution is zero. A dark panel can still have power.
+The separate camera-only board reserves 32 mA for the boot display for
+as long as Linux leaves it in the bootloader's hands. The combined board
+counts each active panel directly, without that extra fixed request.
+
+On test49, two 30-second RAM boots left both lenses dark and returned
+to fastboot. The first stopped before camera discovery because the kernel
+suppressed part of the console log. On the second, the display check ran
+over USB and all four sensor IDs passed. We did not start video. Linux
+reported L14 enabled with no requested load before discovery and disabled
+afterwards. The other three display supplies still reported enabled.
+
+Test50 claims the inherited panel supplies before the first picture.
+The combined RAM image requires L14 to be enabled with a 64 mA request
+before marking the display ready. Check `/display-ready` instead of relying
+on every message reaching the kernel log.
+
+On the Samsung PVT headset, test50 reported both outputs disabled and
+L14 enabled with 64 mA requested before discovery, immediately after all
+four sensor IDs passed and again two seconds later. L22 was off at each
+check. The display check passed over USB. The timed image returned to
+fastboot with the same boot slot and retry counts. These snapshots
+confirm the requests around discovery. They cannot tell us what the
+voltage did between samples or explain the earlier bright bands.
+
 ## Take a photo
 
 Follow the [sensor test setup](peripherals.md#sensor-ram-test), including
@@ -40,18 +89,26 @@ This image keeps internal storage disabled.
 
 ```sh
 grep -hv '^CONFIG_LOCALVERSION=' arch/arm64/configs/monterey.config \
-    "$testdir/audio.config" "$testdir/sensors.config" > "$KBUILD_OUTPUT/fragment"
+    "$testdir/audio.config" "$testdir/sensors.config" "$testdir/panels.config" |
+    awk '!seen[$0]++' > "$KBUILD_OUTPUT/fragment"
 cat "$testdir/cameras.config" >> "$KBUILD_OUTPUT/fragment"
 make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/fragment" alldefconfig
-make -j4 Image.gz modules qcom/msm8998-oculus-monterey-pvt-sdc-cameras.dtb
+make -j4 Image.gz modules qcom/msm8998-oculus-monterey-pvt-sdc-vision.dtb
 "$testdir/run.sh" "$KBUILD_OUTPUT" "$busybox"
 "$testdir/ramdisk.sh" "$KBUILD_OUTPUT" "$busybox" > "$KBUILD_OUTPUT/monterey.cpio.gz"
-"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-cameras "$KBUILD_OUTPUT/cameras.img"
+"$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-vision "$KBUILD_OUTPUT/vision.img"
 ```
 
-Use `fastboot boot` with the resulting image. At the USB prompt on a
-fresh boot, run the following commands. Loading the drivers and checking
-the format without a filename will leave the cameras idle.
+For a first supervised check, set `MONTEREY_TIMED_RETURN=1` on the
+`boot-image.sh` command and use a separate output filename. That image
+requests a return to fastboot 30 seconds after the startup script begins
+display setup. It needs a running kernel. A kernel hang can prevent the
+return. Use `fastboot boot` and keep the headset off your head. Check that
+the screens go dark and that `test -f /display-ready` succeeds before
+running `load-cameras`. Stop if either screen brightens unexpectedly.
+
+For capture, use the untimed image on a fresh boot. Loading the drivers
+and checking the format without a filename leaves the cameras idle.
 
 ```sh
 load-cameras
@@ -108,7 +165,7 @@ except for register addresses, chip IDs and the camera mask.
 | Set timing | Send 3 with setting 137 and a little-endian 32-bit period of 33,333 µs. Send 3 with setting 141 and value 1 for frame tags. |
 | Start together | Send 44 with count 4. After 60 ms, register `0x0100` read 1 on all four sensors. |
 | Stop together | Send 45 with count 4. After 40 ms, the same register read 0 on all four. The high byte of the chip ID stayed valid before, during and after streaming. |
-| Finish | Send 47 with count 4, then 41 without a payload. Drop the camera clocks and supply requests. |
+| Finish | Send 47 with count 4. The port drops the camera clocks and supply requests before sending 41 without a payload. |
 
 Commands 46 and 44 are one-way. Commands 3, 45, 47 and 41 return a
 four-byte status in message 125. The control test also passed during a
@@ -117,9 +174,9 @@ second seven-second motion run with 6,959 samples and no gaps.
 ## Stream all four cameras together
 
 Use the camera RAM image from [the still test](#take-a-photo). Its startup
-script loads the camera memory driver early. Waiting for the USB prompt
-can let Linux give up on that driver. The loader checks that memory
-translation is active before it registers the sensors.
+script loads the memory driver shared with the display early. Waiting
+for the USB prompt can let Linux give up on that driver. The loader
+checks that memory translation is active before it registers the sensors.
 
 Run the following at the USB prompt. The optional duration is in seconds,
 from 1 to 60. The default is five seconds. No pictures are saved.
@@ -252,11 +309,47 @@ within 50 ms before delivery, then follows successive pulses and tags
 in order. It checks that the four cameras agree. The V4L2 timestamps
 still tell us when Linux received each picture.
 
+## Position and rotation against a known target
+
+We pointed the Samsung PVT headset at eight numbered squares on a
+monitor and moved it side to side, then nodded it by hand. The headset
+ran test50 from RAM. A separate program on the host used this headset's
+factory lens settings and camera locations to work out where it was
+relative to the screen. We discarded the pictures after extracting the
+corners. The kernel supplied camera frames, timing pulses and motion
+readings.
+
+* **Capture.** In seven seconds the four cameras produced 417 complete
+  sets with no unmatched frames. The largest gap between deliveries
+  within a set was 335 µs. Linux reported both display outputs disabled
+  and the shared L14 request at 64 mA before and after capture.
+* **Movement.** We kept about five sets per second for analysis. All 35
+  sampled sets gave a position and rotation using all four cameras.
+  The estimated movement spanned 20.7 cm sideways, 5.2 cm vertically
+  and 4.8 cm in depth. We did not independently measure the distance
+  moved. An ARM64 replay in QEMU reproduced all 35 host C results
+  from the measured corners.
+* **Factory settings.** For each set we left out one camera, estimated
+  the pose from the other three and predicted where the missing camera
+  would see the corners. Repeating this for each camera gave 2,352
+  comparisons. The median error was 2.3 pixels and 90% were within
+  3.9 pixels on the 640 × 480 images. Camera 2 had the largest median
+  error at 3.2 pixels. This checks agreement between cameras on this
+  target. It does not establish absolute position accuracy.
+* **Head turns.** We recorded 7,491 motion samples. In an offline replay
+  we used the gyro to advance the last orientation and applied half the
+  difference each time a camera estimate arrived. Before each correction
+  the median difference from the next camera estimate was 0.30°. Holding
+  the last camera orientation gave 0.98°. We used a nominal delay of
+  one frame after each pulse for the second picture of the pair.
+
 ## What remains
 
-The pulse identifies a pair of pictures. We still need to measure when
-each exposure begins relative to that pulse. The factory lens model
-also needs a check against a known scene before use for position tracking.
+We still need to measure when each exposure begins relative to its
+pulse. A close match to gyro motion cannot establish that time. This
+test used a known target and processed the data after capture. Live
+position tracking in an ordinary room and recovery after losing sight
+of the scene remain untested.
 
 ## Read the camera libraries from RAM
 

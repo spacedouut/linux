@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Samsung PVT with both Lightman panels and the tracking array. */
+#include "msm8998-oculus-monterey-pvt-sdc-cameras.dts"
+#include "msm8998-oculus-monterey-pvt-sdc-panels.dtsi"
+
+&vreg_l14a_1p88 {
+	/* Native panel consumers replace the boot framebuffer's fixed vote. */
+	/delete-property/ regulator-system-load;
+	/delete-property/ regulator-always-on;
+};

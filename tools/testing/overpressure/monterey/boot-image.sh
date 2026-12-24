@@ -5,15 +5,42 @@ set -euo pipefail
 if [[ $# != 3 ]]; then
 	echo "Usage: $0 kernel-output board output.img" >&2
 	echo "Boards: pvt-sdc, pvt-b-sdc, pvt-sdc-panels, pvt-sdc-gpu," >&2
-	echo "        pvt-sdc-radios, pvt-sdc-audio, pvt-sdc-sensors," >&2
-	echo "        pvt-sdc-cameras, pvt-sdc-reader-{a,b,calibration}" >&2
+	echo "        pvt-sdc-charging, pvt-sdc-radios, pvt-sdc-audio, pvt-sdc-sensors," >&2
+	echo "        pvt-sdc-cameras, pvt-sdc-vision, pvt-sdc-reader-{a,b,calibration}" >&2
 	exit 2
 fi
 here=$(dirname "$(realpath "$0")")
 boot="$1/arch/arm64/boot"
 dtb="$boot/dts/qcom/msm8998-oculus-monterey"
+# A camera archive must match the kernel and its display handoff path.
+check_archive_file()
+{
+	gzip -dc "$ramdisk" | cpio -i --quiet --to-stdout "$1" | cmp - "$2"
+}
+
+ramdisk="$1/monterey.cpio.gz"
+timed_return=0
+case "$2" in
+	pvt-sdc|pvt-sdc-vision|pvt-sdc-audio|pvt-sdc-charging)
+		timed_return=${MONTEREY_TIMED_RETURN:-0} ;;
+esac
+# The QEMU init path skips the return timer.
+if [[ $2 == pvt-sdc-charging || $2 == pvt-sdc-audio || $timed_return == 1 ]] &&
+   gzip -dc "$ramdisk" | cpio -it --quiet | grep -x test-usb; then
+	echo "Refusing QEMU archive on the headset" >&2
+	exit 1
+fi
 case "$2" in
 	pvt-sdc) dtb="$dtb-pvt-sdc.dtb"; args=(--pvt-sdc) ;;
+	pvt-sdc-charging)
+		dtb="$dtb-$2.dtb"
+		args=(--pvt-sdc --charging)
+		grep -qx CONFIG_CHARGER_MONTEREY=m "$1/.config" || exit 1
+		grep -qx CONFIG_QCOM_SPMI_RRADC=m "$1/.config" || exit 1
+		check_archive_file init "$here/init"
+		check_archive_file monterey_charger.ko "$1/drivers/power/supply/monterey_charger.ko"
+		check_archive_file qcom-spmi-rradc.ko "$1/drivers/iio/adc/qcom-spmi-rradc.ko"
+		;;
 	pvt-b-sdc) dtb="$dtb.dtb"; args=() ;;
 	pvt-sdc-reader-a|pvt-sdc-reader-b|pvt-sdc-reader-calibration)
 		dtb="$dtb-pvt-sdc-reader.dtb"
@@ -32,12 +59,25 @@ case "$2" in
 		gzip -dc "$1/monterey.cpio.gz" |
 			cpio -i --quiet --to-stdout init | cmp - "$here/init"
 		;;
-	pvt-sdc-audio|pvt-sdc-sensors|pvt-sdc-cameras)
+	pvt-sdc-audio|pvt-sdc-sensors|pvt-sdc-cameras|pvt-sdc-vision)
 		dtb="$dtb-$2.dtb"
 		args=(--pvt-sdc --audio)
-		if [[ $2 == pvt-sdc-cameras ]]; then
+		if [[ $2 == pvt-sdc-cameras || $2 == pvt-sdc-vision ]]; then
 			grep -qx CONFIG_VIDEO_MONTEREY_CAMERAS=m "$1/.config" || exit 1
+			check_archive_file init "$here/init"
+			check_archive_file bin/load-cameras "$here/load-cameras.sh"
+			check_archive_file monterey-cameras.ko \
+				"$1/drivers/media/platform/oculus/monterey-cameras.ko"
 			args+=(--cameras)
+			if [[ $2 == pvt-sdc-vision ]]; then
+				grep -qx CONFIG_DRM_MSM=m "$1/.config" || exit 1
+				check_archive_file bin/load-panels "$here/load-panels"
+				check_archive_file display/msm.ko "$1/drivers/gpu/drm/msm/msm.ko"
+				args+=(--panels)
+			elif gzip -dc "$ramdisk" | cpio -it --quiet | grep -x bin/load-panels; then
+				echo "Use pvt-sdc-vision with a native display archive" >&2
+				exit 1
+			fi
 		fi
 		if [[ $2 != pvt-sdc-audio ]]; then
 			grep -qx CONFIG_OCULUS_SYNCBOSS=m "$1/.config" || exit 1
@@ -63,6 +103,11 @@ case "$2" in
 			grep -qx CONFIG_QCOM_CPR3_GFX=y "$1/.config" || exit 1
 			grep -qx CONFIG_DEVFREQ_THERMAL=y "$1/.config" || exit 1
 		fi
+		;;
+	*) echo "Unknown board revision" >&2; exit 2 ;;
+esac
+case "$2" in
+	pvt-sdc-panels|pvt-sdc-gpu|pvt-sdc-vision)
 		for option in DRM_MSM_DPU DRM_MSM_DSI DRM_MSM_DSI_10NM_PHY DRM_PANEL_SAMSUNG_LIGHTMAN; do
 			grep -qx "CONFIG_$option=y" "$1/.config" || { echo "Need CONFIG_$option=y"; exit 1; }
 		done
@@ -70,7 +115,6 @@ case "$2" in
 			grep -Eq "^CONFIG_$option=[ym]$" "$1/.config" || { echo "Need CONFIG_$option"; exit 1; }
 		done
 		;;
-	*) echo "Unknown board revision" >&2; exit 2 ;;
 esac
 "$here/check-board.py" "${args[@]}" "$dtb"
 work=$(mktemp -d)
@@ -120,10 +164,21 @@ cat "$boot/Image.gz" "$dtb" > "$work/kernel"
 cmdline="androidboot.configfs=true androidboot.hardware=monterey"
 cmdline+=" bootver=1596585601 cursysver=1596585601 minsysver=1 buildvariant=user"
 cmdline+=" rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused loglevel=7"
-if [[ $2 == pvt-sdc-reader-calibration ]]; then
+if [[ $timed_return == 1 ]]; then
+	check_archive_file init "$here/init"
+	cmdline+=" monterey.timed_return=1"
+elif [[ $2 == pvt-sdc-reader-calibration ]]; then
 	cmdline+=" monterey.system=calibration"
 elif [[ $2 == pvt-sdc-reader-? ]]; then
 	cmdline+=" monterey.system=system_${2##*-}"
+fi
+if [[ $2 == pvt-sdc-audio ]]; then
+	check_archive_file init "$here/init"
+	check_archive_file bin/load-audio "$here/load-audio.sh"
+	for module in q6core q6afe q6adm q6asm; do
+		check_archive_file "$module.ko" "$1/sound/soc/qcom/qdsp6/$module.ko"
+	done
+	cmdline+=" monterey.audio=1 printk.time=1"
 fi
 mkbootimg --header_version 0 --base 0 --pagesize 4096 \
 	--kernel_offset 0x8000 --ramdisk_offset 0x1000000 \

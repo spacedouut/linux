@@ -51,14 +51,22 @@ properties:
       compatible:
         const: oculus,monterey-cameras
       clocks:
+        description: |
+          Four sensor clock outputs followed by their programmable sources.
+          Older boards describe only the four outputs.
         minItems: 4
-        maxItems: 4
+        maxItems: 8
       clock-names:
+        minItems: 4
         items:
           - const: mclk0
           - const: mclk1
           - const: mclk2
           - const: mclk3
+          - const: mclk0-src
+          - const: mclk1-src
+          - const: mclk2-src
+          - const: mclk3-src
       dovdd-supply:
         description: Camera I/O supply.
       avdd-supply:
@@ -79,6 +87,17 @@ properties:
           - port@2
           - port@3
         unevaluatedProperties: false
+    oneOf:
+      - properties:
+          clocks:
+            maxItems: 4
+          clock-names:
+            maxItems: 4
+      - properties:
+          clocks:
+            minItems: 8
+          clock-names:
+            minItems: 8
     required:
       - compatible
       - clocks

@@ -19,6 +19,11 @@ mount -t configfs none /sys/kernel/config || fail "cannot mount configfs"
 mount -t pstore none /sys/fs/pstore || echo "No saved crash log"
 echo "Monterey RAM test: $(uname -r)" >/dev/kmsg
 
+# Bound the first hardware test even if no USB shell opens.
+if [ ! -x /test-usb ] && grep -qw 'monterey[.]timed_return=1' /proc/cmdline; then
+	(sleep 30; return-to-fastboot) </dev/null >/dev/kmsg 2>&1 &
+fi
+
 # Only the QEMU test archive contains these modules and the test client.
 if [ -x /test-usb ]; then
 	if show-eyes --black; then
@@ -78,10 +83,19 @@ if [ -x /test-usb ]; then
 		echo "Monterey radio modules loaded"
 	fi
 	if [ -f /display/msm.ko ]; then
-		for module in mdt_loader ubwc_config drm_exec drm_gpuvm gpu-sched msm; do
+		if [ -f /display/mdt_loader.ko ]; then
+			insmod /display/mdt_loader.ko || fail "MDT loader"
+		fi
+		for module in ubwc_config drm_exec drm_gpuvm gpu-sched msm; do
 			insmod "/display/$module.ko" || fail "$module module"
 		done
 		echo "Monterey display modules loaded"
+	fi
+	if [ -f /monterey_charger.ko ]; then
+		/test-charging || fail "Monterey charging policy"
+		insmod /qcom-spmi-rradc.ko || fail "PMI8998 ADC module"
+		insmod /monterey_charger.ko || fail "Monterey charger module"
+		echo "Monterey charger modules loaded"
 	fi
 	insmod /cdc-acm.ko || fail "USB serial test driver"
 	insmod /dummy_hcd.ko || fail "USB loopback controller"
@@ -93,7 +107,16 @@ fi
 # Bind the camera IOMMU before the kernel gives up waiting for its driver.
 # Leave sensors off and the console available even if memory setup fails.
 if [ -x /bin/load-cameras ] && [ ! -x /test-usb ]; then
-	load-cameras --memory-only >/dev/kmsg 2>&1 || echo "Camera memory setup failed" >/dev/kmsg
+	if [ -e /proc/device-tree/soc@0/display-subsystem@c900000/iommu-defer-attach ]; then
+		# Both devices use the same SMMU. Let DRM handle the boot display.
+		if load-panels >/dev/kmsg 2>&1; then
+			touch /display-ready
+		else
+			echo "Display handoff failed. Cameras unavailable." >/dev/kmsg
+		fi
+	else
+		load-cameras --memory-only >/dev/kmsg 2>&1 || echo "Camera memory setup failed" >/dev/kmsg
+	fi
 fi
 
 if [ -x /bin/read-system ]; then
@@ -153,6 +176,18 @@ if [ -x /bin/reader-usb ]; then
 		setsid -c reader-usb </dev/ttyGS0 >/dev/ttyGS0 2>&1
 		sleep 1
 	done
+fi
+
+# Keep USB usable for diagnostics if the audio processor fails to answer.
+if [ -x /bin/load-audio ] && grep -qw 'monterey[.]audio=1' /proc/cmdline; then
+	(
+		if load-audio; then
+			touch /audio-ready
+			echo "Monterey audio ready"
+		else
+			echo "Monterey audio startup failed"
+		fi
+	) </dev/null >/dev/kmsg 2>&1 &
 fi
 
 # Reopen the terminal after a disconnect or an explicit exit.

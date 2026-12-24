@@ -9,8 +9,11 @@
 			pinctrl-names = "default";
 			pinctrl-0 = <&tracking_camera_default>;
 			clocks = <&mmcc CAMSS_MCLK0_CLK>, <&mmcc CAMSS_MCLK1_CLK>,
-				 <&mmcc CAMSS_MCLK2_CLK>, <&mmcc CAMSS_MCLK3_CLK>;
-			clock-names = "mclk0", "mclk1", "mclk2", "mclk3";
+				 <&mmcc CAMSS_MCLK2_CLK>, <&mmcc CAMSS_MCLK3_CLK>,
+				 <&mmcc MCLK0_CLK_SRC>, <&mmcc MCLK1_CLK_SRC>,
+				 <&mmcc MCLK2_CLK_SRC>, <&mmcc MCLK3_CLK_SRC>;
+			clock-names = "mclk0", "mclk1", "mclk2", "mclk3",
+				      "mclk0-src", "mclk1-src", "mclk2-src", "mclk3-src";
 			dovdd-supply = <&vreg_s4a>;
 			avdd-supply = <&vreg_l22a>;
 			dvdd-supply = <&vreg_l14a_1p88>;
@@ -56,7 +59,11 @@
 		vreg_l14a_1p88: l14 {
 			regulator-min-microvolt = <1880000>;
 			regulator-max-microvolt = <1880000>;
-			/* The bootloader still drives both OLEDs from this rail. */
+			/*
+			 * This image leaves the bootloader driving both OLEDs.
+			 * Keep its 4.4 proxy load when the cameras release L14.
+			 */
+			regulator-system-load = <32000>;
 			regulator-always-on;
 			regulator-allow-set-load;
 		};

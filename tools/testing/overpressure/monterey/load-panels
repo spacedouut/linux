@@ -11,33 +11,40 @@ fail()
 
 tree=/proc/device-tree
 devices=/sys/bus/platform/devices
-[ "$(tr -d '\000' < "$tree/model")" = "Oculus Quest (PVT, Samsung)" ] &&
-	[ -e "$tree/soc@0/display-subsystem@c900000/iommu-defer-attach" ] ||
+if [ "$(tr -d '\000' < "$tree/model")" != "Oculus Quest (PVT, Samsung)" ] ||
+   [ ! -e "$tree/soc@0/display-subsystem@c900000/iommu-defer-attach" ]; then
 	fail "Need the experimental Samsung PVT board"
+fi
 [ ! -d /sys/module/arm_smmu ] || fail "Memory driver already loaded"
 
 # Load the GPU memory driver only on the dedicated GPU board.
 gpu=$(tr -d '\000' < "$tree/soc@0/gpu@5000000/status")
-if [ "$gpu" != okay ]; then
-	echo deferred > "$devices/5040000.iommu/driver_override"
-fi
-for id in 1680000 16c0000; do
-	echo deferred > "$devices/$id.iommu/driver_override"
+for device in "$devices"/*.iommu; do
+	[ "$device" = "$devices/cd00000.iommu" ] && continue
+	if [ "$gpu" = okay ] && [ "$device" = "$devices/5040000.iommu" ]; then
+		continue
+	fi
+	echo deferred > "$device/driver_override"
 done
 
 echo "Starting display memory driver"
 insmod /arm_smmu.ko
-[ -L "$devices/cd00000.iommu/driver" ] &&
-	[ -L "$devices/c900000.display-subsystem/iommu_group" ] ||
+if [ ! -L "$devices/cd00000.iommu/driver" ] ||
+   [ ! -L "$devices/c900000.display-subsystem/iommu_group" ]; then
 	fail "Display memory setup failed. Check dmesg."
+fi
 if [ "$gpu" = okay ]; then
-	[ -L "$devices/5040000.iommu/driver" ] &&
-		[ -L "$devices/5000000.gpu/iommu_group" ] ||
+	if [ ! -L "$devices/5040000.iommu/driver" ] ||
+	   [ ! -L "$devices/5000000.gpu/iommu_group" ]; then
 		fail "GPU memory setup failed. Check dmesg."
+	fi
 fi
 
 echo "Starting display drivers"
-for module in mdt_loader ubwc_config drm_exec drm_gpuvm gpu-sched msm; do
+if [ -f /display/mdt_loader.ko ]; then
+	insmod /display/mdt_loader.ko
+fi
+for module in ubwc_config drm_exec drm_gpuvm gpu-sched msm; do
 	insmod "/display/$module.ko"
 done
 for _ in 1 2 3 4 5; do
@@ -45,7 +52,21 @@ for _ in 1 2 3 4 5; do
 		if [ "$gpu" = okay ] && [ ! -f /lib/firmware/qcom/monterey/a540_zap.mdt ]; then
 			fail "GPU firmware absent. Stopped before opening DRM."
 		fi
-		exec cycle-panels --check
+		cycle-panels --check
+		if [ -x /bin/load-cameras ]; then
+			# Both boot panels must own L14 before discovery can cycle it.
+			for rail in /sys/class/regulator/regulator.*; do
+				[ "$(cat "$rail/name")" = l14 ] || continue
+				if [ "$(cat "$rail/state")" != enabled ] ||
+				   [ "$(cat "$rail/requested_microamps")" != 64000 ]; then
+					fail "Missing the two 32 mA display requests on L14"
+				fi
+				echo "Boot display holds 64 mA on L14"
+				exit 0
+			done
+			fail "Cannot verify display power on L14"
+		fi
+		exit 0
 	fi
 	sleep 1
 done

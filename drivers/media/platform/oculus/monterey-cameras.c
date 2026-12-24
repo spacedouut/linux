@@ -16,6 +16,8 @@
 
 #define MONTEREY_CAMERAS	4
 #define MONTEREY_MCLK		24000000
+#define MONTEREY_AVDD_LOAD_UA	80000
+#define MONTEREY_DVDD_LOAD_UA	105000
 #define MONTEREY_FRAME_PERIOD_US	33333
 #define MONTEREY_EXPOSURE_UNIT_US	100
 #define MONTEREY_EXPOSURE_DEFAULT	40
@@ -48,6 +50,9 @@ struct monterey_sensor {
 	struct v4l2_ctrl_handler ctrls;
 	struct v4l2_ctrl *settings[2]; /* Exposure and analogue gain. */
 	struct media_pad pad;
+	struct regulator_bulk_data supplies[3];
+	struct clk *source;
+	struct clk *mclk;
 	struct fwnode_handle *endpoint;
 	u16 exposure_us;
 	u16 gain_16ths;
@@ -60,37 +65,91 @@ struct monterey_cameras {
 	bool group_start;
 	bool running;
 	struct device *dev;
-	struct clk_bulk_data clks[MONTEREY_CAMERAS];
-	struct regulator_bulk_data supplies[3];
 };
+
+/* Complete the remaining power-down steps even if one rail fails. */
+static int monterey_sensor_off(struct monterey_sensor *sensor)
+{
+	int i, ret, first_error = 0;
+
+	clk_disable_unprepare(sensor->mclk);
+	clk_disable_unprepare(sensor->source);
+	for (i = 0; i < ARRAY_SIZE(sensor->supplies); i++) {
+		ret = regulator_disable(sensor->supplies[i].consumer);
+		if (ret && !first_error)
+			first_error = ret;
+	}
+	return first_error;
+}
+
+static int monterey_sensor_on(struct monterey_sensor *sensor)
+{
+	struct clk *source = sensor->source ?: sensor->mclk;
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(sensor->supplies); i++) {
+		ret = regulator_enable(sensor->supplies[i].consumer);
+		if (ret)
+			goto disable_supplies;
+	}
+
+	/* Older device trees set the same parent rate through the output. */
+	ret = clk_set_rate(source, MONTEREY_MCLK);
+	if (ret)
+		goto disable_supplies;
+	if (clk_get_rate(source) != MONTEREY_MCLK ||
+	    clk_get_rate(sensor->mclk) != MONTEREY_MCLK) {
+		ret = -EINVAL;
+		goto disable_supplies;
+	}
+
+	/* The 4.4 clock helper waits after both the source and its output. */
+	ret = clk_prepare_enable(sensor->source);
+	if (ret)
+		goto disable_supplies;
+	usleep_range(1000, 2000);
+	ret = clk_prepare_enable(sensor->mclk);
+	if (ret) {
+		clk_disable_unprepare(sensor->source);
+		goto disable_supplies;
+	}
+	usleep_range(1000, 2000);
+	return 0;
+
+disable_supplies:
+	while (i--)
+		regulator_disable(sensor->supplies[i].consumer);
+	return ret;
+}
 
 static int monterey_power_on(struct monterey_cameras *cams)
 {
 	int i, ret;
 
-	for (i = 0; i < ARRAY_SIZE(cams->supplies); i++) {
-		ret = regulator_enable(cams->supplies[i].consumer);
+	for (i = 0; i < MONTEREY_CAMERAS; i++) {
+		ret = monterey_sensor_on(&cams->sensors[i]);
 		if (ret)
-			goto disable_supplies;
+			goto rollback;
 	}
-	ret = clk_bulk_prepare_enable(ARRAY_SIZE(cams->clks), cams->clks);
-	if (ret)
-		goto disable_supplies;
-
-	/* The stock driver waits 1 ms for each of eight clock votes. */
-	usleep_range(8000, 10000);
 	return 0;
 
-disable_supplies:
-	while (--i >= 0)
-		regulator_disable(cams->supplies[i].consumer);
+rollback:
+	while (i--)
+		if (monterey_sensor_off(&cams->sensors[i]))
+			dev_err(cams->dev, "Camera %d rollback failed\n", i);
 	return ret;
 }
 
-static void monterey_power_off(struct monterey_cameras *cams)
+static int monterey_power_off(struct monterey_cameras *cams)
 {
-	clk_bulk_disable_unprepare(ARRAY_SIZE(cams->clks), cams->clks);
-	regulator_bulk_disable(ARRAY_SIZE(cams->supplies), cams->supplies);
+	int i, ret, first_error = 0;
+
+	for (i = 0; i < MONTEREY_CAMERAS; i++) {
+		ret = monterey_sensor_off(&cams->sensors[i]);
+		if (ret && !first_error)
+			first_error = ret;
+	}
+	return first_error;
 }
 
 static int monterey_read(struct monterey_cameras *cams, u8 index, u16 reg, u8 *value)
@@ -135,10 +194,14 @@ static int monterey_status(struct monterey_cameras *cams, u8 cmd, const u8 *data
 
 static int monterey_release(struct monterey_cameras *cams)
 {
+	/* 4.4 drops the camera votes before the hub sees the release packet. */
+	int power_ret = monterey_power_off(cams);
 	int ret = monterey_status(cams, SB_CAMERA_RELEASE, NULL, 0);
 
-	monterey_power_off(cams);
-	return ret;
+	if (power_ret)
+		dev_err(cams->dev, "Failed to release camera power: %d\n", power_ret);
+
+	return ret ?: power_ret;
 }
 
 static int monterey_acquire(struct monterey_cameras *cams)
@@ -423,36 +486,40 @@ cleanup:
 
 static int monterey_probe(struct platform_device *pdev)
 {
-	static const char * const names[] = { "mclk0", "mclk1", "mclk2", "mclk3" };
+	static const char * const clocks[] = { "mclk0", "mclk1", "mclk2", "mclk3" };
+	static const char * const sources[] = {
+		"mclk0-src", "mclk1-src", "mclk2-src", "mclk3-src",
+	};
 	struct device *dev = &pdev->dev;
 	struct monterey_cameras *cams;
-	int ret, i;
+	int i, ret;
 
 	cams = devm_kzalloc(dev, sizeof(*cams), GFP_KERNEL);
 	if (!cams)
 		return -ENOMEM;
 	cams->dev = dev;
-	cams->supplies[0].supply = "dovdd";
-	cams->supplies[1].supply = "avdd";
-	/* Each of the four sensors draws on the same two rails. */
-	cams->supplies[1].init_load_uA = MONTEREY_CAMERAS * 80000;
-	cams->supplies[2].supply = "dvdd";
-	cams->supplies[2].init_load_uA = MONTEREY_CAMERAS * 105000;
-	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(cams->supplies), cams->supplies);
-	if (ret)
-		return dev_err_probe(dev, ret, "Missing camera supplies\n");
+	for (i = 0; i < MONTEREY_CAMERAS; i++) {
+		struct monterey_sensor *sensor = &cams->sensors[i];
 
-	for (i = 0; i < ARRAY_SIZE(cams->clks); i++)
-		cams->clks[i].id = names[i];
-	ret = devm_clk_bulk_get(dev, ARRAY_SIZE(cams->clks), cams->clks);
-	if (ret)
-		return dev_err_probe(dev, ret, "Missing sensor clocks\n");
-	for (i = 0; i < ARRAY_SIZE(cams->clks); i++) {
-		struct clk *clk = cams->clks[i].clk;
+		/* Separate consumers let the shared load follow each sensor. */
+		sensor->supplies[0].supply = "dovdd";
+		sensor->supplies[1].supply = "avdd";
+		sensor->supplies[1].init_load_uA = MONTEREY_AVDD_LOAD_UA;
+		sensor->supplies[2].supply = "dvdd";
+		sensor->supplies[2].init_load_uA = MONTEREY_DVDD_LOAD_UA;
+		ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(sensor->supplies),
+					      sensor->supplies);
+		if (ret)
+			return dev_err_probe(dev, ret, "Missing camera %d supplies\n", i);
 
-		ret = clk_set_rate(clk, MONTEREY_MCLK);
-		if (ret || clk_get_rate(clk) != MONTEREY_MCLK)
-			return dev_err_probe(dev, ret ?: -EINVAL, "Cannot set MCLK%d\n", i);
+		sensor->mclk = devm_clk_get(dev, clocks[i]);
+		if (IS_ERR(sensor->mclk))
+			return dev_err_probe(dev, PTR_ERR(sensor->mclk),
+					     "Missing MCLK%d\n", i);
+		sensor->source = devm_clk_get_optional(dev, sources[i]);
+		if (IS_ERR(sensor->source))
+			return dev_err_probe(dev, PTR_ERR(sensor->source),
+					     "Cannot get MCLK%d source\n", i);
 	}
 
 	platform_set_drvdata(pdev, cams);

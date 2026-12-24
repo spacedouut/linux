@@ -11,6 +11,32 @@ The [4.4 capture](live-fdt.dts) came from a [PVT B](https://github.com/facebooki
 The 4.4 driver bindings confirm which drivers attached on PVT B. The
 7.2 results below apply to Samsung PVT only.
 
+## Status and camera lights
+
+The light beside Power is a multicolour status LED. It starts off.
+Linux exposes it as `rgb:status` and leaves the choice of colour to
+userspace. On Samsung PVT, the channels are blue, green, red in that
+order and the maximum brightness is 511. To show red for two seconds
+on the RAM image, first check the order and range.
+
+```sh
+led=/sys/class/leds/rgb:status
+cat "$led/multi_index" "$led/max_brightness"
+echo "0 0 511" > "$led/multi_intensity"
+echo 140 > "$led/brightness"
+sleep 2
+echo 0 > "$led/brightness"
+```
+
+The side light cycled through red, green, blue and white while the
+front light stayed dark. The fan kept running throughout.
+
+On a separate [camera test](cameras.md) boot, the white front light
+came on during each four-second burst and went dark in the gap.
+No separate light command was needed. All four cameras delivered frames
+both times. The first burst matched 237 sets of four frames. The second
+matched only one set and left 946 frames unmatched.
+
 ## Lens spacing (IPD)
 
 The slider changes the distance between the lens centres. It cannot
@@ -364,10 +390,16 @@ the speaker route is active. The test program chooses the volume.
 
 Three failures are worth checking if playback stops working.
 
-* The processor reported that it was running even when it stopped
-  reading messages. Opening the audio channel during boot triggered
-  the stall. Loading APR on demand after boot let the processor reply.
-  Automatic startup still needs a reliable readiness check.
+* The sound processor can report that it is running before it answers
+  audio requests. On the audio test board, startup now runs automatically
+  after USB comes up. The three audio services check the processor's
+  [ready bit](../../../../sound/soc/qcom/qdsp6/q6core.c) before asking
+  for versions. A timeout makes them wait. B consistently replied with
+  state 1, which Meta calls ready for the built-in services. Waiting for
+  every module (state 5) left this headset without a sound card.
+  On two consecutive RAM boots the card was ready after 3.49 and 3.50
+  seconds. Both runs drained 192,000 silent stereo frames and completed
+  eight seconds of muted capture with a peak of 1 on both channels.
 * The CM7104 identified itself as `0x6327` over I²C. With the supply
   loads from [Meta’s driver](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/sound/soc/codecs/cm710x.c#L2083),
   the power sequence completed. On a fresh boot SPI reported a
@@ -404,8 +436,9 @@ make -j4 Image.gz modules qcom/msm8998-oculus-monterey-pvt-sdc-audio.dtb
 
 Use the [RAM boot procedure](README.md) on Samsung PVT only.
 Leave the headset off your head with headphones unplugged.
-At the USB prompt run `load-audio`, then `test-audio jack`. Check that
-it reports headphones absent. Try `test-audio speakers silent` first.
+At the USB prompt check for `/audio-ready` and run `test-audio jack`.
+Check that it reports headphones absent. The sensor and camera boards
+still leave audio startup to `load-audio`. Try `test-audio speakers silent` first.
 Check for 192,000 drained frames and no audio errors in `dmesg`.
 When the listener is ready, run `test-audio speakers tones` and check
 for a low tone on the left and a higher tone on the right.

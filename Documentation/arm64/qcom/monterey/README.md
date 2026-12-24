@@ -22,7 +22,7 @@ boards to Linux drivers, firmware requirements and first hardware tests.
 
 The first USB and cold start logs are from `monterey-test1`. The current
 configuration builds `monterey-test41` with [volume button support](peripherals.md#volume-buttons).
-The separate [test42 audio image](peripherals.md#speaker-ram-test) plays stereo sound
+The separate [test42 audio image](peripherals.md#audio-ram-test) plays stereo sound
 on the Samsung PVT speakers. Linux
 controls [CPU speed](cpu-speed.md) and [fan speed](fan.md) from boot.
 [Two RAM boots](pvt-sdc-kernel-cooling.txt) used no startup scripts for either.
@@ -103,6 +103,87 @@ the gauge registers. The headset was plugged in at 100% and reported
 power supply readings. These tests check the conversion of the hardware
 values. Battery calibration, unplugged operation, low charge and charging
 limits still need separate tests.
+
+### Charge control on the Samsung PVT test headset
+
+The [charger board](../../../../arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-sdc-charging.dts)
+keeps charging experiments separate from the other RAM boots. The default
+driver only watches the charger. Firmware can keep charging while Linux
+runs, even on the original boards with no charger driver.
+
+On a 30-second RAM boot the battery was at 97%, 4.250 V and 29.6 °C.
+The identification resistor measured 98,632 ohms, matching a 100 kΩ pack.
+Before the test the gauge measured 137.7 mA going into the battery. With
+Linux holding charging paused, the chip reported `Not charging` and three
+gauge readings were 6.3 mA. The USB input limit stayed at 500 mA.
+After the return to fastboot, the next RAM boot measured 136.7 mA going
+in before loading the driver. The charger then reported `Charging`.
+Both boots left the boot slot and retry counts unchanged.
+
+**Still unverified on hardware** are starting a charge under Linux control,
+following the limits through a full charge, handling a cable change and
+stopping on a watchdog timeout. The battery was already above the limit
+for an unknown cycle count. This test never requested a charging current.
+
+#### What was ported
+
+* The [charge tables](../../../../drivers/power/supply/monterey_charge.h)
+  come from Meta's 4.4 `drivers/power/supply/qcom/step-chg-jeita.c`.
+  The 4.4 gauge selects battery data by resistance, but software chooses
+  the charging profile separately. We reject the 75 kΩ demo pack and
+  the overlap with its tolerance band. With no profile selector or cycle
+  count available, Linux uses the stricter profile and the oldest battery
+  tier. That caps voltage at 4.20 V, falling to 4.06 V above 35 °C.
+  The charger rounds limits down to the nearest hardware step.
+* The [driver](../../../../drivers/power/supply/monterey_charger.c) uses
+  the SMB2 register layout and current steps from `qpnp-smb2.c`,
+  `smb-reg.h` and `smb-lib.c`. It keeps the existing USB input limit,
+  hardware temperature protection and any lower firmware charge limits.
+  On B, the gauge thresholds were 1 and 43 °C. The 4.4 board file allows
+  up to 50 °C. Linux respects the lower cutoff.
+* With `manage=1` the driver takes control with charging paused. The
+  `charge_control_limit` setting follows Meta's thermal levels. Level 4
+  pauses, 3 caps current at 500 mA, 2 at 1.5 A, and 1 and 0 still obey
+  the board's 1.9 A maximum. All levels obey the battery limits. The
+  active path checks the gauge and charger every five seconds and on
+  USB or fault interrupts. A tighter limit takes effect immediately.
+  Unlike the original 64-second warning, the watchdog is set to warn
+  after 16 seconds and inhibit charging eight seconds later if servicing
+  stops. Suspend and shutdown request a pause.
+* This port leaves the gauge's learned data and USB power negotiation
+  alone. It does not reload the 4.4 battery profiles, request higher USB
+  voltages or provide power to USB accessories.
+
+#### Repeat the read-only check
+
+Use the build tools below with a separate output directory. The emulator
+tests both charging profiles, battery selection, temperature thresholds,
+cycle counts and thermal limits without connecting a headset.
+
+```sh
+export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+export KBUILD_OUTPUT="$PWD/../out/charger"
+testdir=tools/testing/overpressure/monterey
+mkdir -p "$KBUILD_OUTPUT"
+grep -v '^CONFIG_LOCALVERSION=' arch/arm64/configs/monterey.config > "$KBUILD_OUTPUT/fragment"
+cat "$testdir/charging.config" >> "$KBUILD_OUTPUT/fragment"
+make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/fragment" alldefconfig
+make -j4 Image.gz modules qcom/msm8998-oculus-monterey-pvt-sdc-charging.dtb
+"$testdir/run.sh" "$KBUILD_OUTPUT" "$busybox"
+"$testdir/ramdisk.sh" "$KBUILD_OUTPUT" "$busybox" > "$KBUILD_OUTPUT/monterey.cpio.gz"
+MONTEREY_TIMED_RETURN=1 "$testdir/boot-image.sh" "$KBUILD_OUTPUT" pvt-sdc-charging "$KBUILD_OUTPUT/charger.img"
+```
+
+After the RAM boot, use the USB console to compare the gauge before and
+after the monitor loads. The timer returns the headset to fastboot.
+
+```sh
+check-battery
+insmod /qcom-spmi-rradc.ko
+insmod /monterey_charger.ko
+cat /sys/class/power_supply/monterey-usb/uevent
+check-battery
+```
 
 ### Rebuild and check on a computer
 

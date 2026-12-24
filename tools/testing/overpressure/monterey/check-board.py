@@ -110,7 +110,7 @@ def check_syncboss(board, enabled):
     print("SyncBoss SPI mode, pins and shared supply match Monterey")
 
 
-def check_cameras(reference, board, enabled):
+def check_cameras(reference, board, enabled, panels):
     path = "/soc@0/spi@c1ba000/sensor-hub@0/camera-array"
     node = board.path_offset(path, quiet=(libfdt.NOTFOUND,))
     if (node >= 0) != enabled:
@@ -134,9 +134,12 @@ def check_cameras(reference, board, enabled):
             expected.append(f"gpio{gpio}")
         if board.getprop(config, "pins").as_stringlist() != expected:
             sys.exit(f"Incorrect camera {name} pins")
-    clocks = b"".join(struct.pack(">II", mmcc, 106 + i) for i in range(4))
-    if prop(board, node, "clocks") != clocks:
-        sys.exit("Expected camera clocks 0 through 3")
+    # CAMSS_MCLK0_CLK..3 and MCLK0_CLK_SRC..3 in the MSM8998 MMCC binding.
+    clocks = b"".join(struct.pack(">II", mmcc, base + i) for base in (106, 39) for i in range(4))
+    names = [f"mclk{i}{suffix}" for suffix in ("", "-src") for i in range(4)]
+    if (prop(board, node, "clocks") != clocks
+            or board.getprop(node, "clock-names").as_stringlist() != names):
+        sys.exit("Expected four camera clock outputs and their sources")
     for supply, rail, uv in (("dovdd", "s4", 1800000), ("avdd", "l22", 2864000),
                              ("dvdd", "l14", 1880000)):
         reg = board.path_offset("/remoteproc/glink-edge/rpm-requests/regulators-0/" + rail)
@@ -145,8 +148,16 @@ def check_cameras(reference, board, enabled):
         for limit in ("min", "max"):
             if board.getprop(reg, f"regulator-{limit}-microvolt").as_uint32() != uv:
                 sys.exit(f"Incorrect {rail} voltage")
-        if rail == "l14" and prop(board, reg, "regulator-always-on") != b"":
-            sys.exit("Keep the boot display supply on")
+        if rail in ("l14", "l22") and prop(board, reg, "regulator-allow-set-load") != b"":
+            sys.exit(f"Missing load control for {rail}")
+        if rail == "l14" and not panels:
+            old = reference.path_offset("/soc/qcom,cci@ca0c000/oculus,camera@0")
+            shared = reference.node_offset_by_phandle(
+                reference.getprop(old, "cam_vdig-supply").as_uint32())
+            load = reference.getprop(shared, "qcom,proxy-consumer-current")
+            if (prop(board, reg, "regulator-always-on") != b""
+                    or prop(board, reg, "regulator-system-load") != load):
+                sys.exit("Keep the boot display supply and its load request on")
     print("All four camera clocks, input pins and supplies match Monterey")
 
 
@@ -279,6 +290,12 @@ def check_display(board, panels):
 
     rpm = "/remoteproc/glink-edge/rpm-requests/"
     pmic = rpm + "regulators-0/"
+    check(pmic + "l14", "regulator-boot-on")
+    check(pmic + "l14", "regulator-allow-set-load")
+    l14 = board.path_offset(pmic + "l14")
+    for key in ("regulator-system-load", "regulator-always-on"):
+        if prop(board, l14, key) is not None:
+            sys.exit("Native panels must own the display load after handoff")
     for name, pin, voltage in (("vddio", 35, 1800000), ("vci", 36, 3300000)):
         rail = "/regulator-oled-" + name
         check(rail, "gpio", tlmm, pin, 0)
@@ -369,10 +386,20 @@ def check_buttons(reference, board):
     print("Volume and Power button mappings match 4.4")
 
 
-def check_battery(board):
+def check_battery(board, charging):
     pmic = "/soc@0/spmi@800f000/pmic@2/"
     charger = board.path_offset(pmic + "charger@1000")
-    if prop(board, charger, "status") != b"disabled\0":
+    if charging:
+        gauge = board.path_offset(pmic + "battery@4000")
+        adc = board.path_offset(pmic + "adc@4500")
+        if (prop(board, charger, "status") != b"okay\0" or
+                prop(board, charger, "compatible") != b"oculus,monterey-charger\0" or
+                prop(board, charger, "reg") != struct.pack(">I", 0x1000) or
+                prop(board, charger, "monitored-battery") != prop(board, gauge, "phandle") or
+                prop(board, charger, "io-channel-names") != b"batt-id\0" or
+                prop(board, charger, "io-channels") != struct.pack(">II", board.get_phandle(adc), 0)):
+            sys.exit("Unexpected Monterey charger or battery ID wiring")
+    elif prop(board, charger, "status") != b"disabled\0":
         sys.exit("Charger control enabled in the read-only battery test")
     # Earlier images have no fuel gauge.
     gauge = board.path_offset(pmic + "battery@4000", quiet=(libfdt.NOTFOUND,))
@@ -382,7 +409,8 @@ def check_battery(board):
             prop(board, gauge, "reg") != struct.pack(">II", 0x4000, 0x4100) or
             prop(board, gauge, "status") not in (None, b"okay\0")):
         sys.exit("Unexpected PMI8998 fuel gauge configuration")
-    print("Battery gauge registers match, charger control disabled")
+    print("Monterey charger and gauge match" if charging else
+          "Battery gauge registers match, charger control disabled")
 
 
 def check_fan(board):
@@ -465,19 +493,22 @@ def main():
     parser.add_argument("--panels", action="store_true", help="expect native Samsung display")
     parser.add_argument("--gpu", action="store_true", help="expect native Adreno 540")
     parser.add_argument("--radios", action="store_true", help="expect the Samsung PVT WCN3990 test")
+    parser.add_argument("--charging", action="store_true", help="expect the PVT charger board")
     parser.add_argument("--audio", action="store_true", help="expect Samsung PVT audio")
     parser.add_argument("--sensors", action="store_true", help="expect SyncBoss on the audio board")
     parser.add_argument("--reader", action="store_true", help="standalone read-only system test")
     parser.add_argument("--cameras", action="store_true", help="expect SyncBoss tracking cameras")
     args = parser.parse_args()
+    if args.charging and (not args.pvt_sdc or args.audio or args.panels or args.radios or args.reader):
+        parser.error("Charging requires the standalone PVT charger board")
     if args.cameras and not args.sensors:
         parser.error("Cameras require SyncBoss")
     if args.reader and (not args.pvt_sdc or args.panels or args.radios or args.audio):
         parser.error("The system reader needs the standalone PVT board")
     if args.sensors and not args.audio:
         parser.error("SyncBoss requires the audio test board")
-    if args.audio and (not args.pvt_sdc or args.radios or args.panels):
-        parser.error("Audio tests require the standalone --pvt-sdc board")
+    if args.audio and (not args.pvt_sdc or args.radios or (args.panels and not args.cameras)):
+        parser.error("Audio needs the PVT audio, sensor or camera board")
     if args.radios and (not args.pvt_sdc or args.panels):
         parser.error("Radio tests require the standalone --pvt-sdc board")
     if args.gpu and not args.panels:
@@ -496,13 +527,13 @@ def main():
     check_memory(reference, board)
     check_audio(board, args.audio)
     check_syncboss(board, args.sensors)
-    check_cameras(reference, board, args.cameras)
+    check_cameras(reference, board, args.cameras, args.panels)
     check_radios(reference, board, args.radios)
     check_gpu(reference, board, args.gpu)
     check_display(board, args.panels)
     check_ipd(reference, board)
     check_buttons(reference, board)
-    check_battery(board)
+    check_battery(board, args.charging)
     check_fan(board)
     check_cpu_speeds(reference, board)
     soc = "/soc@0/"

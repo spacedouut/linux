@@ -99,6 +99,9 @@ fi
 if grep -qx CONFIG_DRM_MSM_DPU=y "$out/.config"; then
 	tools+=(display/cycle-panels)
 fi
+if [[ ${3-} == --qemu ]] && grep -qx CONFIG_CHARGER_MONTEREY=m "$out/.config"; then
+	tools+=(test-charging)
+fi
 for tool in "${tools[@]}"; do
 	"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" -Os -static -nostdlib -no-pie -s \
 		-fno-asynchronous-unwind-tables -fno-stack-protector \
@@ -125,6 +128,10 @@ file /bin/check-cooling $here/check-cooling 0755 0 0
 file /bin/check-battery $here/check-battery 0755 0 0
 file /bin/check-ipd $here/check-ipd.sh 0755 0 0
 EOF_LIST
+	if grep -qx CONFIG_CHARGER_MONTEREY=m "$out/.config"; then
+		echo "file /qcom-spmi-rradc.ko $out/drivers/iio/adc/qcom-spmi-rradc.ko 0644 0 0"
+		echo "file /monterey_charger.ko $out/drivers/power/supply/monterey_charger.ko 0644 0 0"
+	fi
 	if [[ -n ${IPD_CAL:-} && ${3-} != --qemu ]]; then
 		cal=$(realpath "$IPD_CAL")
 		echo "dir /etc/ipd 0700 0 0"
@@ -160,7 +167,11 @@ EOF_LIST
 	fi
 	if grep -qx CONFIG_DRM_MSM=m "$out/.config"; then
 		echo "dir /display 0755 0 0"
-		for module in soc/qcom/{mdt_loader,ubwc_config} gpu/drm/{drm_exec,drm_gpuvm,scheduler/gpu-sched,msm/msm}; do
+		# The audio DSP selects a built-in MDT loader on the combined board.
+		if grep -qx CONFIG_QCOM_MDT_LOADER=m "$out/.config"; then
+			echo "file /display/mdt_loader.ko $out/drivers/soc/qcom/mdt_loader.ko 0644 0 0"
+		fi
+		for module in soc/qcom/ubwc_config gpu/drm/{drm_exec,drm_gpuvm,scheduler/gpu-sched,msm/msm}; do
 			echo "file /display/${module##*/}.ko $out/drivers/$module.ko 0644 0 0"
 		done
 	fi
@@ -268,6 +279,9 @@ EOF_LIST
 		fi
 	fi
 	if [[ ${3-} == --qemu ]]; then
+		if [[ -x $work/test-charging ]]; then
+			echo "file /test-charging $work/test-charging 0755 0 0"
+		fi
 		echo "file /test-usb $here/test-usb 0755 0 0"
 		echo "file /test-ipd $here/test-ipd.sh 0755 0 0"
 		echo "file /dummy_hcd.ko $out/drivers/usb/gadget/udc/dummy_hcd.ko 0644 0 0"
