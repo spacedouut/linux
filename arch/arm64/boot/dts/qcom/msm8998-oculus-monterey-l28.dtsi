@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+&rpm_requests {
+	regulators-0 {
+		vdd_l16_l28-supply = <&vreg_bob>;
+
+		vreg_l28a: l28 {
+			regulator-min-microvolt = <1808000>;
+			regulator-max-microvolt = <1808000>;
+			regulator-allow-set-load;
+			regulator-system-load = <300000>;
+		};
+	};
+};
