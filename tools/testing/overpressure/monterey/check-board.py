@@ -134,9 +134,12 @@ def check_cameras(reference, board, enabled, panels):
             expected.append(f"gpio{gpio}")
         if board.getprop(config, "pins").as_stringlist() != expected:
             sys.exit(f"Incorrect camera {name} pins")
-    clocks = b"".join(struct.pack(">II", mmcc, 106 + i) for i in range(4))
-    if prop(board, node, "clocks") != clocks:
-        sys.exit("Expected camera clocks 0 through 3")
+    # CAMSS_MCLK0_CLK..3 and MCLK0_CLK_SRC..3 in the MSM8998 MMCC binding.
+    clocks = b"".join(struct.pack(">II", mmcc, base + i) for base in (106, 39) for i in range(4))
+    names = [f"mclk{i}{suffix}" for suffix in ("", "-src") for i in range(4)]
+    if (prop(board, node, "clocks") != clocks
+            or board.getprop(node, "clock-names").as_stringlist() != names):
+        sys.exit("Expected four camera clock outputs and their sources")
     for supply, rail, uv in (("dovdd", "s4", 1800000), ("avdd", "l22", 2864000),
                              ("dvdd", "l14", 1880000)):
         reg = board.path_offset("/remoteproc/glink-edge/rpm-requests/regulators-0/" + rail)
