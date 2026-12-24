@@ -231,3 +231,27 @@ that omitted the ARM64 vDSO getrandom entry so the installed Bionic
 compatibility library could use its thread-local storage slot. The normal
 getrandom system call remained available. The kernel build above does not
 include that local change or the userspace adapter.
+
+## Full-resolution SteamVR environment
+
+The same Quest ran SteamVR 2.19.3 with its compositor environment and
+live SyncBoss rotation. The runtime reported 1500 × 1664 per eye at
+100% render scale. It applied the headset driver's lens correction and
+produced 1440 × 1600 per panel. The test kept the dashboard closed.
+
+The compatibility layer used one linear Vulkan image per eye and shared
+the backing memory with the DRM display driver through DMA-BUF. The
+presenter switched both panels in one atomic commit and released the
+previous pair after the switch. This removed the CPU copy and scaling.
+The layer combined compatible render passes and used one sample per pixel.
+
+Waiting for the GPU while holding the display event lock delayed the next
+frame even when rendering took less than 14 ms. Queueing the display
+event fence on the submission worker let SteamVR wake on time. The
+presenter still waited for rendering to finish before showing each pair.
+
+Two RAM boots each delivered 612 stereo updates in 8.50 seconds after
+warmup. Both display controllers counted 612 refreshes in each interval.
+The test ran off-head with the installed disks read-only. It checked
+rotation, frame delivery and display shutdown. It did not test positional
+tracking, games, SteamVR Home or how the image looked through the lenses.
