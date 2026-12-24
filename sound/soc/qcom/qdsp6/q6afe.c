@@ -5,6 +5,7 @@
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <linux/slab.h>
 #include <linux/kernel.h>
+#include <linux/device.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
 #include <linux/jiffies.h>
@@ -1908,6 +1909,10 @@ static int q6afe_probe(struct apr_device *adev)
 {
 	struct q6afe *afe;
 	struct device *dev = &adev->dev;
+
+	if (of_machine_is_compatible("qcom,msm8998") && !q6core_is_adsp_ready())
+		return dev_err_probe(dev, -EPROBE_DEFER,
+				     "ADSP is not ready\n");
 
 	afe = devm_kzalloc(dev, sizeof(*afe), GFP_KERNEL);
 	if (!afe)
