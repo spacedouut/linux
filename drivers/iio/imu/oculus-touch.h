@@ -90,9 +90,8 @@ static inline int syncboss_touch_decode(const u8 *data, size_t len,
 
 			/*
 			 * Timestamp is a 48-bit microsecond clock. The axes are
-			 * raw signed chip XYZ counts. Scale comes from a separate
-			 * controller config; the common 1/1024 g and 1/8.192 dps
-			 * per count values are not assumed here.
+			 * raw signed XYZ counts. The controller reports its
+			 * scales separately.
 			 */
 			decoded.timestamp = get_unaligned_le32(chunk) |
 				(u64)get_unaligned_le16(chunk + 4) << 32;

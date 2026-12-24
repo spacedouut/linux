@@ -56,13 +56,18 @@
 struct syncboss_touch {
 	struct syncboss *sb;
 	struct input_dev *input;
+	struct iio_dev *imu;
 	u64 id;
+	u64 last_imu_us;
+	s64 imu_offset;
 	unsigned long last_seen;
 	ktime_t next_rumble;
 	unsigned int hand;
 	u8 rumble;
 	u8 stops_left;
 	bool opened;
+	bool iio_enabled;
+	bool imu_clock_valid;
 	bool live;
 };
 
@@ -304,9 +309,45 @@ static void syncboss_touch_release(struct syncboss_touch *touch)
 
 	if (touch->live) {
 		WRITE_ONCE(touch->rumble, 0);
-		syncboss_touch_input(touch, &neutral);
+		if (touch->opened)
+			syncboss_touch_input(touch, &neutral);
 		touch->live = false;
 	}
+}
+
+static void syncboss_touch_motion(struct syncboss_touch *touch,
+				  const struct syncboss_touch_report *report)
+{
+	struct {
+		s16 axis[6];
+		u32 padding;
+		s64 timestamp;
+	} scan = { };
+	s64 timestamp, controller_ns;
+	unsigned int i;
+
+	if (!touch->iio_enabled || !report->has_imu ||
+	    (touch->imu_clock_valid && report->timestamp <= touch->last_imu_us) ||
+	    report->timestamp > S64_MAX / NSEC_PER_USEC / 2)
+		return;
+
+	/* Anchor the first sample to the selected IIO clock for this hand. */
+	controller_ns = (s64)report->timestamp * NSEC_PER_USEC;
+	if (!touch->imu_clock_valid) {
+		touch->imu_offset = iio_get_time_ns(touch->imu) - controller_ns;
+		touch->imu_clock_valid = true;
+	}
+	timestamp = touch->imu_offset + controller_ns;
+
+	for (i = 0; i < ARRAY_SIZE(report->accel); i++) {
+		scan.axis[i] = report->accel[i];
+		scan.axis[i + ARRAY_SIZE(report->accel)] = report->gyro[i];
+	}
+	touch->last_imu_us = report->timestamp;
+	if (iio_push_to_buffers_with_ts(touch->imu, &scan, sizeof(scan), timestamp))
+		dev_warn_ratelimited(&touch->sb->spi->dev,
+				     "Touch %s motion buffer full\n",
+				     touch->hand ? "right" : "left");
 }
 
 /* A frame can hold several reports. Walk it only after full validation. */
@@ -324,14 +365,16 @@ static void syncboss_touch_frame(struct syncboss *sb)
 		    syncboss_touch_decode(msg + 3, msg[2], &report))
 			continue;
 		touch = &sb->touch[report.hand];
-		if (!touch->opened || touch->id != report.id)
+		if ((!touch->opened && !touch->iio_enabled) || touch->id != report.id)
 			continue;
 
 		/* Motion-only packets also tell us the controller is awake. */
 		touch->last_seen = jiffies;
 		touch->live = true;
-		if (report.has_buttons || report.has_stick || report.has_triggers)
+		if (touch->opened &&
+		    (report.has_buttons || report.has_stick || report.has_triggers))
 			syncboss_touch_input(touch, &report);
+		syncboss_touch_motion(touch, &report);
 	}
 }
 
@@ -452,6 +495,37 @@ static int syncboss_touch_beacon(struct syncboss *sb, bool enable)
 	return status ? -EIO : 0;
 }
 
+/* Input and IIO clients share one radio beacon and one poll stream. */
+static int syncboss_touch_stream_get(struct syncboss *sb)
+{
+	int ret;
+
+	lockdep_assert_held(&sb->lock);
+	if (!sb->touch_users) {
+		ret = syncboss_touch_beacon(sb, true);
+		if (ret) {
+			if (syncboss_touch_beacon(sb, false))
+				dev_warn(&sb->spi->dev,
+					 "Touch radio state unknown after start failure\n");
+			return ret;
+		}
+	}
+	WRITE_ONCE(sb->touch_users, sb->touch_users + 1);
+	hrtimer_start(&sb->timer, ms_to_ktime(1), HRTIMER_MODE_REL);
+	return 0;
+}
+
+static int syncboss_touch_stream_put(struct syncboss *sb)
+{
+	lockdep_assert_held(&sb->lock);
+	if (WARN_ON(!sb->touch_users))
+		return -EINVAL;
+	WRITE_ONCE(sb->touch_users, sb->touch_users - 1);
+	if (sb->touch_users || !sb->streaming)
+		return 0;
+	return syncboss_touch_beacon(sb, false);
+}
+
 /* The input core calls this under event_lock. Defer the SPI write to the poll worker. */
 static int syncboss_touch_play(struct input_dev *input, void *data,
 			       struct ff_effect *effect)
@@ -507,17 +581,10 @@ static int syncboss_touch_open(struct input_dev *input)
 	guard(mutex)(&sb->lock);
 	if (!sb->streaming)
 		return -ENODEV;
-	if (!sb->touch_users) {
-		ret = syncboss_touch_beacon(sb, true);
-		if (ret) {
-			if (syncboss_touch_beacon(sb, false))
-				dev_warn(&sb->spi->dev, "Touch radio state unknown after start failure\n");
-			return ret;
-		}
-	}
+	ret = syncboss_touch_stream_get(sb);
+	if (ret)
+		return ret;
 	touch->opened = true;
-	WRITE_ONCE(sb->touch_users, sb->touch_users + 1);
-	hrtimer_start(&sb->timer, ms_to_ktime(1), HRTIMER_MODE_REL);
 	return 0;
 }
 
@@ -525,20 +592,83 @@ static void syncboss_touch_close(struct input_dev *input)
 {
 	struct syncboss_touch *touch = input_get_drvdata(input);
 	struct syncboss *sb = touch->sb;
+	int ret;
 
 	guard(mutex)(&sb->lock);
-	touch->opened = false;
+	if (!touch->opened)
+		return;
 	syncboss_touch_release(touch);
+	touch->opened = false;
 	syncboss_touch_stop_motor(touch);
-	WRITE_ONCE(sb->touch_users, sb->touch_users - 1);
-	if (!sb->touch_users && sb->streaming && syncboss_touch_beacon(sb, false))
+	ret = syncboss_touch_stream_put(sb);
+	if (ret)
 		dev_warn(&sb->spi->dev, "Could not stop Touch radio\n");
 }
+
+#define SB_TOUCH_AXIS(kind, axis, index) { \
+	.type = IIO_##kind, .modified = 1, .channel2 = IIO_MOD_##axis, \
+	.scan_index = index, \
+	.scan_type = { .sign = 's', .realbits = 16, .storagebits = 16, \
+		       .endianness = IIO_CPU }, \
+}
+
+static const struct iio_chan_spec syncboss_touch_axes[] = {
+	SB_TOUCH_AXIS(ACCEL, X, 0), SB_TOUCH_AXIS(ACCEL, Y, 1),
+	SB_TOUCH_AXIS(ACCEL, Z, 2),
+	SB_TOUCH_AXIS(ANGL_VEL, X, 3), SB_TOUCH_AXIS(ANGL_VEL, Y, 4),
+	SB_TOUCH_AXIS(ANGL_VEL, Z, 5),
+	IIO_CHAN_SOFT_TIMESTAMP(6),
+};
+
+static const unsigned long syncboss_touch_masks[] = { GENMASK(5, 0), 0 };
+
+static int syncboss_touch_buffer_postenable(struct iio_dev *indio_dev)
+{
+	struct syncboss_touch *touch = iio_device_get_drvdata(indio_dev);
+	struct syncboss *sb = touch->sb;
+	int ret;
+
+	guard(mutex)(&sb->lock);
+	if (!sb->streaming)
+		return -ENODEV;
+	ret = syncboss_touch_stream_get(sb);
+	if (ret)
+		return ret;
+	touch->iio_enabled = true;
+	return 0;
+}
+
+static int syncboss_touch_buffer_predisable(struct iio_dev *indio_dev)
+{
+	struct syncboss_touch *touch = iio_device_get_drvdata(indio_dev);
+	struct syncboss *sb = touch->sb;
+	int ret;
+
+	guard(mutex)(&sb->lock);
+	if (!touch->iio_enabled)
+		return 0;
+	if (!touch->opened)
+		syncboss_touch_release(touch);
+	touch->imu_clock_valid = false;
+	touch->iio_enabled = false;
+	ret = syncboss_touch_stream_put(sb);
+	if (ret)
+		dev_warn(&sb->spi->dev, "Could not stop Touch radio\n");
+	return 0;
+}
+
+static const struct iio_info syncboss_touch_info = {};
+
+static const struct iio_buffer_setup_ops syncboss_touch_buffer_ops = {
+	.postenable = syncboss_touch_buffer_postenable,
+	.predisable = syncboss_touch_buffer_predisable,
+};
 
 static int syncboss_touch_register(struct syncboss *sb, unsigned int hand, u64 id)
 {
 	struct syncboss_touch *touch = &sb->touch[hand];
 	struct input_dev *input;
+	struct iio_dev *imu;
 	unsigned int i;
 	int ret;
 
@@ -562,6 +692,27 @@ static int syncboss_touch_register(struct syncboss *sb, unsigned int hand, u64 i
 	input_set_abs_params(input, ABS_RZ, 0, 4095, 0, 0);
 	input_set_capability(input, EV_FF, FF_RUMBLE);
 	ret = input_ff_create_memless(input, NULL, syncboss_touch_play);
+	if (ret)
+		return ret;
+
+	imu = devm_iio_device_alloc(&sb->spi->dev, 0);
+	if (!imu)
+		return -ENOMEM;
+	iio_device_set_drvdata(imu, touch);
+	imu->name = hand ? "syncboss-touch-right" : "syncboss-touch-left";
+	imu->info = &syncboss_touch_info;
+	imu->channels = syncboss_touch_axes;
+	imu->num_channels = ARRAY_SIZE(syncboss_touch_axes);
+	imu->available_scan_masks = syncboss_touch_masks;
+	ret = iio_device_set_clock(imu, CLOCK_MONOTONIC);
+	if (ret)
+		return ret;
+	ret = devm_iio_kfifo_buffer_setup(&sb->spi->dev, imu,
+					  &syncboss_touch_buffer_ops);
+	if (ret)
+		return ret;
+	touch->imu = imu;
+	ret = devm_iio_device_register(&sb->spi->dev, imu);
 	if (ret)
 		return ret;
 
@@ -682,10 +833,14 @@ static int syncboss_poll_transfer(struct syncboss *sb)
 		struct syncboss_touch *touch = &sb->touch[i];
 		u8 strength;
 
+		if (!touch->opened && !touch->iio_enabled)
+			continue;
+		if (touch->live && time_after(jiffies, touch->last_seen + HZ / 2)) {
+			syncboss_touch_release(touch);
+			touch->imu_clock_valid = false;
+		}
 		if (!touch->opened)
 			continue;
-		if (touch->live && time_after(jiffies, touch->last_seen + HZ / 2))
-			syncboss_touch_release(touch);
 
 		strength = touch->live ? READ_ONCE(touch->rumble) : 0;
 		if (strength) {
@@ -901,8 +1056,17 @@ static void syncboss_stop(void *data)
 		if (sb->motion)
 			syncboss_disable_motion(sb);
 		if (sb->streaming) {
-			for (i = 0; i < ARRAY_SIZE(sb->touch); i++)
+			for (i = 0; i < ARRAY_SIZE(sb->touch); i++) {
+				syncboss_touch_release(&sb->touch[i]);
 				syncboss_touch_stop_motor(&sb->touch[i]);
+			}
+			if (sb->touch_users && syncboss_touch_beacon(sb, false))
+				dev_warn(&sb->spi->dev, "Could not stop Touch radio\n");
+			WRITE_ONCE(sb->touch_users, 0);
+			for (i = 0; i < ARRAY_SIZE(sb->touch); i++) {
+				sb->touch[i].opened = false;
+				sb->touch[i].iio_enabled = false;
+			}
 			usleep_range(50, 100);
 			syncboss_transfer(sb, disable, sizeof(disable));
 			sb->streaming = false;
