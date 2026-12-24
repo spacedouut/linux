@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Oculus Quest 1 SyncBoss motion, camera timing and proximity sensors.
+ * Oculus Quest 1 SyncBoss motion, camera timing, proximity and Touch input.
  * Wire format from Oculus' 4.4 syncboss_spi.c and syncboss_protocol.h.
  */
 #include <linux/delay.h>
@@ -11,6 +11,7 @@
 #include <linux/iio/events.h>
 #include <linux/iio/iio.h>
 #include <linux/iio/kfifo_buf.h>
+#include <linux/input.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/oculus-syncboss.h>
@@ -21,14 +22,21 @@
 #include <linux/unaligned.h>
 #include <linux/workqueue.h>
 
+#include "oculus-touch.h"
+
 #define SB_MAGIC		0xdefec8ed
 #define SB_FRAME_SIZE		248
 #define SB_HEADER_SIZE		5
+#define SB_GET_DATA		2
 #define SB_SET_DATA		3
 #define SB_IMU_SAMPLE		80
 #define SB_IMU_ENABLE		110
 #define SB_IMU_DISABLE		111
+#define SB_TOUCH_PAIRED		124
 #define SB_REPLY		125
+#define SB_TOUCH_START		133
+#define SB_TOUCH_STOP		134
+#define SB_TOUCH_DATA		143
 #define SB_IMU_SIZE		36
 #define SB_PROX_ENABLE		203
 #define SB_PROX_DISABLE		204
@@ -37,6 +45,19 @@
 #define SB_PROX_VERSION		212
 #define SB_FRAME_SYNC		224
 #define SB_FRAME_SYNC_SIZE	14
+
+#define SB_MAX_PAIRINGS		6
+#define SB_PAIRING_SIZE		16
+
+struct syncboss_touch {
+	struct syncboss *sb;
+	struct input_dev *input;
+	u64 id;
+	unsigned long last_seen;
+	unsigned int hand;
+	bool opened;
+	bool live;
+};
 
 struct syncboss {
 	struct spi_device *spi;
@@ -52,6 +73,8 @@ struct syncboss {
 	u64 last_sync_us;
 	u8 sequence;
 	const u8 *response; /* Valid until the next transfer, under lock. */
+	struct syncboss_touch touch[2];
+	unsigned int touch_users;
 	bool motion;
 	bool timing;
 	u8 *tx;
@@ -237,6 +260,73 @@ static void syncboss_report(struct syncboss *sb, int state)
 	}
 }
 
+static const unsigned short touch_keys[][4] = {
+	{ BTN_X, BTN_Y, BTN_THUMBL, BTN_SELECT },
+	{ BTN_A, BTN_B, BTN_THUMBR, BTN_MODE },
+};
+
+static void syncboss_touch_input(struct syncboss_touch *touch,
+				 const struct syncboss_touch_report *report)
+{
+	struct input_dev *input = touch->input;
+	unsigned int i;
+
+	if (report->has_buttons) {
+		for (i = 0; i < ARRAY_SIZE(touch_keys[0]); i++)
+			input_report_key(input, touch_keys[touch->hand][i],
+					 report->buttons & BIT(i));
+	}
+	if (report->has_stick) {
+		input_report_abs(input, ABS_X, report->x);
+		input_report_abs(input, ABS_Y, report->y);
+	}
+	if (report->has_triggers) {
+		input_report_abs(input, ABS_Z, report->trigger);
+		input_report_abs(input, ABS_RZ, report->grip);
+	}
+	input_sync(input);
+}
+
+static void syncboss_touch_release(struct syncboss_touch *touch)
+{
+	const struct syncboss_touch_report neutral = {
+		.has_buttons = true,
+		.has_stick = true,
+		.has_triggers = true,
+	};
+
+	if (touch->live) {
+		syncboss_touch_input(touch, &neutral);
+		touch->live = false;
+	}
+}
+
+/* A frame can hold several reports. Walk it only after full validation. */
+static void syncboss_touch_frame(struct syncboss *sb)
+{
+	struct syncboss_touch_report report;
+	struct syncboss_touch *touch;
+	unsigned int pos;
+
+	for (pos = SB_HEADER_SIZE; pos < SB_FRAME_SIZE && sb->rx[pos]; ) {
+		const u8 *msg = sb->rx + pos;
+
+		pos += 3 + msg[2];
+		if (msg[0] != SB_TOUCH_DATA || msg[1] ||
+		    syncboss_touch_decode(msg + 3, msg[2], &report))
+			continue;
+		touch = &sb->touch[report.hand];
+		if (!touch->opened || touch->id != report.id)
+			continue;
+
+		/* Motion-only packets also tell us the controller is awake. */
+		touch->last_seen = jiffies;
+		touch->live = true;
+		if (report.has_buttons || report.has_stick || report.has_triggers)
+			syncboss_touch_input(touch, &report);
+	}
+}
+
 /* Full duplex: the reply belongs to the previously queued sensor data. */
 static int syncboss_transfer(struct syncboss *sb, const u8 *messages, size_t len)
 {
@@ -265,6 +355,8 @@ static int syncboss_transfer(struct syncboss *sb, const u8 *messages, size_t len
 		syncboss_report(sb, batch.proximity);
 	sb->response = batch.response;
 	syncboss_push_batch(sb, &batch);
+	if (sb->touch_users)
+		syncboss_touch_frame(sb);
 	return 0;
 }
 
@@ -340,6 +432,111 @@ int oculus_syncboss_command(struct device *hub, u8 type, const void *data, size_
 }
 EXPORT_SYMBOL_GPL(oculus_syncboss_command);
 
+static int syncboss_touch_beacon(struct syncboss *sb, bool enable)
+{
+	u8 command = enable ? SB_TOUCH_START : SB_TOUCH_STOP;
+	__le32 status;
+	int ret;
+
+	ret = syncboss_command(sb, command, NULL, 0, SB_REPLY, &status, sizeof(status));
+	if (ret)
+		return ret;
+	return status ? -EIO : 0;
+}
+
+static int syncboss_touch_open(struct input_dev *input)
+{
+	struct syncboss_touch *touch = input_get_drvdata(input);
+	struct syncboss *sb = touch->sb;
+	int ret;
+
+	guard(mutex)(&sb->lock);
+	if (!sb->streaming)
+		return -ENODEV;
+	if (!sb->touch_users) {
+		ret = syncboss_touch_beacon(sb, true);
+		if (ret) {
+			if (syncboss_touch_beacon(sb, false))
+				dev_warn(&sb->spi->dev, "Touch radio state unknown after start failure\n");
+			return ret;
+		}
+	}
+	touch->opened = true;
+	WRITE_ONCE(sb->touch_users, sb->touch_users + 1);
+	hrtimer_start(&sb->timer, ms_to_ktime(1), HRTIMER_MODE_REL);
+	return 0;
+}
+
+static void syncboss_touch_close(struct input_dev *input)
+{
+	struct syncboss_touch *touch = input_get_drvdata(input);
+	struct syncboss *sb = touch->sb;
+
+	guard(mutex)(&sb->lock);
+	touch->opened = false;
+	syncboss_touch_release(touch);
+	WRITE_ONCE(sb->touch_users, sb->touch_users - 1);
+	if (!sb->touch_users && sb->streaming && syncboss_touch_beacon(sb, false))
+		dev_warn(&sb->spi->dev, "Could not stop Touch radio\n");
+}
+
+static int syncboss_touch_register(struct syncboss *sb, unsigned int hand, u64 id)
+{
+	struct syncboss_touch *touch = &sb->touch[hand];
+	struct input_dev *input;
+	unsigned int i;
+
+	input = devm_input_allocate_device(&sb->spi->dev);
+	if (!input)
+		return -ENOMEM;
+	touch->sb = sb;
+	touch->id = id;
+	touch->hand = hand;
+	touch->input = input;
+	input_set_drvdata(input, touch);
+	input->name = hand ? "Oculus Touch Right" : "Oculus Touch Left";
+	input->id.bustype = BUS_SPI;
+	input->open = syncboss_touch_open;
+	input->close = syncboss_touch_close;
+	for (i = 0; i < ARRAY_SIZE(touch_keys[hand]); i++)
+		input_set_capability(input, EV_KEY, touch_keys[hand][i]);
+	input_set_abs_params(input, ABS_X, S16_MIN, S16_MAX, 0, 0);
+	input_set_abs_params(input, ABS_Y, S16_MIN, S16_MAX, 0, 0);
+	input_set_abs_params(input, ABS_Z, 0, 4095, 0, 0);
+	input_set_abs_params(input, ABS_RZ, 0, 4095, 0, 0);
+	return input_register_device(input);
+}
+
+/* Read the hub's existing pairings. Never initiate pairing or update firmware. */
+static int syncboss_touch_probe(struct syncboss *sb)
+{
+	const u8 reg = SB_TOUCH_PAIRED;
+	u8 list[1 + SB_MAX_PAIRINGS * SB_PAIRING_SIZE];
+	unsigned int i;
+	int ret;
+
+	scoped_guard(mutex, &sb->lock) {
+		ret = syncboss_command(sb, SB_GET_DATA, &reg, 1, reg, list, sizeof(list));
+	}
+	if (ret)
+		return ret;
+	if (list[0] > SB_MAX_PAIRINGS)
+		return -EPROTO;
+	for (i = 0; i < list[0]; i++) {
+		const u8 *entry = list + 1 + SB_PAIRING_SIZE * i;
+		u8 hand = entry[10];
+
+		if (entry[8] != SYNCBOSS_TOUCH_INPUT_TYPE ||
+		    entry[9] != SYNCBOSS_TOUCH_LCON_TYPE ||
+		    hand >= ARRAY_SIZE(sb->touch) || sb->touch[hand].input)
+			continue;
+		ret = syncboss_touch_register(sb, hand, get_unaligned_le64(entry));
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
 static int syncboss_cal_value(struct device *dev, const char *name, u16 *value)
 {
 	const struct firmware *fw;
@@ -402,14 +599,16 @@ static enum hrtimer_restart syncboss_tick(struct hrtimer *timer)
 	struct syncboss *sb = container_of(timer, struct syncboss, timer);
 
 	queue_work(system_highpri_wq, &sb->poll);
-	hrtimer_forward_now(timer,
-			    ms_to_ktime(READ_ONCE(sb->motion) || READ_ONCE(sb->timing) ? 1 : 10));
+	hrtimer_forward_now(timer, ms_to_ktime(READ_ONCE(sb->motion) ||
+					       READ_ONCE(sb->timing) ||
+					       READ_ONCE(sb->touch_users) ? 1 : 10));
 	return HRTIMER_RESTART;
 }
 
 static void syncboss_poll(struct work_struct *work)
 {
 	struct syncboss *sb = container_of(work, struct syncboss, poll);
+	unsigned int i;
 	int ret;
 
 	guard(mutex)(&sb->lock);
@@ -421,6 +620,13 @@ static void syncboss_poll(struct work_struct *work)
 	} else if (++sb->bad_frames == 5) {
 		WRITE_ONCE(sb->proximity, -1);
 		dev_warn_ratelimited(&sb->spi->dev, "Lost sensor stream: %d\n", ret);
+	}
+	/* Release held controls if the controller goes to sleep or loses power. */
+	for (i = 0; i < ARRAY_SIZE(sb->touch); i++) {
+		struct syncboss_touch *touch = &sb->touch[i];
+
+		if (touch->live && time_after(jiffies, touch->last_seen + HZ / 2))
+			syncboss_touch_release(touch);
 	}
 }
 
@@ -708,6 +914,9 @@ static int syncboss_probe(struct spi_device *spi)
 	ret = devm_iio_device_register(dev, sb->sync);
 	if (ret)
 		return ret;
+	ret = syncboss_touch_probe(sb);
+	if (ret)
+		dev_warn(dev, "Touch discovery failed: %d\n", ret);
 	return devm_of_platform_populate(dev);
 }
 
@@ -739,5 +948,5 @@ static struct spi_driver syncboss_driver = {
 };
 module_spi_driver(syncboss_driver);
 
-MODULE_DESCRIPTION("Oculus Quest 1 SyncBoss motion, camera timing and proximity sensors");
+MODULE_DESCRIPTION("Oculus Quest 1 SyncBoss sensors and Touch controller input");
 MODULE_LICENSE("GPL");
