@@ -177,6 +177,18 @@ if [ -x /bin/reader-usb ]; then
 	done
 fi
 
+# Keep USB usable for diagnostics if the audio processor fails to answer.
+if [ -x /bin/load-audio ] && grep -qw 'monterey[.]audio=1' /proc/cmdline; then
+	(
+		if load-audio; then
+			touch /audio-ready
+			echo "Monterey audio ready"
+		else
+			echo "Monterey audio startup failed"
+		fi
+	) </dev/null >/dev/kmsg 2>&1 &
+fi
+
 # Reopen the terminal after a disconnect or an explicit exit.
 while :; do
 	setsid -c sh -c '
