@@ -2217,6 +2217,8 @@ static void dpu_encoder_prep_dsc(struct dpu_encoder_virt *dpu_enc,
 	struct dpu_hw_ctl *ctl = enc_master->hw_ctl;
 	struct dpu_hw_dsc *hw_dsc[MAX_CHANNELS_PER_ENC];
 	struct dpu_hw_pingpong *hw_pp[MAX_CHANNELS_PER_ENC];
+	const struct dpu_mdss_version *version = enc_master->dpu_kms->catalog->mdss_ver;
+	struct drm_dsc_config picture;
 	int this_frame_slices;
 	int intf_ip_w, enc_ip_w;
 	int dsc_common_mode;
@@ -2249,6 +2251,21 @@ static void dpu_encoder_prep_dsc(struct dpu_encoder_virt *dpu_enc,
 	intf_ip_w = this_frame_slices * dsc->slice_width;
 
 	enc_ip_w = intf_ip_w / num_dsc;
+	/*
+	 * DPU 3.0 splits a single picture across the two DSI interfaces.
+	 * Each encoder receives one link's input. Only the hardware picture
+	 * width spans both links, so leave the host's DSC parameters intact.
+	 */
+	if (version->core_major_ver == 3 && version->core_minor_ver == 0 &&
+	    num_dsc == 2 && dpu_enc->disp_info.intf_type == INTF_DSI &&
+	    dpu_enc->num_phys_encs == 2 && enc_master->cached_mode.hdisplay == 2 * pic_width) {
+		picture = *dsc;
+		picture.pic_width = enc_master->cached_mode.hdisplay;
+		dsc = &picture;
+		dsc_common_mode |= DSC_MODE_SPLIT_PANEL;
+		enc_ip_w = intf_ip_w;
+	}
+
 	initial_lines = dpu_encoder_dsc_initial_line_calc(dsc, enc_ip_w);
 
 	for (i = 0; i < num_dsc; i++)
