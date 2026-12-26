@@ -6,21 +6,22 @@
 #include <linux/delay.h>
 #include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
-#include <linux/hrtimer.h>
 #include <linux/iio/buffer.h>
 #include <linux/iio/events.h>
 #include <linux/iio/iio.h>
 #include <linux/iio/kfifo_buf.h>
 #include <linux/input.h>
+#include <linux/kthread.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/oculus-syncboss.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/regulator/consumer.h>
+#include <linux/sched.h>
 #include <linux/spi/spi.h>
 #include <linux/unaligned.h>
-#include <linux/workqueue.h>
+#include <linux/wait.h>
 
 #include "oculus-touch.h"
 
@@ -53,6 +54,26 @@
 #define SB_RUMBLE_SIZE		24
 #define SB_RUMBLE_STOPS		3
 
+/* Read-only transport counters, available under /sys/module/oculus_syncboss/parameters. */
+static unsigned long long diag_poll_count;
+static unsigned long long diag_poll_late_count;
+static unsigned long long diag_poll_missed_count;
+static unsigned long long diag_spi_count;
+static unsigned long long diag_spi_total_ns;
+static unsigned long long diag_spi_max_ns;
+static unsigned long long diag_sample_gap_count;
+static unsigned long long diag_sample_missing_estimate;
+static unsigned long long diag_buffer_full_count;
+module_param_named(poll_count, diag_poll_count, ullong, 0444);
+module_param_named(poll_late_count, diag_poll_late_count, ullong, 0444);
+module_param_named(poll_missed_count, diag_poll_missed_count, ullong, 0444);
+module_param_named(spi_count, diag_spi_count, ullong, 0444);
+module_param_named(spi_total_ns, diag_spi_total_ns, ullong, 0444);
+module_param_named(spi_max_ns, diag_spi_max_ns, ullong, 0444);
+module_param_named(sample_gap_count, diag_sample_gap_count, ullong, 0444);
+module_param_named(sample_missing_estimate, diag_sample_missing_estimate, ullong, 0444);
+module_param_named(buffer_full_count, diag_buffer_full_count, ullong, 0444);
+
 struct syncboss_touch {
 	struct syncboss *sb;
 	struct input_dev *input;
@@ -75,8 +96,9 @@ struct syncboss {
 	struct spi_device *spi;
 	struct gpio_desc *reset;
 	struct gpio_desc *ready;
-	struct work_struct poll;
-	struct hrtimer timer;
+	struct task_struct *poll_task;
+	wait_queue_head_t poll_wait;
+	atomic_t poll_wake;
 	struct mutex lock; /* Serializes SPI transfers and buffer transitions. */
 	struct iio_dev *imu;
 	struct iio_dev *sync;
@@ -191,6 +213,10 @@ static void syncboss_push(struct syncboss *sb, const struct syncboss_batch *batc
 
 		if (us <= sb->last_us || us > newest)
 			continue;
+		if (sb->last_us && us - sb->last_us > 1500) {
+			diag_sample_gap_count++;
+			diag_sample_missing_estimate += (us - sb->last_us) / 1000 - 1;
+		}
 		for (j = 0; j < ARRAY_SIZE(scan.axis); j++) {
 			u32 bits = get_unaligned_le32(sample + 8 + 4 * j);
 
@@ -201,8 +227,10 @@ static void syncboss_push(struct syncboss *sb, const struct syncboss_batch *batc
 			continue;
 		timestamp = sb->offset + (s64)us * NSEC_PER_USEC;
 		sb->last_us = us;
-		if (iio_push_to_buffers_with_ts(sb->imu, &scan, sizeof(scan), timestamp))
+		if (iio_push_to_buffers_with_ts(sb->imu, &scan, sizeof(scan), timestamp)) {
+			diag_buffer_full_count++;
 			dev_warn_ratelimited(&sb->spi->dev, "Motion buffer full\n");
+		}
 	}
 }
 
@@ -387,6 +415,7 @@ static int syncboss_transfer(struct syncboss *sb, const u8 *messages, size_t len
 		.rx_buf = sb->rx,
 		.len = SB_FRAME_SIZE,
 	};
+	u64 start_ns;
 	int ret;
 
 	if (len > SB_FRAME_SIZE - SB_HEADER_SIZE)
@@ -396,7 +425,12 @@ static int syncboss_transfer(struct syncboss *sb, const u8 *messages, size_t len
 	if (len)
 		memcpy(sb->tx + SB_HEADER_SIZE, messages, len);
 	sb->tx[4] = syncboss_checksum(sb->tx);
+	start_ns = ktime_get_ns();
 	ret = spi_sync_transfer(sb->spi, &xfer, 1);
+	start_ns = ktime_get_ns() - start_ns;
+	diag_spi_count++;
+	diag_spi_total_ns += start_ns;
+	diag_spi_max_ns = max(diag_spi_max_ns, start_ns);
 	if (ret)
 		return ret;
 	ret = syncboss_parse(sb->rx, &batch);
@@ -511,7 +545,8 @@ static int syncboss_touch_stream_get(struct syncboss *sb)
 		}
 	}
 	WRITE_ONCE(sb->touch_users, sb->touch_users + 1);
-	hrtimer_start(&sb->timer, ms_to_ktime(1), HRTIMER_MODE_REL);
+	atomic_set(&sb->poll_wake, 1);
+	wake_up(&sb->poll_wait);
 	return 0;
 }
 
@@ -521,6 +556,8 @@ static int syncboss_touch_stream_put(struct syncboss *sb)
 	if (WARN_ON(!sb->touch_users))
 		return -EINVAL;
 	WRITE_ONCE(sb->touch_users, sb->touch_users - 1);
+	atomic_set(&sb->poll_wake, 1);
+	wake_up(&sb->poll_wait);
 	if (sb->touch_users || !sb->streaming)
 		return 0;
 	return syncboss_touch_beacon(sb, false);
@@ -806,17 +843,6 @@ static int syncboss_calibrate(struct syncboss *sb)
 	return 0;
 }
 
-static enum hrtimer_restart syncboss_tick(struct hrtimer *timer)
-{
-	struct syncboss *sb = container_of(timer, struct syncboss, timer);
-
-	queue_work(system_highpri_wq, &sb->poll);
-	hrtimer_forward_now(timer, ms_to_ktime(READ_ONCE(sb->motion) ||
-					       READ_ONCE(sb->timing) ||
-					       READ_ONCE(sb->touch_users) ? 1 : 10));
-	return HRTIMER_RESTART;
-}
-
 /* Refresh both motors in the usual full-duplex sensor transfer. */
 static int syncboss_poll_transfer(struct syncboss *sb)
 {
@@ -875,21 +901,77 @@ static int syncboss_poll_transfer(struct syncboss *sb)
 	return 0;
 }
 
-static void syncboss_poll(struct work_struct *work)
+static bool syncboss_poll_should_wake(struct syncboss *sb)
 {
-	struct syncboss *sb = container_of(work, struct syncboss, poll);
-	int ret;
+	return kthread_should_stop() || atomic_read(&sb->poll_wake);
+}
 
-	guard(mutex)(&sb->lock);
-	if (!sb->streaming)
-		return;
-	ret = syncboss_poll_transfer(sb);
-	if (!ret) {
-		sb->bad_frames = 0;
-	} else if (++sb->bad_frames == 5) {
-		WRITE_ONCE(sb->proximity, -1);
-		dev_warn_ratelimited(&sb->spi->dev, "Lost sensor stream: %d\n", ret);
+static int syncboss_poll_thread(void *data)
+{
+	struct syncboss *sb = data;
+	ktime_t deadline = ktime_add_ms(ktime_get(), 10);
+	int ret = 0;
+
+	sched_set_fifo_low(current);
+	while (!kthread_should_stop()) {
+		ktime_t now, next, period;
+		u64 late_ns = 0;
+		long wait_ret;
+		bool active;
+
+		wait_ret = wait_event_interruptible_hrtimeout(sb->poll_wait,
+							      syncboss_poll_should_wake(sb),
+							      ktime_sub(deadline, ktime_get()));
+		if (wait_ret == -ETIME) {
+			/* The periodic deadline expired. */
+		} else if (kthread_should_stop()) {
+			break;
+		} else if (atomic_xchg(&sb->poll_wake, 0)) {
+			/* Start promptly after a stream changes state. */
+			deadline = ktime_get();
+		} else if (wait_ret) {
+			continue;
+		}
+
+		if (kthread_should_stop())
+			break;
+		now = ktime_get();
+		if (ktime_after(now, deadline))
+			late_ns = ktime_to_ns(ktime_sub(now, deadline));
+		scoped_guard(mutex, &sb->lock) {
+			if (!sb->streaming) {
+				deadline = ktime_add_ms(ktime_get(), 10);
+				continue;
+			}
+			diag_poll_count++;
+			if (late_ns > 100 * NSEC_PER_USEC)
+				diag_poll_late_count++;
+			ret = syncboss_poll_transfer(sb);
+			if (!ret) {
+				sb->bad_frames = 0;
+			} else if (++sb->bad_frames == 5) {
+				WRITE_ONCE(sb->proximity, -1);
+				dev_warn_ratelimited(&sb->spi->dev,
+						     "Lost sensor stream: %d\n", ret);
+			}
+		}
+		now = ktime_get();
+		/* Keep a fixed phase, and skip missed periods instead of catching up. */
+		active = READ_ONCE(sb->motion) || READ_ONCE(sb->timing) ||
+			 READ_ONCE(sb->touch_users);
+		period = ms_to_ktime(active ? 1 : 10);
+		next = ktime_add(deadline, period);
+		if (!ktime_before(now, next)) {
+			ktime_t overdue = ktime_sub(now, next);
+			u64 missed = div64_u64(ktime_to_ns(overdue), ktime_to_ns(period)) + 1;
+
+			diag_poll_missed_count += missed;
+			next = ktime_add(now, period);
+		}
+		deadline = next;
 	}
+
+	return 0;
 }
 
 static int syncboss_enable_motion(struct syncboss *sb)
@@ -933,7 +1015,8 @@ static int syncboss_post_enable(struct iio_dev *dev)
 		/* The hub sends frame sync pulses without a start command. */
 		WRITE_ONCE(sb->timing, true);
 	}
-	hrtimer_start(&sb->timer, ms_to_ktime(1), HRTIMER_MODE_REL);
+	atomic_set(&sb->poll_wake, 1);
+	wake_up(&sb->poll_wait);
 	return 0;
 }
 
@@ -946,6 +1029,8 @@ static int syncboss_pre_disable(struct iio_dev *dev)
 		return sb->motion ? syncboss_disable_motion(sb) : 0;
 	WRITE_ONCE(sb->timing, false);
 	sb->last_sync_us = 0;
+	atomic_set(&sb->poll_wake, 1);
+	wake_up(&sb->poll_wait);
 	return 0;
 }
 
@@ -1051,7 +1136,6 @@ static void syncboss_stop(void *data)
 	unsigned int i;
 
 	scoped_guard(mutex, &sb->lock) {
-		hrtimer_cancel(&sb->timer);
 		WRITE_ONCE(sb->timing, false);
 		if (sb->motion)
 			syncboss_disable_motion(sb);
@@ -1069,11 +1153,15 @@ static void syncboss_stop(void *data)
 			}
 			usleep_range(50, 100);
 			syncboss_transfer(sb, disable, sizeof(disable));
-			sb->streaming = false;
 		}
+		sb->streaming = false;
 		gpiod_set_value_cansleep(sb->reset, 1);
 	}
-	cancel_work_sync(&sb->poll);
+	if (sb->poll_task) {
+		wake_up_process(sb->poll_task);
+		kthread_stop(sb->poll_task);
+		sb->poll_task = NULL;
+	}
 }
 
 static int syncboss_probe(struct spi_device *spi)
@@ -1091,8 +1179,8 @@ static int syncboss_probe(struct spi_device *spi)
 	sb->spi = spi;
 	sb->proximity = -1;
 	mutex_init(&sb->lock);
-	INIT_WORK(&sb->poll, syncboss_poll);
-	hrtimer_setup(&sb->timer, syncboss_tick, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	init_waitqueue_head(&sb->poll_wait);
+	atomic_set(&sb->poll_wake, 0);
 	sb->tx = devm_kmalloc(dev, SB_FRAME_SIZE, GFP_KERNEL);
 	sb->rx = devm_kmalloc(dev, SB_FRAME_SIZE, GFP_KERNEL);
 	if (!sb->tx || !sb->rx)
@@ -1180,7 +1268,15 @@ static int syncboss_probe(struct spi_device *spi)
 	if (ret)
 		return dev_err_probe(dev, ret, "Proximity configuration failed\n");
 
-	hrtimer_start(&sb->timer, ms_to_ktime(1), HRTIMER_MODE_REL);
+	sb->poll_task = kthread_run(syncboss_poll_thread, sb, "syncboss/%s",
+				    dev_name(dev));
+	if (IS_ERR(sb->poll_task)) {
+		ret = PTR_ERR(sb->poll_task);
+		sb->poll_task = NULL;
+		return dev_err_probe(dev, ret, "Cannot start poll thread\n");
+	}
+	atomic_set(&sb->poll_wake, 1);
+	wake_up(&sb->poll_wait);
 	ret = devm_iio_device_register(dev, sb->imu);
 	if (ret)
 		return ret;
