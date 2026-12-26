@@ -62,3 +62,44 @@ on L24 before switching to the 3.088 V operating point. The 7.2 driver
 only enables L24, so use the operating voltage throughout. Hold L2 at
 1.2 V during bring-up because the 7.2 PHY lacks the downstream VDDA12
 vote. Revisit that extra power draw when adding suspend support.
+
+## Optional SteamOS storage test
+
+Only the explicit `pvt-b-sdc-ufs` target enables UFS. It has the **same
+bootloader IDs** as the PVT B RAM test. Never bundle both. Keep this build
+off hardware. Enabling UFS can permit writes, and the installed initrd can
+change userdata, boot images and slot state.
+
+The host uses PM8998 L20, L26 and S4, and the QMP PHY uses L1 and L2, as in
+Meta's `msm8998-mtp.dtsi`. The 7.2 PHY lacks 4.4's reference clock supply
+vote. Hold L26 on for now and verify power draw before testing suspend.
+The optional device reset line is unverified. The MSM8998 pin controller
+does not expose pin 153 as a GPIO.
+
+Use the same build environment as above. Set `QUEST1_STEAMOS` to
+[Quest1-SteamOS](https://github.com/nicolas-riera/Quest1-SteamOS/tree/bc10346afe363385cd3daf7be8109496c3ac1858).
+The storage test also needs e2fsprogs and dosfstools on the host. The
+BusyBox build must include losetup and support installing applet links.
+
+```bash
+set -eo pipefail
+cfg=arch/arm64/configs
+sed '/^# CONFIG_SCSI is not set$/d' "$cfg/monterey.config" |
+    cat - "$cfg/monterey-steamos.config" > "$KBUILD_OUTPUT/steamos.inputs"
+make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/steamos.inputs" alldefconfig
+target=msm8998-oculus-monterey-pvt-b-sdc-ufs
+make -j4 Image.gz "qcom/$target.dtb"
+testdir=tools/testing/overpressure/monterey
+"$testdir/check-board.py" --ufs "$KBUILD_OUTPUT/vs1-pvt-b-sdc.dtb" \
+    "$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/$target.dtb"
+"$testdir/qemu.sh" "$KBUILD_OUTPUT" "$MONTEREY_BUSYBOX" \
+    "$QUEST1_STEAMOS/initrd/rootsel.sh"
+```
+
+Build the 4.4 reference DTB in the previous section first. QEMU mounts a
+temporary ext4 image on a loop device and runs the supplied `q1_select` and
+`q1_mount` against a synthetic versioned install. It checks shared directories,
+a read-only VFAT image, a tmpfs-backed overlay, firmware loader controls,
+zstd zram selection and v1 cpuset and CPU mounts. The systemd file is an empty
+executable marker. This stops before starting PID 1 from disk. Actual UFS
+discovery, the installed OS and headset peripherals still need separate tests.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Check a Samsung Quest RAM-test DTB against the matching 4.4 DTB."""
+"""Check a Samsung Quest DTB against the matching 4.4 DTB."""
 
 import argparse
 from pathlib import Path
@@ -32,6 +32,7 @@ def reservations(tree, *, require_nomap=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ufs", action="store_true", help="expect the PVT B storage variant")
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
     args = parser.parse_args()
@@ -69,9 +70,18 @@ def main():
         parser.error("expected a USB2 peripheral using the UTMI clock")
 
     ufs = board.path_offset("/soc@0/ufshc@1da4000")
-    if board.getprop(ufs, "status").as_str() != "disabled":
-        parser.error("RAM test must leave UFS disabled")
-    print(f"{args.candidate.name}: IDs match, nine ranges covered, UFS disabled")
+    ufsphy = board.path_offset("/soc@0/phy@1da7000")
+    if args.ufs:
+        if board.getprop(0, "qcom,board-id").as_uint32_list() != [8, 0x0c]:
+            parser.error("UFS test requires PVT B")
+        if not enabled(board, ufs) or not enabled(board, ufsphy):
+            parser.error("UFS host or PHY disabled")
+        if board.getprop(ufs, "phys").as_uint32_list() != [board.get_phandle(ufsphy)]:
+            parser.error("UFS host connected to wrong PHY")
+    elif any(board.getprop(n, "status").as_str() != "disabled" for n in (ufs, ufsphy)):
+        parser.error("RAM test must leave UFS host and PHY disabled")
+    state = "enabled" if args.ufs else "disabled"
+    print(f"{args.candidate.name}: IDs match, nine ranges covered, UFS {state}")
 
 
 if __name__ == "__main__":
