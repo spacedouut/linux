@@ -2,6 +2,7 @@
 #include <linux/file.h>
 #include <linux/sync_file.h>
 #include <linux/uaccess.h>
+#include <linux/module.h>
 
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
@@ -17,6 +18,10 @@ int drm_gem_prime_fd_to_handle(struct drm_device *dev,
 #include "msm_kgsl.h"
 
 #define KGSL_MEMSTORE_SIZE SZ_32K
+
+static bool warp_priority = true;
+module_param(warp_priority, bool, 0644);
+MODULE_PARM_DESC(warp_priority, "Separate KGSL compositor and web queues from the DRM warp ring");
 
 static const char* kgsl_fence_get_driver_name(struct dma_fence *fence)
 {
@@ -364,15 +369,37 @@ long kgsl_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	switch (cmd) {
 	case IOCTL_KGSL_DRAWCTXT_CREATE: {
 		struct kgsl_drawctxt_create create;
+		u32 level, queue_prio;
 
 		if (copy_from_user(&create, argp, sizeof(create)))
 			return -EFAULT;
 
-		// XXX: look at create.flags
-		ret = msm_submitqueue_create(dev, ctx, 0, 0, &create.drawctxt_id);
+		level = (create.flags & KGSL_CONTEXT_PRIORITY_MASK) >>
+			KGSL_CONTEXT_PRIORITY_SHIFT;
+		/* KGSL lower levels are more urgent. A zero request defaults
+		 * to MED (8). Reserve ring 0 for native DRM on multi-ring GPUs.
+		 * Use the same normal scheduler class on every ring.
+		 * On devices with fewer rings, the lower tiers share one.
+		 */
+		queue_prio = 0;
+		if (READ_ONCE(warp_priority)) {
+			u32 ring, tier;
+
+			if (level == KGSL_CONTEXT_PRIORITY_UNDEF)
+				level = 8;
+			tier = clamp_t(u32, level / 4, 1, 3);
+			ring = min_t(u32, tier, gpu->nr_rings - 1);
+			queue_prio = ring * NR_SCHED_PRIORITIES;
+		}
+		ret = msm_submitqueue_create(dev, ctx, queue_prio, 0, &create.drawctxt_id);
+		if (ret)
+			return ret;
 
 		queue = msm_submitqueue_get(ctx, create.drawctxt_id);
 		queue->kgsl_flags = create.flags;
+		pr_info_ratelimited("KGSL context flags=%#x level=%u warp_priority=%u queue=%u ring=%u rings=%u\n",
+				    create.flags, level, warp_priority, queue_prio,
+				    queue_prio / NR_SCHED_PRIORITIES, gpu->nr_rings);
 
 		if (copy_to_user(argp, &create, sizeof(create)))
 			WARN_ON(1);
