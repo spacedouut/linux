@@ -18,30 +18,37 @@ if [ "${1:-}" = --self ]; then
 	shift
 fi
 ref=${1:?usage: headsets.sh [--self] REF}
-owner=${GITHUB_REPOSITORY_OWNER:-overpressure}
+owner=${GITHUB_REPOSITORY_OWNER:-spacedouut}
 layers=$(cd "$(dirname "$0")/.." && pwd)/layers
 
-# The commit of <owner>/DEVICE's default branch when it is a headset's repository, else nothing.
+# Only leaf branches have device repositories. Verify the recipe at the exact
+# commit we will build. A failed API request must not silently skip the build.
+is_layer() {
+	awk -v branch="$1" '$1 == branch { found=1 } END { exit !found }' "$layers"
+}
 recipe() {
-	gh api "repos/$owner/$1/contents/kernel.json" --silent 2>/dev/null ||
-		gh api "repos/$owner/$1/contents/kernel/build-tree.sh" --silent 2>/dev/null || return 0
-	gh api "repos/$owner/$1/commits/$(gh api "repos/$owner/$1" --jq .default_branch)" --jq .sha
+	local repo="repos/$owner/$1" sha
+	sha=$(gh api "$repo/commits/HEAD" --jq .sha) || return 1
+	gh api "$repo/git/trees/$sha?recursive=1" | jq -r --arg sha "$sha" '
+		if .truncated then error("incomplete device tree listing")
+		elif any(.tree[]; .path == "kernel.json" or .path == "kernel/build-tree.sh") then $sha
+		else empty end'
 }
 entry() {
 	jq -cn --arg device "$1" --arg branch "$2" --argjson merge "$3" --arg recipe "$4" '$ARGS.named'
 }
 
-sha=$(recipe "${ref%%/*}")
-if [ -n "$sha" ]; then
-	entry "${ref%%/*}" "$ref" false "$sha" | jq -cs .
-	exit 0
-fi
-# A headset's branch (no layer takes its changes from it) whose repository has neither kernel.json nor
-# kernel/build-tree.sh yet: nothing to build, which is no failure; build.yml's gate passes an empty list.
-if ! grep -v '^#' "$layers" | awk '{print $1}' | grep -qxF "$ref" \
-	&& gh api "repos/$owner/${ref%%/*}" --silent 2>/dev/null; then
-	echo "$ref: $owner/${ref%%/*} has no kernel.json (nor kernel/build-tree.sh) yet: nothing to build" >&2
-	echo '[]'
+if ! is_layer "$ref"; then
+	sha=$(recipe "${ref%%/*}")
+	if [ -n "$sha" ]; then
+		entry "${ref%%/*}" "$ref" false "$sha" | jq -cs .
+	elif [ "${GITHUB_REF_TYPE:-}" = tag ]; then
+		echo "$ref: cannot release without a kernel recipe" >&2
+		exit 1
+	else
+		echo "$ref: no kernel recipe yet, running lint only" >&2
+		echo '[]'
+	fi
 	exit 0
 fi
 if $self; then
@@ -60,12 +67,14 @@ while [ ${#queue[@]} -gt 0 ]; do
 		case $seen in *" $into "*) continue ;; esac
 		seen="$seen$into "
 		queue+=("$into")
+		is_layer "$into" && continue
 		sha=$(recipe "${into%%/*}")
 		[ -z "$sha" ] || found+=("$(entry "${into%%/*}" "$into" true "$sha")")
 	done < <(grep -v '^#' "$layers")
 done
 if [ ${#found[@]} -eq 0 ]; then
-	echo "no headset's branch is built on $ref (.github/layers): nothing to build" >&2
-	exit 1
+	echo "$ref: no downstream kernel recipe yet, running lint only" >&2
+	echo '[]'
+	exit 0
 fi
 printf '%s\n' "${found[@]}" | jq -cs .

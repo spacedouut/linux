@@ -1,39 +1,33 @@
-# overpressure/linux
+# Quest 1 kernel
 
-**TL;DR:** Valve's Steam Frame kernel (`linux-valve` 7.2) with the
-[overpressure](https://github.com/overpressure/overpressure) project's changes for other standalone VR headsets, one
-branch per layer. Changes move up the layers by merge pull requests, never by rebase. A headset's release is an
-annotated tag `<headset>/7.2-N`, released with the kernel CI built for its commit; the headset's repository pins that
-tag by commit and file hashes.
+This fork of [overpressure/linux](https://github.com/overpressure/linux) targets the Meta Quest 1 on
+Valve's Steam Frame kernel. The default branch is `monterey/7.2`. The port starts from Overpressure
+common commit `6843a162df60`. Older experiments are preserved under `archive/monterey-20261226/`.
 
 ## Branches
 
-| Branch | What |
+| Branch | Scope |
 | --- | --- |
-| `valve/7.2` | Valve's own history: the public `sm8650-7.2` branch through the [evlaV mirror](https://github.com/evlaV/deckard-linux-no-oopsies), moved only forward, untouched |
-| `common/7.2` | fixes any headset on Valve's tree can meet, and this repository's CI (`.github/`) |
-| `sm8250/7.2` | the Snapdragon XR2's (SM8250) blocks |
-| `phoenix/7.2` | the PICO 4 ([overpressure/phoenix](https://github.com/overpressure/phoenix)): its drivers, device tree, `arch/arm64/configs/pico4.config` and driver tests; the default branch |
-| `hollywood/7.2` | the Meta Quest 2 ([overpressure/hollywood](https://github.com/overpressure/hollywood)): its drivers, device tree and configuration, on `sm8250/7.2`; built once overpressure/hollywood has its `kernel/build-tree.sh`, until then its pushes and pull requests build nothing and pass |
+| `valve/7.2` | Valve's own history, advanced only by the import workflow |
+| `common/7.2` | Cross-SoC fixes and repository CI |
+| `msm8998/7.2` | Snapdragon 835 support shared by boards |
+| `monterey/7.2` | Quest 1 hardware, kernel configuration and tests |
 
-[`.github/layers`](layers) lists each branch and the branch it takes its changes from. A headset's branch is named
-after its repository, `overpressure/<headset>`, whose `kernel/build-tree.sh` builds it; the PICO 4's layers are
-described in [phoenix's docs/internals/kernel.md](https://github.com/overpressure/phoenix/blob/main/docs/internals/kernel.md#changes-to-valves-tree).
-
-A change lands on the lowest layer it belongs to and moves up by pull request, merged with a merge commit; nothing is
-rebased or force-pushed. A conflict is resolved in the pull request that meets it. Rulesets let the layers change only
-by such pull requests with a passing `ci` check, `valve/7.2` only move forward, and tags never move.
+[Layers](layers) follows the rows in order. The SM8250, Phoenix and Hollywood branches are upstream
+references outside the fork's automation. See [AGENTS.md](../AGENTS.md) for choosing a target.
+Open a pull request into the appropriate layer and merge it with a merge commit after `ci` passes.
 
 ## Workflows
 
 | Workflow | When | What |
 | --- | --- | --- |
-| [Valve](workflows/valve.yml) | Mondays 05:23 UTC, and by hand | moves `valve/7.2` forward to Valve's newest commit ([scripts/valve.sh](scripts/valve.sh)) and starts Layers for it; a rewritten Valve branch fails the run. A schedule runs only from the default branch's copy |
-| [Layers](workflows/layers.yml) | a push to a layer, and by hand | opens a pull request from the branch into every layer built on it that lacks its commits, unless one is open, and starts one Build for them ([scripts/layers.sh](scripts/layers.sh)) |
+| [Valve](workflows/valve.yml) | Paused on this fork | moves `valve/7.2` forward to Valve's newest commit ([scripts/valve.sh](scripts/valve.sh)) and starts Layers for it; a rewritten Valve branch fails the run. A schedule runs only from the default branch's copy |
+| [Layers](workflows/layers.yml) | pushes to common or MSM8998, and by hand | opens a pull request from the branch into every layer built on it that lacks its commits, unless one is open, and starts one Build for them ([scripts/layers.sh](scripts/layers.sh)) |
 | [Build](workflows/build.yml) | pull requests, pushes to a headset's branch, tags, and the Layers workflow's runs for its pull requests | builds each headset's kernel; for a pull request into a layer without a headset, every headset's branch built on it with the pull request merged in; lints the scripts and workflows; releases tags. Its `ci` job is the required check |
 
-Each week, after the Valve workflow: review and merge its pull request into `common/7.2`, then the pull requests that
-follow up the layers, each once its `ci` passes.
+Until [the device repository](https://github.com/spacedouut/monterey) supplies a kernel recipe,
+Build checks scripts, workflows and documentation only. A green check does not establish that the
+kernel compiles or boots. Include local build evidence with port changes.
 
 ## Tags and releases
 
@@ -67,7 +61,7 @@ Layers opens its pull requests with the workflow's own token, and a pull request
 So Layers starts their Build itself: one run with `head` set to the branch that moves up, on that branch, or on its
 one layer for `valve/7.2`, whose tree has no workflows. It builds every headset's branch built on it with `head`
 merged in, and sets the status `ci` on `head`'s commit, the check its pull requests wait for. All of a branch's
-pull requests (`sm8250/7.2` into `phoenix/7.2` and into `hollywood/7.2`) have that commit as their head and share
+pull requests (for example, `msm8998/7.2` into `monterey/7.2`) have that commit as their head and share
 its status, so one run judges them all; a run per pull request would let the quickest one's verdict stand for the
 others. Its own gate job is named `verdict for <head>`, so that the run's own check never stands for the status.
 
