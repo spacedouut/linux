@@ -489,6 +489,7 @@ static struct clk_rcg2 blsp1_qup1_i2c_apps_clk_src = {
 static const struct freq_tbl ftbl_blsp1_qup1_spi_apps_clk_src[] = {
 	F(960000, P_XO, 10, 1, 2),
 	F(4800000, P_XO, 4, 0, 0),
+	F(8000000, P_GPLL0_OUT_MAIN, 4, 4, 75),
 	F(9600000, P_XO, 2, 0, 0),
 	F(15000000, P_GPLL0_OUT_MAIN, 10, 1, 4),
 	F(19200000, P_XO, 1, 0, 0),
