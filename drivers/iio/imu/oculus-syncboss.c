@@ -6,6 +6,7 @@
 #include <linux/delay.h>
 #include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
+#include <linux/hrtimer.h>
 #include <linux/iio/buffer.h>
 #include <linux/iio/events.h>
 #include <linux/iio/iio.h>
@@ -64,6 +65,15 @@ static unsigned long long diag_spi_max_ns;
 static unsigned long long diag_sample_gap_count;
 static unsigned long long diag_sample_missing_estimate;
 static unsigned long long diag_buffer_full_count;
+static unsigned int diag_stage;
+static unsigned long long diag_wait_enter_count;
+static unsigned long long diag_wait_return_count;
+static unsigned long long diag_mutex_wait_count;
+static unsigned long long diag_mutex_acquired_count;
+static unsigned long long diag_spi_enter_count;
+static unsigned long long diag_spi_return_count;
+static unsigned long long diag_publish_enter_count;
+static unsigned long long diag_publish_return_count;
 module_param_named(poll_count, diag_poll_count, ullong, 0444);
 module_param_named(poll_late_count, diag_poll_late_count, ullong, 0444);
 module_param_named(poll_missed_count, diag_poll_missed_count, ullong, 0444);
@@ -73,6 +83,24 @@ module_param_named(spi_max_ns, diag_spi_max_ns, ullong, 0444);
 module_param_named(sample_gap_count, diag_sample_gap_count, ullong, 0444);
 module_param_named(sample_missing_estimate, diag_sample_missing_estimate, ullong, 0444);
 module_param_named(buffer_full_count, diag_buffer_full_count, ullong, 0444);
+module_param_named(stage, diag_stage, uint, 0444);
+module_param_named(wait_enter_count, diag_wait_enter_count, ullong, 0444);
+module_param_named(wait_return_count, diag_wait_return_count, ullong, 0444);
+module_param_named(mutex_wait_count, diag_mutex_wait_count, ullong, 0444);
+module_param_named(mutex_acquired_count, diag_mutex_acquired_count, ullong, 0444);
+module_param_named(spi_enter_count, diag_spi_enter_count, ullong, 0444);
+module_param_named(spi_return_count, diag_spi_return_count, ullong, 0444);
+module_param_named(publish_enter_count, diag_publish_enter_count, ullong, 0444);
+module_param_named(publish_return_count, diag_publish_return_count, ullong, 0444);
+
+enum syncboss_diag_stage {
+	SYNCBOSS_STAGE_IDLE,
+	SYNCBOSS_STAGE_WAIT,
+	SYNCBOSS_STAGE_MUTEX,
+	SYNCBOSS_STAGE_SPI,
+	SYNCBOSS_STAGE_PARSE,
+	SYNCBOSS_STAGE_PUBLISH,
+};
 
 struct syncboss_touch {
 	struct syncboss *sb;
@@ -279,6 +307,8 @@ static void syncboss_push_batch(struct syncboss *sb, const struct syncboss_batch
 	newest = max(motion, pulse);
 	if (!newest || newest > S64_MAX / NSEC_PER_USEC / 2)
 		return;
+	WRITE_ONCE(diag_stage, SYNCBOSS_STAGE_PUBLISH);
+	diag_publish_enter_count++;
 
 	/* Both streams share a counter; follow host time with bounded slew. */
 	{
@@ -302,6 +332,8 @@ static void syncboss_push_batch(struct syncboss *sb, const struct syncboss_batch
 		syncboss_push(sb, batch);
 	if (pulse)
 		syncboss_push_pulses(sb, batch);
+	diag_publish_return_count++;
+	WRITE_ONCE(diag_stage, SYNCBOSS_STAGE_PARSE);
 }
 
 static void syncboss_report(struct syncboss *sb, int state)
@@ -445,23 +477,32 @@ static int syncboss_transfer(struct syncboss *sb, const u8 *messages, size_t len
 	if (len)
 		memcpy(sb->tx + SB_HEADER_SIZE, messages, len);
 	sb->tx[4] = syncboss_checksum(sb->tx);
+	WRITE_ONCE(diag_stage, SYNCBOSS_STAGE_SPI);
+	diag_spi_enter_count++;
 	start_ns = ktime_get_ns();
 	ret = spi_sync_transfer(sb->spi, &xfer, 1);
 	start_ns = ktime_get_ns() - start_ns;
 	diag_spi_count++;
 	diag_spi_total_ns += start_ns;
 	diag_spi_max_ns = max(diag_spi_max_ns, start_ns);
-	if (ret)
+	diag_spi_return_count++;
+	WRITE_ONCE(diag_stage, SYNCBOSS_STAGE_PARSE);
+	if (ret) {
+		WRITE_ONCE(diag_stage, SYNCBOSS_STAGE_IDLE);
 		return ret;
+	}
 	ret = syncboss_parse(sb->rx, &batch);
-	if (ret)
+	if (ret) {
+		WRITE_ONCE(diag_stage, SYNCBOSS_STAGE_IDLE);
 		return ret;
+	}
 	if (batch.proximity >= 0)
 		syncboss_report(sb, batch.proximity);
 	sb->response = batch.response;
 	syncboss_push_batch(sb, &batch);
 	if (sb->touch_users)
 		syncboss_touch_frame(sb);
+	WRITE_ONCE(diag_stage, SYNCBOSS_STAGE_IDLE);
 	return 0;
 }
 
@@ -926,31 +967,54 @@ static bool syncboss_poll_should_wake(struct syncboss *sb)
 	return kthread_should_stop() || atomic_read(&sb->poll_wake);
 }
 
+/* Absolute expiry avoids turning an overdue deadline into a negative timeout. */
+static bool syncboss_poll_wait_until(struct syncboss *sb, ktime_t deadline)
+{
+	DEFINE_WAIT(wait);
+	bool woke = false;
+
+	for (;;) {
+		int ret;
+
+		prepare_to_wait(&sb->poll_wait, &wait, TASK_INTERRUPTIBLE);
+		if (syncboss_poll_should_wake(sb)) {
+			woke = true;
+			break;
+		}
+		ret = schedule_hrtimeout_range_clock(&deadline, 0, HRTIMER_MODE_ABS,
+						     CLOCK_MONOTONIC);
+		if (!ret)
+			break;
+	}
+	finish_wait(&sb->poll_wait, &wait);
+	return woke;
+}
+
 static int syncboss_poll_thread(void *data)
 {
 	struct syncboss *sb = data;
-	ktime_t deadline = ktime_add_ms(ktime_get(), 10);
+	ktime_t deadline = ktime_add_safe(ktime_get(), ms_to_ktime(10));
 	int ret = 0;
 
 	sched_set_fifo_low(current);
 	while (!kthread_should_stop()) {
 		ktime_t now, next, period;
 		u64 late_ns = 0;
-		long wait_ret;
 		bool active;
 
-		wait_ret = wait_event_interruptible_hrtimeout(sb->poll_wait,
-							      syncboss_poll_should_wake(sb),
-							      ktime_sub(deadline, ktime_get()));
-		if (wait_ret == -ETIME) {
-			/* The periodic deadline expired. */
-		} else if (kthread_should_stop()) {
-			break;
-		} else if (atomic_xchg(&sb->poll_wake, 0)) {
+		WRITE_ONCE(diag_stage, SYNCBOSS_STAGE_WAIT);
+		diag_wait_enter_count++;
+		if (syncboss_poll_wait_until(sb, deadline)) {
+			diag_wait_return_count++;
+			WRITE_ONCE(diag_stage, SYNCBOSS_STAGE_IDLE);
+			if (kthread_should_stop())
+				break;
+			atomic_xchg(&sb->poll_wake, 0);
 			/* Start promptly after a stream changes state. */
 			deadline = ktime_get();
-		} else if (wait_ret) {
-			continue;
+		} else {
+			diag_wait_return_count++;
+			WRITE_ONCE(diag_stage, SYNCBOSS_STAGE_IDLE);
 		}
 
 		if (kthread_should_stop())
@@ -958,9 +1022,12 @@ static int syncboss_poll_thread(void *data)
 		now = ktime_get();
 		if (ktime_after(now, deadline))
 			late_ns = ktime_to_ns(ktime_sub(now, deadline));
+		WRITE_ONCE(diag_stage, SYNCBOSS_STAGE_MUTEX);
+		diag_mutex_wait_count++;
 		scoped_guard(mutex, &sb->lock) {
+			diag_mutex_acquired_count++;
 			if (!sb->streaming) {
-				deadline = ktime_add_ms(ktime_get(), 10);
+				deadline = ktime_add_safe(ktime_get(), ms_to_ktime(10));
 				continue;
 			}
 			diag_poll_count++;
@@ -975,18 +1042,19 @@ static int syncboss_poll_thread(void *data)
 						     "Lost sensor stream: %d\n", ret);
 			}
 		}
+		WRITE_ONCE(diag_stage, SYNCBOSS_STAGE_IDLE);
 		now = ktime_get();
 		/* Keep a fixed phase, and skip missed periods instead of catching up. */
 		active = READ_ONCE(sb->motion) || READ_ONCE(sb->timing) ||
 			 READ_ONCE(sb->touch_users);
 		period = ms_to_ktime(active ? 1 : 10);
-		next = ktime_add(deadline, period);
+		next = ktime_add_safe(deadline, period);
 		if (!ktime_before(now, next)) {
 			ktime_t overdue = ktime_sub(now, next);
 			u64 missed = div64_u64(ktime_to_ns(overdue), ktime_to_ns(period)) + 1;
 
 			diag_poll_missed_count += missed;
-			next = ktime_add(now, period);
+			next = ktime_add_safe(now, period);
 		}
 		deadline = next;
 	}
