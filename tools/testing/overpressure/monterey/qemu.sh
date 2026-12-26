@@ -2,8 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Exercise the initramfs interfaces on QEMU virt. No physical USB or disk.
 set -euo pipefail
-build=${1:?usage: qemu.sh BUILD_DIR STATIC_ARM64_BUSYBOX}
+build=${1:?usage: qemu.sh BUILD_DIR STATIC_ARM64_BUSYBOX [ROOTSEL_SH]}
 busybox=${2:?provide a static arm64 BusyBox}
+if (( $# > 3 )); then
+	echo "unexpected arguments" >&2
+	exit 2
+fi
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 
@@ -23,6 +27,10 @@ $bb mkdir functions/ncm.usb0 functions/acm.GS0 configs/c.1
 $bb ln -s functions/ncm.usb0 configs/c.1/
 $bb ln -s functions/acm.GS0 configs/c.1/
 echo "Monterey: $($bb uname -r) initramfs and NCM+ACM configuration OK"
+if [ -f /storage.sh ]; then
+	cd /
+	$bb sh /storage.sh
+fi
 $bb poweroff -f
 INIT
 cat > "$tmp/contents" <<LIST
@@ -34,6 +42,21 @@ nod /dev/console 0600 0 0 c 5 1
 file /bin/busybox $busybox 0755 0 0
 file /init $tmp/init 0755 0 0
 LIST
+if [[ $# == 3 ]]; then
+	root="$tmp/data/quest1/roots/test"
+	mkdir -p "$tmp/data/quest1/boot" "$root/usr/lib/quest1/pacman" "$root/usr/lib/systemd"
+	echo test > "$tmp/data/quest1/boot/default"
+	touch "$root/.complete" "$root/usr/lib/systemd/systemd"
+	chmod +x "$root/usr/lib/systemd/systemd"
+	mkfs.vfat -C "$root/modem.img" 4096 >/dev/null
+	truncate -s 32M "$tmp/data.img"
+	mkfs.ext4 -Fq -d "$tmp/data" "$tmp/data.img"
+	cat >> "$tmp/contents" <<LIST
+file /storage.sh $(dirname "$0")/qemu-storage.sh 0755 0 0
+file /rootsel.sh $3 0644 0 0
+file /data.img $tmp/data.img 0600 0 0
+LIST
+fi
 "$build/usr/gen_init_cpio" -t 0 "$tmp/contents" | gzip -n > "$tmp/initramfs.gz"
 timeout 60 qemu-system-aarch64 -machine virt,gic-version=3 -cpu cortex-a72 \
 	-m 512 -smp 2 -nodefaults -display none -serial stdio -no-reboot \
@@ -41,4 +64,7 @@ timeout 60 qemu-system-aarch64 -machine virt,gic-version=3 -cpu cortex-a72 \
 	-append 'console=ttyAMA0 panic=-1' | tee "$tmp/log"
 release=$(cat "$build/include/config/kernel.release")
 grep -Fq "Monterey: $release initramfs and NCM+ACM configuration OK" "$tmp/log"
+if [[ $# == 3 ]]; then
+	grep -Fq "Monterey: $release root selection, shared mounts, VFAT and overlay OK" "$tmp/log"
+fi
 grep -Fq "reboot: Power down" "$tmp/log"
