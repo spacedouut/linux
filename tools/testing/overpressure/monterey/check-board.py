@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Check a Samsung Quest RAM-test DTB against the matching 4.4 DTB."""
+
+import argparse
+from pathlib import Path
+from struct import iter_unpack
+
+import libfdt
+
+
+def reservations(tree):
+    """Read active fixed ranges, ignoring dynamic pools and stale unit names."""
+    parent = tree.path_offset("/reserved-memory")
+    missing = (libfdt.NOTFOUND,)
+    node = tree.first_subnode(parent, quiet=missing)
+    while node >= 0:
+        status = tree.getprop(node, "status", quiet=missing)
+        reg = tree.getprop(node, "reg", quiet=missing)
+        if status != b"disabled\0" and isinstance(reg, bytes | bytearray):
+            for start, size in iter_unpack(">QQ", reg):
+                yield start, start + size
+        node = tree.next_subnode(node, quiet=missing)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reference", type=Path)
+    parser.add_argument("candidate", type=Path)
+    args = parser.parse_args()
+    vendor = libfdt.Fdt(args.reference.read_bytes())
+    board = libfdt.Fdt(args.candidate.read_bytes())
+    for key in ("qcom,msm-id", "qcom,board-id"):
+        if vendor.getprop(0, key) != board.getprop(0, key):
+            parser.error(f"wrong {key}")
+
+    expected = list(reservations(vendor))
+    if len(expected) != 9:
+        parser.error("expected nine fixed 4.4 Quest reservations")
+    regions = sorted(reservations(board))
+    for (_, end), (start, _) in zip(regions, regions[1:]):
+        if start < end:
+            parser.error(f"overlapping reservations at {start:#x}")
+
+    # A single downstream reservation can cover several upstream carveouts.
+    for start, end in expected:
+        covered = sum(max(0, min(end, hi) - max(start, lo)) for lo, hi in regions)
+        if covered != end - start:
+            parser.error(f"incomplete coverage of [{start:#x}, {end:#x})")
+
+    ufs = board.path_offset("/soc@0/ufshc@1da4000")
+    if board.getprop(ufs, "status").as_str() != "disabled":
+        parser.error("RAM test must leave UFS disabled")
+    print(f"{args.candidate.name}: IDs match, nine ranges covered, UFS disabled")
+
+
+if __name__ == "__main__":
+    main()
