@@ -2,7 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Exercise the initramfs interfaces on QEMU virt. No physical USB or disk.
 set -euo pipefail
-build=${1:?usage: qemu.sh BUILD_DIR STATIC_ARM64_BUSYBOX [ROOTSEL_SH]}
+ufs=()
+if [[ ${1-} == --ufs ]]; then
+	shift
+	: "${3:?--ufs requires the path to rootsel.sh}"
+	ufs=(-device 'ufs,id=ufs0,serial=monterey')
+fi
+build=${1:?usage: qemu.sh [--ufs] BUILD_DIR STATIC_ARM64_BUSYBOX [ROOTSEL_SH]}
 busybox=${2:?provide a static arm64 BusyBox}
 if (( $# > 3 )); then
 	echo "unexpected arguments" >&2
@@ -54,17 +60,30 @@ if [[ $# == 3 ]]; then
 	cat >> "$tmp/contents" <<LIST
 file /storage.sh $(dirname "$0")/qemu-storage.sh 0644 0 0
 file /rootsel.sh $3 0644 0 0
-file /data.img $tmp/data.img 0600 0 0
 LIST
+	if (( ${#ufs[@]} )); then
+		# QEMU UFS uses 4096-byte sectors. Start userdata at 1 MiB.
+		truncate -s 64M "$tmp/ufs.raw"
+		printf 'label: gpt\nstart=256, size=8192, name="userdata"\n' |
+			sfdisk --sector-size 4096 --quiet "$tmp/ufs.raw"
+		dd if="$tmp/data.img" of="$tmp/ufs.raw" bs=1M seek=1 conv=notrunc status=none
+		ufs+=(-drive "if=none,file=$tmp/ufs.raw,format=raw,id=lu0"
+		      -device 'ufs-lu,drive=lu0,bus=ufs0,lun=0')
+	else
+		echo "file /data.img $tmp/data.img 0600 0 0" >> "$tmp/contents"
+	fi
 fi
 "$build/usr/gen_init_cpio" -t 0 "$tmp/contents" | gzip -n > "$tmp/initramfs.gz"
 timeout 60 qemu-system-aarch64 -machine virt,gic-version=3 -cpu cortex-a72 \
-	-m 512 -smp 2 -nodefaults -display none -serial stdio -no-reboot \
+	-m 512 -smp 2 -nodefaults -display none -serial stdio -no-reboot "${ufs[@]}" \
 	-kernel "$build/arch/arm64/boot/Image" -initrd "$tmp/initramfs.gz" \
 	-append 'console=ttyAMA0 panic=-1' | tee "$tmp/log"
 release=$(cat "$build/include/config/kernel.release")
 grep -Fq "Monterey: $release initramfs and NCM+ACM configuration OK" "$tmp/log"
 if [[ $# == 3 ]]; then
 	grep -Fq "Monterey: $release root selection, shared mounts, VFAT and overlay OK" "$tmp/log"
+fi
+if (( ${#ufs[@]} )); then
+	grep -Fq "Monterey: found userdata on /dev/sda1" "$tmp/log"
 fi
 grep -Fq "reboot: Power down" "$tmp/log"

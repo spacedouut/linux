@@ -6,8 +6,18 @@ export PATH=/bin
 /bin/busybox --install -s /bin
 mkdir /data /newroot /firmware /run
 mount -t tmpfs none /run
-losetup /dev/loop0 /data.img
-mount -t ext4 -o rw,noatime,lazytime /dev/loop0 /data
+if test -f /data.img; then
+	losetup /dev/loop0 /data.img
+	ud=/dev/loop0
+else
+	# Match the partition discovery interface used by Quest1-SteamOS.
+	node=$(grep -lx PARTNAME=userdata /sys/class/block/sd*/uevent)
+	test "$node" = /sys/class/block/sda1/uevent
+	ud=/dev/sda1
+	test -b "$ud"
+	echo "Monterey: found userdata on $ud"
+fi
+mount -t ext4 -o rw,noatime,lazytime "$ud" /data
 # shellcheck source=/dev/null
 . /rootsel.sh
 q1_select /data "$(cat /proc/cmdline)"
