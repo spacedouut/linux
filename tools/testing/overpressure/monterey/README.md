@@ -1,6 +1,6 @@
 # Oculus Quest 1 · Samsung PVT and PVT B
 
-This is an ARM64 host build and an initramfs smoke test. The device trees leave
+This is an ARM64 host build and an initramfs smoke test. The default device trees leave
 UFS and display takeover disabled. Do not boot these outputs on a headset.
 An inherited display can remain lit at an unsafe brightness. There is no
 thermal or panel safety validation in this test.
@@ -62,6 +62,52 @@ on L24 before switching to the 3.088 V operating point. The 7.2 driver
 only enables L24, so use the operating voltage throughout. Hold L2 at
 1.2 V during bring-up because the 7.2 PHY lacks the downstream VDDA12
 vote. Revisit that extra power draw when adding suspend support.
+
+## Optional PVT B Samsung display test
+
+Use only the explicit display DTB below with the display configuration. It
+shares the PVT B bootloader IDs with the RAM and UFS targets. Never package
+them together. This variant leaves storage disabled. Run these host checks
+before considering a separate, supervised RAM test.
+
+```bash
+cat arch/arm64/configs/monterey{,-display}.config > "$KBUILD_OUTPUT/display.config"
+make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/display.config" alldefconfig
+dtb=msm8998-oculus-monterey-pvt-b-sdc-display.dtb
+make -j4 Image.gz "qcom/$dtb"
+make -j4 CHECK_DTBS=y "qcom/$dtb"
+tools/testing/overpressure/monterey/check-board.py --display \
+    "$KBUILD_OUTPUT/vs1-pvt-b-sdc.dtb" "$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/$dtb"
+tools/testing/overpressure/monterey/qemu.sh "$KBUILD_OUTPUT" "$MONTEREY_BUSYBOX"
+```
+
+The host, PHY, panel, SMMU and regulator drivers must be built in. Firmware
+can leave both panels scanning from the splash region. Delay SMMU attachment
+until the driver takes ownership and reset MDSS. Use PLL0 for both links as
+in Meta's [split DSI clock setup](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/video/fbdev/msm/mdss_dsi.c#L375-L400).
+Acquire the four supplies with a combined 64 mA request on L14, assert both
+active-low resets, wait 10–15 ms and release the supplies. AVDD follows
+[the two panel requests](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/drivers/regulator/ovr-oled-avdd-regulator.c).
+The 1.8 V AVDD descriptor represents the control circuit. Leave the inherited
+boost settings alone. The Samsung board's WLED node is disabled in 4.4.
+
+The [Lightman command table](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/dsi-panel-sdc-lightman-video.dtsi)
+sets full drive on startup. Start each prepare at zero to avoid a bright
+first frame. Nonzero requests require an active panel. Userspace can set
+the one-byte shared backlight after committing a black framebuffer. This
+does not implement the legacy framebuffer, per-eye correction or proximity
+policy.
+
+During a separately authorized off-face test, verify both DSI hosts bind
+before unused clock cleanup. Check that the CRTC is inactive and resets
+8 and 9 are low. Check both lenses externally. Stop on any unexpected light,
+deferred dependency, IOMMU fault or clock warning. For the first modeset,
+use an atomic test-only commit first, an all-black 2880×1600 buffer and
+automatic disable. Verify the request pair (5 and 133), gate (25), both
+resets and rail votes through enable and disable. Confirm the second link
+uses PLL0 and inspect shutdown for stuck byte and pixel clocks. Count
+consecutive vblank events with an active subscription. QEMU and a successful
+atomic commit cannot establish optical output or refresh cadence.
 
 ## Optional SteamOS storage test
 
