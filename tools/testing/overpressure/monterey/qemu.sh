@@ -52,7 +52,7 @@ if [[ $# == 3 ]]; then
 	truncate -s 32M "$tmp/data.img"
 	mkfs.ext4 -Fq -d "$tmp/data" "$tmp/data.img"
 	cat >> "$tmp/contents" <<LIST
-file /storage.sh $(dirname "$0")/qemu-storage.sh 0755 0 0
+file /storage.sh $(dirname "$0")/qemu-storage.sh 0644 0 0
 file /rootsel.sh $3 0644 0 0
 file /data.img $tmp/data.img 0600 0 0
 LIST

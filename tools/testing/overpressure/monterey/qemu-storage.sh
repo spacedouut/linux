@@ -1,11 +1,11 @@
-#!/bin/busybox sh
 # SPDX-License-Identifier: GPL-2.0-only
+# shellcheck shell=sh
 # Executed in QEMU with a throwaway versioned install.
 set -eu
 export PATH=/bin
 /bin/busybox --install -s /bin
 mkdir /data /newroot /firmware /run
-mount -t tmpfs tmpfs /run
+mount -t tmpfs none /run
 losetup /dev/loop0 /data.img
 mount -t ext4 -o rw,noatime,lazytime /dev/loop0 /data
 # shellcheck source=/dev/null
@@ -20,7 +20,8 @@ losetup -r /dev/loop1 /newroot/modem.img
 mount -t vfat -o ro,shortname=lower,uid=1000,gid=1000,dmask=222,fmask=333 /dev/loop1 /firmware
 mkdir -p /newroot/system/vendor/lib64/hw
 mkdir /run/up /run/work /run/hw
-mount -t overlay overlay -o lowerdir=/newroot/system/vendor/lib64/hw,upperdir=/run/up,workdir=/run/work /run/hw
+mount -t overlay none -o lowerdir=/newroot/system/vendor/lib64/hw,\
+upperdir=/run/up,workdir=/run/work /run/hw
 touch /run/hw/probe
 test -f /run/up/probe
 printf '%s' /run/fw > /sys/module/firmware_class/parameters/path
