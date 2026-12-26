@@ -124,6 +124,8 @@
 		};
 
 		vreg_l2a_1p2: l2 {
+			/* The QUSB2 driver lacks a separate VDDA12 vote. */
+			regulator-always-on;
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
 		};
@@ -160,6 +162,7 @@
 };
 
 &usb3 {
+	qcom,select-utmi-as-pipe-clk;
 	status = "okay";
 };
 

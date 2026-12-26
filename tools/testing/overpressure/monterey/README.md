@@ -56,7 +56,9 @@ SMEM. The 36 MiB splash starts at 0x9d600000 in source and 0x9d400000 in a
 live PVT B tree. Reserve their 38 MiB union until scanout ownership is known.
 
 The initial USB path uses the MSM8998 QUSB2 PHY in peripheral mode only.
-The 4.4 MSM8998 tree wires L1, L12 and L24. Its `phy-msm-qusb-v2.c`
-requests at least 3.075 V on L24. Use the 3.088 V PM8998 setting in the
-7.2 MTP board because the 7.2 PHY enables the regulator without setting
-its voltage. SuperSpeed and host mode remain untested and disabled.
+With the SuperSpeed PHY off, use UTMI for the PIPE clock. The 4.4 MSM8998
+tree wires L1, L2, L12 and L24. Its QUSB2 driver requests 2.4 V to 3.088 V
+on L24 before switching to the 3.088 V operating point. The 7.2 driver
+only enables L24, so use the operating voltage throughout. Hold L2 at
+1.2 V during bring-up because the 7.2 PHY lacks the downstream VDDA12
+vote. Revisit that extra power draw when adding suspend support.
