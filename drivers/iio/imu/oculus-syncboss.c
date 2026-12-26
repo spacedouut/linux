@@ -103,6 +103,9 @@ struct syncboss {
 	struct iio_dev *imu;
 	struct iio_dev *sync;
 	s64 offset;
+	u64 offset_update_ns;
+	s64 last_motion_ns;
+	s64 last_pulse_ns;
 	u64 last_us;
 	u64 last_sync_us;
 	u8 sequence;
@@ -226,7 +229,10 @@ static void syncboss_push(struct syncboss *sb, const struct syncboss_batch *batc
 		if (j != ARRAY_SIZE(scan.axis))
 			continue;
 		timestamp = sb->offset + (s64)us * NSEC_PER_USEC;
+		if (timestamp <= sb->last_motion_ns)
+			timestamp = sb->last_motion_ns + 1;
 		sb->last_us = us;
+		sb->last_motion_ns = timestamp;
 		if (iio_push_to_buffers_with_ts(sb->imu, &scan, sizeof(scan), timestamp)) {
 			diag_buffer_full_count++;
 			dev_warn_ratelimited(&sb->spi->dev, "Motion buffer full\n");
@@ -253,7 +259,10 @@ static void syncboss_push_pulses(struct syncboss *sb, const struct syncboss_batc
 		scan.counter = get_unaligned_le32(p + 9);
 		scan.id = p[13] & 0xf;
 		timestamp = sb->offset + (s64)us * NSEC_PER_USEC;
+		if (timestamp <= sb->last_pulse_ns)
+			timestamp = sb->last_pulse_ns + 1;
 		sb->last_sync_us = us;
+		sb->last_pulse_ns = timestamp;
 		if (iio_push_to_buffers_with_ts(sb->sync, &scan, sizeof(scan), timestamp))
 			dev_warn_ratelimited(&sb->spi->dev, "Frame sync buffer full\n");
 	}
@@ -271,13 +280,24 @@ static void syncboss_push_batch(struct syncboss *sb, const struct syncboss_batch
 	if (!newest || newest > S64_MAX / NSEC_PER_USEC / 2)
 		return;
 
-	/*
-	 * Both streams use one microsecond counter. Anchor the newest sample
-	 * to its arrival once, retaining the offset while either stream runs.
-	 */
-	if (!sb->last_us && !sb->last_sync_us)
-		sb->offset = iio_get_time_ns(motion ? sb->imu : sb->sync) -
-			     (s64)newest * NSEC_PER_USEC;
+	/* Both streams share a counter; follow host time with bounded slew. */
+	{
+		u64 now = iio_get_time_ns(motion ? sb->imu : sb->sync);
+		s64 arrival = (s64)now - (s64)newest * NSEC_PER_USEC;
+
+		if (!sb->last_us && !sb->last_sync_us) {
+			sb->offset = arrival;
+		} else {
+			u64 elapsed = now > sb->offset_update_ns ?
+				now - sb->offset_update_ns : 0;
+			s64 up = min_t(u64, elapsed / 10000, S64_MAX);
+
+			/* Correct lag promptly; limit positive drift correction to 100 ppm. */
+			sb->offset += clamp_t(s64, arrival - sb->offset,
+					      -100 * NSEC_PER_USEC, up);
+		}
+		sb->offset_update_ns = now;
+	}
 	if (motion)
 		syncboss_push(sb, batch);
 	if (pulse)
@@ -989,6 +1009,7 @@ static int syncboss_disable_motion(struct syncboss *sb)
 {
 	WRITE_ONCE(sb->motion, false);
 	sb->last_us = 0;
+	sb->last_motion_ns = 0;
 	return syncboss_command(sb, SB_IMU_DISABLE, NULL, 0, 0, NULL, 0);
 }
 
@@ -1029,6 +1050,7 @@ static int syncboss_pre_disable(struct iio_dev *dev)
 		return sb->motion ? syncboss_disable_motion(sb) : 0;
 	WRITE_ONCE(sb->timing, false);
 	sb->last_sync_us = 0;
+	sb->last_pulse_ns = 0;
 	atomic_set(&sb->poll_wake, 1);
 	wake_up(&sb->poll_wait);
 	return 0;
