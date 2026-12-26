@@ -103,3 +103,25 @@ a read-only VFAT image, a tmpfs-backed overlay, firmware loader controls,
 zstd zram selection and v1 cpuset and CPU mounts. The systemd file is an empty
 executable marker. This stops before starting PID 1 from disk. Actual UFS
 discovery, the installed OS and headset peripherals still need separate tests.
+
+### QEMU UFS discovery
+
+For a virtual controller test, add the following three test-only settings
+to `steamos.inputs` before running the storage configuration and build.
+Use QEMU with the `ufs` and `ufs-lu` devices, plus an `sfdisk` supporting
+`--sector-size`. The test creates a temporary 64 MiB GPT disk with a single
+32 MiB partition named `userdata`.
+
+```bash
+printf '%s\n' CONFIG_PCI=y CONFIG_PCI_HOST_GENERIC=y CONFIG_SCSI_UFSHCD_PCI=y \
+    >> "$KBUILD_OUTPUT/steamos.inputs"
+make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/steamos.inputs" alldefconfig
+make -j4 Image.gz
+"$testdir/qemu.sh" --ufs "$KBUILD_OUTPUT" "$MONTEREY_BUSYBOX" \
+    "$QUEST1_STEAMOS/initrd/rootsel.sh"
+```
+
+The guest must discover exactly one `PARTNAME=userdata` on the first scan,
+mount it through the SCSI disk driver and pass the same root checks. This
+exercises the generic UFS stack through PCI. Qualcomm's platform controller,
+PHY, regulators and bootloader timing are outside the simulation.
