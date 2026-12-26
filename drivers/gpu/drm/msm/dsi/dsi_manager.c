@@ -91,7 +91,9 @@ static int dsi_mgr_setup_components(int id)
 							other_dsi : msm_dsi;
 
 		/*
-		 * PLL0 is to drive both DSI link clocks in bonded DSI mode.
+		 * PLL0 (DSI0) drives both DSI link clocks in bonded DSI mode,
+		 * independent of which DSI link is the panel's DRM master. Set
+		 * both PHY usecases before either host enables its link clocks.
 		 *
 		 * Set the usecase before calling msm_dsi_host_register(), which would
 		 * already program the PLL source mux based on a default usecase.
@@ -148,6 +150,8 @@ dsi_mgr_phy_enable(int id,
 	 */
 	if (IS_BONDED_DSI() && mdsi && sdsi) {
 		if (!mdsi->phy_enabled && !sdsi->phy_enabled) {
+			pr_info("monterey-bond: reset phy%d/phy%d; configure PLL0 before link clocks\n",
+				DSI_CLOCK_MASTER, DSI_CLOCK_SLAVE);
 			msm_dsi_host_reset_phy(mdsi->host);
 			msm_dsi_host_reset_phy(sdsi->host);
 

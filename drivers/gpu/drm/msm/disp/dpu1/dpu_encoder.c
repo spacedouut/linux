@@ -2216,6 +2216,7 @@ static void dpu_encoder_prep_dsc(struct dpu_encoder_virt *dpu_enc,
 	int this_frame_slices;
 	int intf_ip_w, enc_ip_w;
 	int dsc_common_mode;
+	struct drm_dsc_config picture;
 	int pic_width;
 	u32 initial_lines;
 	int num_dsc = 0;
@@ -2244,8 +2245,26 @@ static void dpu_encoder_prep_dsc(struct dpu_encoder_virt *dpu_enc,
 	this_frame_slices = pic_width / dsc->slice_width;
 	intf_ip_w = this_frame_slices * dsc->slice_width;
 
-	enc_ip_w = intf_ip_w / num_dsc;
+	/*
+	 * Separate interfaces each have their own DSC input width. Only divide
+	 * the width when multiple DSCs merge one interface's stream.
+	 */
+	enc_ip_w = intf_ip_w;
+	if (dpu_encoder_use_dsc_merge(enc_master->parent))
+		enc_ip_w /= num_dsc;
 	initial_lines = dpu_encoder_dsc_initial_line_calc(dsc, enc_ip_w);
+
+	/* Dual-display MDSS programs the full picture into both encoders.
+	 * The DSI hosts and panel PPS retain their per-link dimensions.
+	 */
+	if (num_dsc == 2 && !(dsc_common_mode & DSC_MODE_MULTIPLEX) &&
+	    enc_master->cached_mode.hdisplay == 2 * pic_width) {
+		picture = *dsc;
+		picture.pic_width = enc_master->cached_mode.hdisplay;
+		dsc = &picture;
+		pr_info_once("monterey-bond: DSC picture=%u input=%d common=%x\n",
+			     picture.pic_width, enc_ip_w, dsc_common_mode);
+	}
 
 	for (i = 0; i < num_dsc; i++)
 		dpu_encoder_dsc_pipe_cfg(ctl, hw_dsc[i], hw_pp[i],
@@ -3161,4 +3180,31 @@ void dpu_encoder_phys_init(struct dpu_encoder_phys *phys_enc,
 	atomic_set(&phys_enc->underrun_cnt, 0);
 
 	init_waitqueue_head(&phys_enc->pending_kickoff_wq);
+}
+
+void dpu_encoder_dump_bond(struct dpu_encoder_phys *phys_enc)
+{
+	/* Keep the extra split diagnostics bounded across repeated timeouts. */
+	static atomic_t split_timeout_dumps = ATOMIC_INIT(0);
+	struct dpu_encoder_virt *dpu_enc =
+		to_dpu_encoder_virt(phys_enc->parent);
+	int i;
+	if (phys_enc->split_role != ENC_ROLE_SOLO &&
+	    atomic_inc_return(&split_timeout_dumps) <= 4) {
+		for (i = 0; i < dpu_enc->num_phys_encs; i++) {
+			struct dpu_encoder_phys *peer = dpu_enc->phys_encs[i];
+			struct dpu_hw_intf_status status = { 0 };
+			u32 flush = peer->hw_ctl &&
+				peer->hw_ctl->ops.get_flush_register ?
+				peer->hw_ctl->ops.get_flush_register(peer->hw_ctl) : 0;
+			if (peer->hw_intf && peer->hw_intf->ops.get_status)
+				peer->hw_intf->ops.get_status(peer->hw_intf, &status);
+			pr_err("monterey-bond: timeout role=%d intf=%d ctl=%d enabled=%u frame=%u line=%u flush=0x%08x\n",
+			       peer->split_role,
+			       peer->hw_intf ? peer->hw_intf->idx - INTF_0 : -1,
+			       peer->hw_ctl ? peer->hw_ctl->idx - CTL_0 : -1,
+			       status.is_en, status.frame_count, status.line_count,
+			       flush);
+		}
+	}
 }

@@ -34,6 +34,10 @@
 &mdss_dsi0 {
 	vdd-supply = <&vreg_l1a_0p875>;
 	vdda-supply = <&vreg_l2a_1p2>;
+	/* DSI0 owns the bonded link clock; PLL0 is shared with DSI1. */
+	qcom,dual-dsi-mode;
+	qcom,master-dsi;
+	qcom,sync-dual-dsi;
 	status = "okay";
 
 	panel@0 {
@@ -44,11 +48,25 @@
 		avdd-supply = <&oled_avdd>;
 		vddio-supply = <&oled_vddio>;
 		vci-supply = <&oled_vci>;
-		reset-gpios = <&tlmm 8 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&tlmm 8 GPIO_ACTIVE_LOW>,
+			      <&tlmm 9 GPIO_ACTIVE_LOW>;
 
-		port {
-			panel0_in: endpoint {
-				remote-endpoint = <&mdss_dsi0_out>;
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				panel0_in: endpoint {
+					remote-endpoint = <&mdss_dsi0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				panel1_in: endpoint {
+					remote-endpoint = <&mdss_dsi1_out>;
+				};
 			};
 		};
 	};
@@ -67,24 +85,10 @@
 &mdss_dsi1 {
 	vdd-supply = <&vreg_l1a_0p875>;
 	vdda-supply = <&vreg_l2a_1p2>;
+	/* DSI1 is the command trigger for synchronized writes to both panels. */
+	qcom,dual-dsi-mode;
+	qcom,sync-dual-dsi;
 	status = "okay";
-
-	panel@0 {
-		compatible = "samsung,lightman";
-		reg = <0>;
-		rotation = <180>;
-		vdd-supply = <&vreg_l14a_1p88>;
-		avdd-supply = <&oled_avdd>;
-		vddio-supply = <&oled_vddio>;
-		vci-supply = <&oled_vci>;
-		reset-gpios = <&tlmm 9 GPIO_ACTIVE_LOW>;
-
-		port {
-			panel1_in: endpoint {
-				remote-endpoint = <&mdss_dsi1_out>;
-			};
-		};
-	};
 };
 
 &mdss_dsi1_out {

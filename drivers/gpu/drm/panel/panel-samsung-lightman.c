@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * One Samsung Lightman OLED per DSI host on the original Oculus Quest.
+ * Two Samsung Lightman OLEDs form one bonded DSI display on Monterey.
  * Timing and commands from Oculus' dsi-panel-sdc-lightman-video.dtsi.
  */
 #include <linux/backlight.h>
@@ -9,6 +9,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_graph.h>
 #include <linux/regulator/consumer.h>
 
 #include <drm/display/drm_dsc_helper.h>
@@ -19,7 +20,7 @@
 #include <drm/drm_probe_helper.h>
 #include <video/mipi_display.h>
 
-static const struct drm_display_mode lightman_mode = {
+static const struct drm_display_mode lightman_single_mode = {
 	.clock = (1870 * 1624 * 72 + 500) / 1000,
 	.hdisplay = 1440,
 	.hsync_start = 1440 + 250,
@@ -33,6 +34,28 @@ static const struct drm_display_mode lightman_mode = {
 	.height_mm = 66,
 	.type = DRM_MODE_TYPE_DRIVER,
 };
+
+/* The bonded mode is the complete tiled display; each link carries 1440 px. */
+static const struct drm_display_mode lightman_bonded_mode = {
+	.clock = (3740 * 1624 * 72 + 500) / 1000,
+	.hdisplay = 2880,
+	.hsync_start = 2880 + 500,
+	.hsync_end = 2880 + 500 + 140,
+	.htotal = 3740,
+	.vdisplay = 1600,
+	.vsync_start = 1600 + 10,
+	.vsync_end = 1600 + 10 + 8,
+	.vtotal = 1624,
+	.width_mm = 118,
+	.height_mm = 66,
+	.type = DRM_MODE_TYPE_DRIVER,
+};
+
+static bool lightman_is_bonded(struct mipi_dsi_device *dsi)
+{
+	return of_property_read_bool(dsi->dev.of_node->parent,
+				     "qcom,dual-dsi-mode");
+}
 
 struct lightman_supply_config {
 	const char *name;
@@ -75,7 +98,8 @@ static const struct lightman_supply_config lightman_supplies[] = {
 struct lightman {
 	struct drm_panel panel;
 	enum drm_panel_orientation orientation;
-	struct gpio_desc *reset;
+	struct gpio_descs *resets;
+	struct mipi_dsi_device *cmd;
 	struct regulator_bulk_data supplies[ARRAY_SIZE(lightman_supplies)];
 	struct drm_dsc_config dsc;
 	/* Serialize brightness transfers with startup and sleep. */
@@ -85,6 +109,14 @@ struct lightman {
 	bool awake;
 };
 
+static int lightman_reset(struct lightman *ctx, bool asserted)
+{
+	unsigned long bits = asserted ? GENMASK(ctx->resets->ndescs - 1, 0) : 0;
+
+	return gpiod_set_array_value_cansleep(ctx->resets->ndescs,
+					      ctx->resets->desc, ctx->resets->info, &bits);
+}
+
 static int lightman_init_dsc(struct drm_dsc_config *dsc)
 {
 	int ret;
@@ -93,8 +125,9 @@ static int lightman_init_dsc(struct drm_dsc_config *dsc)
 	dsc->dsc_version_minor = 1;
 	dsc->bits_per_component = 8;
 	dsc->bits_per_pixel = 8 << 4;
-	dsc->pic_width = lightman_mode.hdisplay;
-	dsc->pic_height = lightman_mode.vdisplay;
+	/* Meta config0: one 1440x16 slice on each bonded link. */
+	dsc->pic_width = lightman_single_mode.hdisplay;
+	dsc->pic_height = lightman_single_mode.vdisplay;
 	dsc->slice_width = dsc->pic_width;
 	dsc->slice_height = 16;
 	dsc->slice_count = 1;
@@ -123,7 +156,7 @@ static void lightman_timing(struct mipi_dsi_multi_context *ctx)
 static int lightman_update_status(struct backlight_device *bl)
 {
 	struct lightman *ctx = bl_get_data(bl);
-	struct mipi_dsi_device *dsi = to_mipi_dsi_device(ctx->panel.dev);
+	struct mipi_dsi_device *dsi = ctx->cmd;
 	ssize_t ret;
 
 	guard(mutex)(&ctx->lock);
@@ -193,7 +226,8 @@ static int lightman_on(struct mipi_dsi_device *dsi, u8 brightness)
 	mipi_dsi_dcs_write_var_seq_multi(&ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS, brightness);
 	mipi_dsi_dcs_set_tear_scanline_multi(&ctx, 0);
 	mipi_dsi_dcs_set_tear_on_multi(&ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
-	mipi_dsi_dcs_set_column_address_multi(&ctx, 0, lightman_mode.hdisplay - 1);
+	mipi_dsi_dcs_set_column_address_multi(&ctx, 0,
+					       lightman_single_mode.hdisplay - 1);
 	mipi_dsi_dcs_set_display_on_multi(&ctx);
 	mipi_dsi_usleep_range(&ctx, 5000, 6000);
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
@@ -206,7 +240,7 @@ static int lightman_power_off(struct lightman *ctx, unsigned int count)
 	int first_err = 0, ret;
 
 	ctx->powered = false;
-	ret = gpiod_set_value_cansleep(ctx->reset, 1);
+	ret = lightman_reset(ctx, true);
 	if (ret)
 		first_err = ret;
 	if (count)
@@ -301,10 +335,14 @@ static int lightman_handoff(struct lightman *ctx)
 {
 	int i, ret;
 
-	ret = gpiod_get_value_cansleep(ctx->reset);
-	if (ret < 0)
-		return ret;
-	if (ret)
+	for (i = 0; i < ctx->resets->ndescs; i++) {
+		ret = gpiod_get_value_cansleep(ctx->resets->desc[i]);
+		if (ret < 0)
+			return ret;
+		if (!ret)
+			break;
+	}
+	if (i == ctx->resets->ndescs)
 		return 0;
 
 	for (i = 0; i < ARRAY_SIZE(ctx->supplies); i++) {
@@ -327,20 +365,20 @@ static int lightman_prepare(struct drm_panel *panel)
 		return ret;
 
 	/* Active low reset, physical sequence high, low, high. */
-	ret = gpiod_set_value_cansleep(ctx->reset, 0);
+	ret = lightman_reset(ctx, false);
 	if (ret)
 		goto power_off;
 	usleep_range(10000, 11000);
-	ret = gpiod_set_value_cansleep(ctx->reset, 1);
+	ret = lightman_reset(ctx, true);
 	if (ret)
 		goto power_off;
 	usleep_range(10000, 11000);
-	ret = gpiod_set_value_cansleep(ctx->reset, 0);
+	ret = lightman_reset(ctx, false);
 	if (ret)
 		goto power_off;
 	usleep_range(10000, 11000);
 
-	ret = lightman_on(to_mipi_dsi_device(panel->dev), ctx->brightness);
+	ret = lightman_on(ctx->cmd, ctx->brightness);
 	if (!ret) {
 		ctx->awake = true;
 		return 0;
@@ -356,7 +394,7 @@ power_off:
 static int lightman_disable(struct drm_panel *panel)
 {
 	struct lightman *ctx = container_of(panel, struct lightman, panel);
-	struct mipi_dsi_multi_context dsi = { .dsi = to_mipi_dsi_device(panel->dev) };
+	struct mipi_dsi_multi_context dsi = { .dsi = ctx->cmd };
 
 	guard(mutex)(&ctx->lock);
 	ctx->awake = false;
@@ -387,7 +425,11 @@ static int lightman_unprepare(struct drm_panel *panel)
 
 static int lightman_get_modes(struct drm_panel *panel, struct drm_connector *connector)
 {
-	return drm_connector_helper_get_modes_fixed(connector, &lightman_mode);
+	struct mipi_dsi_device *dsi = to_mipi_dsi_device(panel->dev);
+	const struct drm_display_mode *mode = lightman_is_bonded(dsi) ?
+		&lightman_bonded_mode : &lightman_single_mode;
+
+	return drm_connector_helper_get_modes_fixed(connector, mode);
 }
 
 static enum drm_panel_orientation lightman_get_orientation(struct drm_panel *panel)
@@ -429,9 +471,31 @@ static int lightman_probe(struct mipi_dsi_device *dsi)
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to get supplies\n");
 
-	ctx->reset = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
-	if (IS_ERR(ctx->reset))
-		return dev_err_probe(dev, PTR_ERR(ctx->reset), "Failed to get reset\n");
+	ctx->resets = devm_gpiod_get_array(dev, "reset", GPIOD_ASIS);
+	if (IS_ERR(ctx->resets))
+		return dev_err_probe(dev, PTR_ERR(ctx->resets), "Failed to get resets\n");
+	if (ctx->resets->ndescs != (lightman_is_bonded(dsi) ? 2 : 1))
+		return -EINVAL;
+
+	ctx->cmd = dsi;
+	if (lightman_is_bonded(dsi)) {
+		const struct mipi_dsi_device_info info = { .type = "lightman-secondary" };
+		struct device_node *node;
+		struct mipi_dsi_host *host;
+
+		node = of_graph_get_remote_node(dev->of_node, 1, -1);
+		if (!node)
+			return -ENODEV;
+		host = of_find_mipi_dsi_host_by_node(node);
+		of_node_put(node);
+		if (!host)
+			return -EPROBE_DEFER;
+
+		/* MSM triggers a synchronized write to both hosts from DSI1. */
+		ctx->cmd = devm_mipi_dsi_device_register_full(dev, host, &info);
+		if (IS_ERR(ctx->cmd))
+			return PTR_ERR(ctx->cmd);
+	}
 
 	mutex_init(&ctx->lock);
 	ret = devm_add_action_or_reset(dev, lightman_release_supplies, ctx);
@@ -442,9 +506,11 @@ static int lightman_probe(struct mipi_dsi_device *dsi)
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to claim boot supplies\n");
 
-	ret = gpiod_direction_output(ctx->reset, 1);
-	if (ret)
-		return dev_err_probe(dev, ret, "Failed to assert reset\n");
+	for (i = 0; i < ctx->resets->ndescs; i++) {
+		ret = gpiod_direction_output(ctx->resets->desc[i], 1);
+		if (ret)
+			return dev_err_probe(dev, ret, "Failed to assert reset\n");
+	}
 
 	ret = of_drm_get_panel_orientation(dev->of_node, &ctx->orientation);
 	if (ret)
@@ -459,6 +525,16 @@ static int lightman_probe(struct mipi_dsi_device *dsi)
 	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_CLOCK_NON_CONTINUOUS;
 	dsi->dsc = &ctx->dsc;
 	dsi->dsc_slice_per_pkt = 1;
+	if (ctx->cmd != dsi) {
+		ctx->cmd->lanes = dsi->lanes;
+		ctx->cmd->format = dsi->format;
+		ctx->cmd->mode_flags = dsi->mode_flags;
+		ctx->cmd->dsc = dsi->dsc;
+		ctx->cmd->dsc_slice_per_pkt = 1;
+		ret = devm_mipi_dsi_attach(dev, ctx->cmd);
+		if (ret)
+			return dev_err_probe(dev, ret, "Failed to attach DSI1\n");
+	}
 	ctx->panel.prepare_prev_first = true;
 	ctx->brightness = props.brightness;
 	bl = devm_backlight_device_register(dev, dev_name(dev), dev, ctx,

@@ -214,8 +214,8 @@ static void discover(struct eye eyes[2])
 		e->plane = find_primary(idx, n ? eyes[0].plane : 0);
 		request(MODE_CREATEPROPBLOB, blob);
 		e->mode = blob.blob_id;
-		printf("Output %u connector %u CRTC %u plane %u clock %u kHz\n",
-		       conn.connector_type_id, e->connector, e->crtc, e->plane, m.clock);
+		printf("Output eye[%d] resource_index %d connector %u CRTC %u plane %u device /dev/dri/card0 clock %u kHz\n",
+		       n, idx, e->connector, e->crtc, e->plane, m.clock);
 		n++;
 	}
 	require(n == 2, "both eyes");

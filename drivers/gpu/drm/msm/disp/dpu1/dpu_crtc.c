@@ -1608,6 +1608,12 @@ static struct msm_display_topology dpu_crtc_get_topology(
 		topology.num_lm = min(num_rt_intf, topology.num_lm);
 
 	if (topology.num_dsc) {
+		/* A bonded pair with one DSC per link cannot use DSC merge.
+		 * Each half must fit in a single layer mixer.
+		 */
+		if (num_rt_intf == 2 && dpu_kms->catalog->dsc_count == 2 &&
+		    mode->hdisplay <= 2 * dpu_kms->catalog->caps->max_mixer_width)
+			topology.num_lm = num_rt_intf;
 		if (num_rt_intf == 1)
 			topology.num_lm = topology.num_dsc;
 		topology.num_dsc = topology.num_lm;

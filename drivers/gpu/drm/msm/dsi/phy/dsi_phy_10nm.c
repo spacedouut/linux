@@ -374,6 +374,25 @@ static int dsi_pll_10nm_vco_prepare(struct clk_hw *hw)
 	if (pll_10nm->slave)
 		writel(0x01, pll_10nm->slave->phy->base + REG_DSI_10nm_PHY_CMN_RBUF_CTRL);
 
+	/* Read back the live routing and enable state for bonded-panel bring-up. */
+	if (pll_10nm->slave) {
+		u32 master_cfg = readl(pll_10nm->phy->base +
+				      REG_DSI_10nm_PHY_CMN_CLK_CFG1);
+		u32 slave_cfg = readl(pll_10nm->slave->phy->base +
+				     REG_DSI_10nm_PHY_CMN_CLK_CFG1);
+		u32 master_ctrl = readl(pll_10nm->phy->base +
+				       REG_DSI_10nm_PHY_CMN_PLL_CNTRL);
+		u32 slave_ctrl = readl(pll_10nm->slave->phy->base +
+				      REG_DSI_10nm_PHY_CMN_PLL_CNTRL);
+		u32 master_status = readl(pll_10nm->phy->pll_base +
+					  REG_DSI_10nm_PHY_PLL_COMMON_STATUS_ONE);
+
+		pr_info("monterey-bond: pll%d->phy%d cfg1=0x%08x/0x%08x ctrl=0x%08x/0x%08x lock=0x%08x\n",
+			pll_10nm->phy->id, pll_10nm->slave->phy->id,
+			master_cfg, slave_cfg, master_ctrl, slave_ctrl,
+			master_status);
+	}
+
 error:
 	return rc;
 }
@@ -538,6 +557,13 @@ static int dsi_10nm_set_usecase(struct msm_dsi_phy *phy)
 		break;
 	case MSM_DSI_PHY_MASTER:
 		pll_10nm->slave = pll_10nm_list[(pll_10nm->phy->id + 1) % DSI_MAX];
+		if (!pll_10nm->slave || !pll_10nm->slave->phy ||
+		    pll_10nm->slave->phy->id !=
+				(pll_10nm->phy->id + 1) % DSI_MAX) {
+			DRM_DEV_ERROR(&phy->pdev->dev,
+				      "bonded PLL peer PHY is unavailable\n");
+			return -ENODEV;
+		}
 		break;
 	case MSM_DSI_PHY_SLAVE:
 		data = 0x1; /* external PLL */
@@ -548,6 +574,22 @@ static int dsi_10nm_set_usecase(struct msm_dsi_phy *phy)
 
 	/* set PLL src */
 	writel(data << 2, base + REG_DSI_10nm_PHY_CMN_CLK_CFG1);
+	if (phy->usecase == MSM_DSI_PHY_MASTER ||
+	    phy->usecase == MSM_DSI_PHY_SLAVE) {
+		u32 cfg1 = readl(base + REG_DSI_10nm_PHY_CMN_CLK_CFG1);
+		bool external = cfg1 & BIT(2);
+		bool expected_external = phy->usecase == MSM_DSI_PHY_SLAVE;
+
+		pr_info("monterey-bond: phy%d usecase=%u pll_src=%s cfg1=0x%08x\n",
+			phy->id, (unsigned int)phy->usecase,
+			external ? "external" : "internal", cfg1);
+		if (external != expected_external) {
+			DRM_DEV_ERROR(&phy->pdev->dev,
+				      "bonded PLL source readback mismatch: expected %s, cfg1=0x%08x\n",
+				      expected_external ? "external" : "internal", cfg1);
+			return -EIO;
+		}
+	}
 
 	return 0;
 }

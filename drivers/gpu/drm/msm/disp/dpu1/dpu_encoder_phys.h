@@ -364,4 +364,6 @@ void dpu_encoder_frame_done_callback(
 void dpu_encoder_phys_init(struct dpu_encoder_phys *phys,
 			   struct dpu_enc_phys_init_params *p);
 
+void dpu_encoder_dump_bond(struct dpu_encoder_phys *phys_enc);
+
 #endif /* __dpu_encoder_phys_H__ */

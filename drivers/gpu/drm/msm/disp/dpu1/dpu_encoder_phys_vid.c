@@ -650,6 +650,7 @@ static int dpu_encoder_phys_vid_wait_for_commit_done(
 			  phys_enc->parent->name,
 			  phys_enc->split_role,
 			  hw_ctl->ops.get_flush_register(hw_ctl));
+		dpu_encoder_dump_bond(phys_enc);
 		return -ETIMEDOUT;
 	}
 

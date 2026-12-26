@@ -58,6 +58,21 @@ static void dpu_hw_setup_split_pipe(struct dpu_hw_mdp *mdp,
 	DPU_REG_WRITE(c, SPLIT_DISPLAY_LOWER_PIPE_CTRL, lower_pipe);
 	DPU_REG_WRITE(c, SPLIT_DISPLAY_UPPER_PIPE_CTRL, upper_pipe);
 	DPU_REG_WRITE(c, SPLIT_DISPLAY_EN, cfg->en & 0x1);
+
+	if (cfg->en) {
+		u32 split_en_readback, lower_pipe_readback, upper_pipe_readback;
+		u32 split_flush_readback;
+
+		split_en_readback = DPU_REG_READ(c, SPLIT_DISPLAY_EN);
+		lower_pipe_readback = DPU_REG_READ(c, SPLIT_DISPLAY_LOWER_PIPE_CTRL);
+		upper_pipe_readback = DPU_REG_READ(c, SPLIT_DISPLAY_UPPER_PIPE_CTRL);
+		split_flush_readback = DPU_REG_READ(c, SSPP_SPARE);
+
+		pr_info("monterey-bond: split display enabled=%u lower=0x%08x upper=0x%08x split_flush=%u (configured=%u)\n",
+			!!(split_en_readback & 0x1), lower_pipe_readback,
+			upper_pipe_readback, !!(split_flush_readback & 0x1),
+			cfg->split_flush_en);
+	}
 }
 
 static bool dpu_hw_setup_clk_force_ctrl(struct dpu_hw_mdp *mdp,

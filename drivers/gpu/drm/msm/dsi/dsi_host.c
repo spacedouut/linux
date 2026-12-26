@@ -665,6 +665,13 @@ static void dsi_calc_pclk(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 	msm_host->byte_clk_rate = dsi_byte_clk_get_rate(&msm_host->base, is_bonded_dsi,
 							msm_host->mode);
 
+	if (is_bonded_dsi && msm_host->dsc)
+		dev_info(&msm_host->pdev->dev,
+			 "monterey-bond: host=%d mode_pclk=%u kHz host_pclk=%lu host_byte_clk=%lu lanes=%u dsc_bpp=%u/16\n",
+			 msm_host->id, msm_host->mode->clock,
+			 msm_host->pixel_clk_rate, msm_host->byte_clk_rate,
+			 msm_host->lanes, msm_host->dsc->bits_per_pixel);
+
 	DBG("pclk=%lu, bclk=%lu", msm_host->pixel_clk_rate,
 				msm_host->byte_clk_rate);
 }
@@ -943,6 +950,11 @@ static void dsi_update_dsc_timing(struct msm_dsi_host *msm_host, bool is_cmd_mod
 
 	eol_byte_num = total_bytes_per_intf % 3;
 	pkt_per_line = slice_per_intf / msm_host->dsc_slice_per_pkt;
+	dev_info(&msm_host->pdev->dev,
+		 "monterey-bond: host=%d DSC slices_per_intf=%u slices_per_pkt=%u chunk=%u bytes_per_pkt=%u wc=%u eol=%u pkt_per_line=%u\n",
+		 msm_host->id, slice_per_intf, msm_host->dsc_slice_per_pkt,
+		 dsc->slice_chunk_size, bytes_per_pkt, bytes_per_pkt,
+		 eol_byte_num, pkt_per_line);
 
 	if (is_cmd_mode) /* packet data type */
 		reg = DSI_COMMAND_COMPRESSION_MODE_CTRL_STREAM0_DATATYPE(MIPI_DSI_DCS_LONG_WRITE);
@@ -1012,6 +1024,12 @@ static void dsi_timing_setup(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 		ha_end /= 2;
 		hdisplay /= 2;
 	}
+	if (is_bonded_dsi && msm_host->dsc)
+		dev_info(&msm_host->pdev->dev,
+			 "monterey-bond: host=%d mode=%ux%u htotal=%u hsync=%u..%u vtotal=%u; link timing pre-DSC hdisplay=%u htotal=%u hsync_end=%u hactive=%u..%u\n",
+			 msm_host->id, mode->hdisplay, mode->vdisplay,
+			 mode->htotal, mode->hsync_start, mode->hsync_end,
+			 mode->vtotal, hdisplay, h_total, hs_end, ha_start, ha_end);
 
 	if (msm_host->dsc) {
 		struct drm_dsc_config *dsc = msm_host->dsc;
@@ -1065,6 +1083,15 @@ static void dsi_timing_setup(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 
 		h_total += hdisplay;
 		ha_end = ha_start + hdisplay;
+		if (is_bonded_dsi)
+			dev_info(&msm_host->pdev->dev,
+				 "monterey-bond: host=%d DSC pic=%ux%u slice=%ux%u count=%u chunk=%u bpp=%u/16 widebus=%u bits_per_pclk=%u bytes_per_line=%u link hdisplay=%u htotal=%u hsync=0..%u hactive=%u..%u vtotal=%u\n",
+				 msm_host->id, dsc->pic_width, dsc->pic_height,
+				 dsc->slice_width, dsc->slice_height,
+				 dsc->slice_count, dsc->slice_chunk_size,
+				 dsc->bits_per_pixel, wide_bus_enabled, bits_per_pclk,
+				 msm_dsc_get_bytes_per_line(dsc), hdisplay,
+				 h_total, hs_end, ha_start, ha_end, v_total);
 	}
 
 	if (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO) {
