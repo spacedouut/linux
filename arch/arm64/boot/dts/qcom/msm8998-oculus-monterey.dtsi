@@ -16,6 +16,20 @@
 / {
 	qcom,msm-id = <319 0x20001>;
 
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		pinctrl-0 = <&volume_up_default>;
+		pinctrl-names = "default";
+
+		key-volume-up {
+			gpios = <&pm8998_gpios 6 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;
+			wakeup-source;
+		};
+	};
+
 	reserved-memory {
 		/* Complete the firmware range between XBL and SMEM. */
 		memory@85f00000 {
@@ -75,6 +89,23 @@
 &mpss_mem {
 	/* The wireless firmware depends on the original modem base. */
 	reg = <0 0x8cc00000 0 0x3000000>;
+};
+
+&pm8998_gpios {
+	volume_up_default: volume-up-default-state {
+		pins = "gpio6";
+		function = "normal";
+		power-source = <0>;
+		bias-pull-up;
+		input-enable;
+		output-disable;
+	};
+};
+
+&pm8998_resin {
+	linux,code = <KEY_VOLUMEDOWN>;
+	wakeup-source;
+	status = "okay";
 };
 
 &qusb2phy {
