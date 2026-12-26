@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Exercise the initramfs interfaces on QEMU virt. No physical USB or disk.
 set -euo pipefail
-build=${1:?usage: run.sh BUILD_DIR STATIC_ARM64_BUSYBOX}
+build=${1:?usage: qemu.sh BUILD_DIR STATIC_ARM64_BUSYBOX}
 busybox=${2:?provide a static arm64 BusyBox}
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -41,3 +41,4 @@ timeout 60 qemu-system-aarch64 -machine virt,gic-version=3 -cpu cortex-a72 \
 	-append 'console=ttyAMA0 panic=-1' | tee "$tmp/log"
 release=$(cat "$build/include/config/kernel.release")
 grep -Fq "Monterey: $release initramfs and NCM+ACM configuration OK" "$tmp/log"
+grep -Fq "reboot: Power down" "$tmp/log"

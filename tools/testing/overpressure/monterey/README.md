@@ -18,7 +18,7 @@ export KBUILD_OUTPUT="${KBUILD_OUTPUT:-$PWD/../out/kernel}"
 mkdir -p "$KBUILD_OUTPUT"
 make KCONFIG_ALLCONFIG="$PWD/arch/arm64/configs/monterey.config" alldefconfig
 make -j4 Image.gz qcom/msm8998-oculus-monterey-pvt{,-b}-sdc.dtb
-tools/testing/overpressure/monterey/run.sh "$KBUILD_OUTPUT" "$MONTEREY_BUSYBOX"
+tools/testing/overpressure/monterey/qemu.sh "$KBUILD_OUTPUT" "$MONTEREY_BUSYBOX"
 ```
 
 Set `MONTEREY_BUSYBOX` to the absolute path of the BusyBox executable.
