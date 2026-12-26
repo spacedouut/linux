@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "msm8998-oculus-monterey-pvt-b-sdc.dts"
+
+/ {
+	model = "Oculus Quest PVT B (Samsung, display)";
+
+	panel_avdd: regulator-panel-avdd {
+		compatible = "oculus,monterey-sdc-oled-avdd";
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_pmi_default>;
+		regulator-name = "panel_avdd";
+		vin-supply = <&vreg_bob>;
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-boot-on;
+		request-gpios = <&tlmm 5 GPIO_ACTIVE_HIGH>,
+				<&tlmm 133 GPIO_ACTIVE_HIGH>;
+		pmi-enable-gpios = <&pmi8998_gpios 1 GPIO_ACTIVE_LOW>;
+		avdd-enable-gpios = <&tlmm 25 GPIO_ACTIVE_HIGH>;
+	};
+
+	panel_vci: regulator-panel-vci {
+		compatible = "regulator-fixed";
+		regulator-name = "panel_vci";
+		vin-supply = <&vreg_bob>;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&tlmm 36 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+	};
+
+	panel_vddio: regulator-panel-vddio {
+		compatible = "regulator-fixed";
+		regulator-name = "panel_vddio";
+		vin-supply = <&vreg_bob>;
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 35 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+	};
+};
+
+&mdss {
+	/* Firmware can still be fetching splash pixels until MDSS reset. */
+	iommu-defer-attach;
+	resets = <&mmcc MDSS_BCR>;
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdd-supply = <&vreg_l1a_0p875>;
+	vdda-supply = <&vreg_l2a_1p2>;
+	qcom,dual-dsi-mode;
+	qcom,master-dsi;
+	qcom,sync-dual-dsi;
+	status = "okay";
+
+	panel@0 {
+		compatible = "samsung,lightman";
+		reg = <0>;
+
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&panel_reset_default>;
+		pinctrl-1 = <&panel_reset_sleep>;
+
+		panel-reset-gpios = <&tlmm 8 GPIO_ACTIVE_LOW>,
+				    <&tlmm 9 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&vreg_l14a>;
+		avdd-supply = <&panel_avdd>;
+		vddio-supply = <&panel_vddio>;
+		vci-supply = <&panel_vci>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				panel_in_0: endpoint {
+					remote-endpoint = <&mdss_dsi0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				panel_in_1: endpoint {
+					remote-endpoint = <&mdss_dsi1_out>;
+				};
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&panel_in_0>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&vreg_l1a_0p875>;
+	status = "okay";
+};
+
+&mdss_dsi1 {
+	vdd-supply = <&vreg_l1a_0p875>;
+	vdda-supply = <&vreg_l2a_1p2>;
+	qcom,dual-dsi-mode;
+	qcom,sync-dual-dsi;
+	/* Both links take their byte and pixel clocks from PLL0. */
+	assigned-clock-parents = <&mdss_dsi0_phy DSI_BYTE_PLL_CLK>,
+				 <&mdss_dsi0_phy DSI_PIXEL_PLL_CLK>;
+	status = "okay";
+};
+
+&mdss_dsi1_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&panel_in_1>;
+};
+
+&mdss_dsi1_phy {
+	vdds-supply = <&vreg_l1a_0p875>;
+	status = "okay";
+};
+
+&pmi8998_gpios {
+	panel_pmi_default: panel-pmi-default-state {
+		pins = "gpio1";
+		function = "normal";
+		power-source = <0>;
+		bias-disable;
+		drive-push-pull;
+	};
+};
+
+&rpm_requests {
+	regulators-0 {
+		vreg_l14a: l14 {
+			regulator-min-microvolt = <1880000>;
+			regulator-max-microvolt = <1880000>;
+			regulator-boot-on;
+			regulator-allow-set-load;
+		};
+	};
+};
+
+&tlmm {
+	panel_reset_default: panel-reset-default-state {
+		pins = "gpio8", "gpio9";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	panel_reset_sleep: panel-reset-sleep-state {
+		pins = "gpio8", "gpio9";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+};
+
+&vreg_l1a_0p875 {
+	regulator-allow-set-load;
+};
+
+&vreg_l2a_1p2 {
+	regulator-allow-set-load;
+};

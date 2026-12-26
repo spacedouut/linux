@@ -30,9 +30,59 @@ def reservations(tree, *, require_nomap=False):
         node = tree.next_subnode(node, quiet=missing)
 
 
+def check_display(board, parser):
+    mdss = board.path_offset("/soc@0/display-subsystem@c900000")
+    hosts = [board.subnode_offset(mdss, f"dsi@{addr}") for addr in ("c994000", "c996000")]
+    phys = [board.subnode_offset(mdss, f"phy@{addr}") for addr in ("c994400", "c996400")]
+    panel = board.subnode_offset(hosts[0], "panel@0")
+    if not all(enabled(board, n) for n in (mdss, panel, *hosts, *phys)):
+        parser.error("incomplete bonded display")
+    if board.getprop(mdss, "iommu-defer-attach") != b"" or not board.getprop(mdss, "resets"):
+        parser.error("missing firmware scanout handoff")
+
+    pll = board.get_phandle(phys[0])
+    for index, host in enumerate(hosts):
+        if board.getprop(host, "assigned-clock-parents").as_uint32_list() != [pll, 0, pll, 1]:
+            parser.error(f"DSI{index} byte and pixel clocks must both use PLL0")
+        for flag in ("qcom,dual-dsi-mode", "qcom,sync-dual-dsi"):
+            if board.getprop(host, flag) != b"":
+                parser.error(f"DSI{index} missing {flag}")
+        master = board.getprop(host, "qcom,master-dsi", quiet=(libfdt.NOTFOUND,)) == b""
+        if master != (index == 0):
+            parser.error("only DSI0 may be master")
+
+    def supply(name, voltage):
+        node = board.node_offset_by_phandle(board.getprop(panel, name + "-supply").as_uint32())
+        if not enabled(board, node) or any(
+            board.getprop(node, f"regulator-{limit}-microvolt").as_uint32() != voltage
+            for limit in ("min", "max")
+        ):
+            parser.error(f"invalid {name} supply")
+        return node
+
+    tlmm = board.get_phandle(board.path_offset("/soc@0/pinctrl@3400000"))
+    pmi = board.get_phandle(board.path_offset("/soc@0/spmi@800f000/pmic@2/gpio@c000"))
+    supply("vdd", 1880000)
+    avdd = supply("avdd", 1800000)
+    if board.getprop(avdd, "compatible").as_str() != "oculus,monterey-sdc-oled-avdd":
+        parser.error("expected the two-panel AVDD handshake")
+    for node, prop, expected in (
+        (panel, "panel-reset-gpios", [tlmm, 8, 1, tlmm, 9, 1]),
+        (avdd, "request-gpios", [tlmm, 5, 0, tlmm, 133, 0]),
+        (avdd, "pmi-enable-gpios", [pmi, 1, 1]),
+        (avdd, "avdd-enable-gpios", [tlmm, 25, 0]),
+        (supply("vddio", 1800000), "gpio", [tlmm, 35, 0]),
+        (supply("vci", 3300000), "gpio", [tlmm, 36, 0]),
+    ):
+        if board.getprop(node, prop).as_uint32_list() != expected:
+            parser.error(f"wrong wiring or polarity on {board.get_name(node)} {prop}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ufs", action="store_true", help="expect the PVT B storage variant")
+    variant = parser.add_mutually_exclusive_group()
+    variant.add_argument("--ufs", action="store_true", help="expect the PVT B storage variant")
+    variant.add_argument("--display", action="store_true", help="expect the PVT B display variant")
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
     args = parser.parse_args()
@@ -71,9 +121,13 @@ def main():
 
     ufs = board.path_offset("/soc@0/ufshc@1da4000")
     ufsphy = board.path_offset("/soc@0/phy@1da7000")
+    if (args.ufs or args.display) and board.getprop(0, "qcom,board-id").as_uint32_list() != [8, 0x0c]:
+        parser.error("optional tests require PVT B")
+    if args.display:
+        check_display(board, parser)
+    elif enabled(board, board.path_offset("/soc@0/display-subsystem@c900000")):
+        parser.error("unexpected display takeover")
     if args.ufs:
-        if board.getprop(0, "qcom,board-id").as_uint32_list() != [8, 0x0c]:
-            parser.error("UFS test requires PVT B")
         if not enabled(board, ufs) or not enabled(board, ufsphy):
             parser.error("UFS host or PHY disabled")
         if board.getprop(ufs, "phys").as_uint32_list() != [board.get_phandle(ufsphy)]:

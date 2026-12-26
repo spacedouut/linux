@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/samsung,lightman.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung Lightman dual OLED assembly for Oculus Quest
+
+maintainers:
+  - spaced <73479844+spacedouut@users.noreply.github.com>
+
+description: |
+  Two 1440x1600 Samsung OLEDs share their power sequence and form a single
+  bonded DSI display. Each has a separate reset and a four-lane link.
+  Register the assembly on virtual channel zero of the first host.
+
+properties:
+  compatible:
+    const: samsung,lightman
+
+  reg:
+    const: 0
+
+  vdd-supply:
+    description: Shared 1.88 V supply.
+
+  avdd-supply:
+    description: Shared OLED bias controlled by both panels' requests.
+
+  vddio-supply:
+    description: 1.8 V logic supply.
+
+  vci-supply:
+    description: 3.3 V analog supply.
+
+  panel-reset-gpios:
+    items:
+      - description: Active-low reset for the panel on the first link.
+      - description: Active-low reset for the panel on the second link.
+
+  ports:
+    $ref: /schemas/graph.yaml#/properties/ports
+
+    properties:
+      port@0:
+        $ref: /schemas/graph.yaml#/properties/port
+        description: First DSI link (clock master).
+
+      port@1:
+        $ref: /schemas/graph.yaml#/properties/port
+        description: Second DSI link (synchronized command trigger).
+
+    required:
+      - port@0
+      - port@1
+
+required:
+  - compatible
+  - reg
+  - vdd-supply
+  - avdd-supply
+  - vddio-supply
+  - vci-supply
+  - panel-reset-gpios
+  - ports
+
+additionalProperties: false
+...

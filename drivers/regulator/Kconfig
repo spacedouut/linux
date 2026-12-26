@@ -1052,6 +1052,15 @@ config REGULATOR_NEX10000UB_DUAL
 	  This driver controls two Nexperia nex10000ub dual output that share enable pins
 	  regulator via I2C bus.
 
+config REGULATOR_OCULUS_QUEST_AVDD
+	tristate "Oculus Quest Samsung OLED AVDD handshake"
+	depends on OF && GPIOLIB
+	help
+	  Control the shared OLED AVDD switches on Samsung-equipped
+	  Oculus Quest PVT and PVT B boards. Both panels signal power
+	  requests over GPIOs. The PMIC boost needs separate setup.
+	  This driver does not support the AUO overcurrent circuit.
+
 config REGULATOR_PALMAS
 	tristate "TI Palmas PMIC Regulators"
 	depends on MFD_PALMAS
