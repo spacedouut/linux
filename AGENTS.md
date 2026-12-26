@@ -1,12 +1,24 @@
 # AGENTS.md
 
-**overpressure/linux** is Valve's Steam Frame kernel (`linux-valve` 7.2) with the
-[overpressure](https://github.com/overpressure/overpressure) project's changes for other standalone VR headsets, one
-branch per layer: `valve/7.2` (Valve's own history, untouched) -> `common/7.2` (fixes any headset can meet, and the
-CI in `.github/`) -> `sm8250/7.2` (the Snapdragon XR2) -> `phoenix/7.2` (the PICO 4, the default branch) and
-`hollywood/7.2` (the Meta Quest 2). A headset's release is an annotated tag `<headset>/7.2-N`, which the headset's
-repository pins. This repository's own README is [.github/README.md](.github/README.md); `README` at the root is the
-kernel's.
+This fork ports Valve's Steam Frame kernel to the Meta Quest 1. The default is `monterey/7.2`.
+The [layer map](.github/layers) routes changes from `valve/7.2` through `common/7.2` and
+`msm8998/7.2` to `monterey/7.2`. Leave the XR2 reference branches and `archive/*` alone.
+
+## Choose the target before editing
+
+- **Quest 1 → `monterey/7.2`.** Put board wiring, power limits, panels, SyncBoss, device configuration
+  and device tests here. Keep board differences in DT where possible.
+- **Snapdragon 835 → `msm8998/7.2`.** Use this for shared MSM8998/APQ8998 support that another
+  headset could use without Oculus hardware. Examples include SoC clocks, DSP domains and Adreno 540
+  support. Keep board policy out of this layer. Leave it empty until a shared change is needed.
+- **Cross-SoC → `common/7.2`.** Avoid changes here unless explicitly instructed. For a genuine shared
+  fix or repository-wide CI change, explain which other targets need it and propose it separately.
+  A shared file path alone does not justify a common change.
+- **Valve → `valve/7.2`.** Only the import workflow advances this branch.
+
+Base each topic on its intended target and open its pull request against that same layer. Split mixed
+changes by responsibility. Merge the shared prerequisite first and let Layers carry it up before landing
+the dependent board change. Never merge the board branch back into a parent or cherry-pick it across layers.
 
 The project's rules for issues, documents, code and changes:
 [conventions](https://github.com/overpressure/overpressure/blob/main/docs/develop/conventions.md).
@@ -14,8 +26,10 @@ The project's rules for issues, documents, code and changes:
 ## Setup and commands
 
 The tree is large: clone one branch, without blobs, and check out only what you need
-(`git clone --filter=blob:none --single-branch --branch <layer>/7.2 https://github.com/overpressure/linux`).
-A kernel is built with overpressure's tooling in its build container, by the headset's `kernel.json`, from a
+(`git clone --filter=blob:none --single-branch --branch <layer>/7.2 https://github.com/spacedouut/linux`).
+Until [Monterey](https://github.com/spacedouut/monterey) provides a build recipe, CI runs lint only.
+Record the actual local build and test results in each PR. The Phoenix command below illustrates how
+a kernel is built with overpressure's tooling in its build container, by the headset's `kernel.json`, from a
 checkout of overpressure with the headset in `devices/<codename>/` and this tree in `out/linux`, as
 [the Build workflow](.github/workflows/build.yml) does:
 
@@ -33,7 +47,7 @@ and how they are tested on the headset: phoenix's
 ## Layout
 
 - `.github/layers`: each branch and the branch it takes its changes from.
-- `.github/workflows/`: `valve.yml` (Mondays: `valve/7.2` forward to Valve's newest commit), `layers.yml` (opens
+- `.github/workflows/`: `valve.yml` (imports paused on this fork), `layers.yml` (opens
   the merge pull requests up the layers), `build.yml` (builds each headset's kernel, lints, releases tags; its `ci`
   is the required check). `.github/scripts/`: their shell scripts.
 - Everything else is the kernel ([branches](.github/README.md#branches), [workflows](.github/README.md#workflows)).
@@ -54,9 +68,7 @@ and how they are tested on the headset: phoenix's
 
 ## Changes
 
-A branch from the lowest layer the change belongs to and a pull request into it; merged with a merge commit once
-`ci` passes: `common/7.2` after a review by `core`, which alone merges there; a SoC's or headset's layer by its
-team (`gh pr merge --merge --admin`)
-([GOVERNANCE.md](https://github.com/overpressure/.github/blob/main/GOVERNANCE.md#reviews)). The Layers workflow
-then opens the pull requests that carry it up; merge each once its `ci` passes. Releasing a headset's kernel:
-[tags and releases](.github/README.md#tags-and-releases).
+Use a merge commit after `ci` passes. The Layers workflow opens follow-up pull requests to the next
+layer. Review and merge each separately. When contributing back to Overpressure, follow its
+[review rules](https://github.com/overpressure/.github/blob/main/GOVERNANCE.md#reviews).
+See [tags and releases](.github/README.md#tags-and-releases) for release requirements.
