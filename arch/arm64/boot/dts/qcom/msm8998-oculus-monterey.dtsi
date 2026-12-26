@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "msm8998.dtsi"
+#include "pm8998.dtsi"
+#include "pmi8998.dtsi"
+
+/* APQ8998 firmware packs the DSP and video images below the modem. */
+/delete-node/ &spss_mem;
+/delete-node/ &adsp_mem;
+/delete-node/ &venus_mem;
+/delete-node/ &mba_mem;
+/delete-node/ &ipa_fw_mem;
+/delete-node/ &ipa_gsi_mem;
+/delete-node/ &gpu_mem;
+
+/ {
+	qcom,msm-id = <319 0x20001>;
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		pinctrl-0 = <&volume_up_default>;
+		pinctrl-names = "default";
+
+		key-volume-up {
+			gpios = <&pm8998_gpios 6 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;
+			wakeup-source;
+		};
+	};
+
+	reserved-memory {
+		/* Complete the firmware range between XBL and SMEM. */
+		memory@85f00000 {
+			reg = <0 0x85f00000 0 0x100000>;
+			no-map;
+		};
+
+		spss_mem: memory@89300000 {
+			reg = <0 0x89300000 0 0x700000>;
+			no-map;
+		};
+
+		adsp_mem: memory@89a00000 {
+			reg = <0 0x89a00000 0 0x1a00000>;
+			no-map;
+		};
+
+		venus_mem: memory@8b400000 {
+			reg = <0 0x8b400000 0 0x500000>;
+			no-map;
+		};
+
+		mba_mem: memory@8b900000 {
+			reg = <0 0x8b900000 0 0x200000>;
+			no-map;
+		};
+
+		/* Shared IPA and GPU firmware. */
+		memory@8ca00000 {
+			reg = <0 0x8ca00000 0 0x100000>;
+			no-map;
+		};
+
+		/* Preserve the bootloader's crash log. */
+		memory@9d300000 {
+			reg = <0 0x9d300000 0 0x100000>;
+			no-map;
+		};
+
+		/*
+		 * The bootloader can move the 36 MiB splash from 0x9d600000
+		 * to 0x9d400000. Cover both placements while it owns scanout.
+		 */
+		memory@9d400000 {
+			reg = <0 0x9d400000 0 0x2600000>;
+			no-map;
+		};
+	};
+
+	vph_pwr: regulator-vph-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "vph_pwr";
+		regulator-always-on;
+	};
+};
+
+&mpss_mem {
+	/* The wireless firmware depends on the original modem base. */
+	reg = <0 0x8cc00000 0 0x3000000>;
+};
+
+&pm8998_gpios {
+	volume_up_default: volume-up-default-state {
+		pins = "gpio6";
+		function = "normal";
+		power-source = <0>;
+		bias-pull-up;
+		input-enable;
+		output-disable;
+	};
+};
+
+&pm8998_resin {
+	linux,code = <KEY_VOLUMEDOWN>;
+	wakeup-source;
+	status = "okay";
+};
+
+&qusb2phy {
+	vdd-supply = <&vreg_l1a_0p875>;
+	vdda-pll-supply = <&vreg_l12a>;
+	vdda-phy-dpdm-supply = <&vreg_l24a>;
+	status = "okay";
+};
+
+&rpm_requests {
+	regulators-0 {
+		compatible = "qcom,rpm-pm8998-regulators";
+
+		vdd_s3-supply = <&vph_pwr>;
+		vdd_s4-supply = <&vph_pwr>;
+		vdd_s5-supply = <&vph_pwr>;
+		vdd_s7-supply = <&vph_pwr>;
+		vdd_l1_l27-supply = <&vreg_s7a>;
+		vdd_l2_l8_l17-supply = <&vreg_s3a>;
+		vdd_l7_l12_l14_l15-supply = <&vreg_s5a>;
+		vdd_l20_l24-supply = <&vreg_bob>;
+		vdd_lvs1_lvs2-supply = <&vreg_s4a>;
+
+		vreg_s3a: s3 {
+			regulator-min-microvolt = <1352000>;
+			regulator-max-microvolt = <1352000>;
+		};
+
+		vreg_s4a: s4 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		vreg_s5a: s5 {
+			regulator-min-microvolt = <1904000>;
+			regulator-max-microvolt = <2040000>;
+		};
+
+		vreg_s7a: s7 {
+			regulator-min-microvolt = <900000>;
+			regulator-max-microvolt = <1028000>;
+		};
+
+		vreg_l1a_0p875: l1 {
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <880000>;
+		};
+
+		vreg_l2a_1p2: l2 {
+			/* The QUSB2 driver lacks a separate VDDA12 vote. */
+			regulator-always-on;
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+		};
+
+		vreg_l12a: l12 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		vreg_l24a: l24 {
+			regulator-min-microvolt = <3088000>;
+			regulator-max-microvolt = <3088000>;
+		};
+
+		vreg_lvs2a_1p8: lvs2 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+	};
+
+	regulators-1 {
+		compatible = "qcom,rpm-pmi8998-regulators";
+		vdd_bob-supply = <&vph_pwr>;
+
+		vreg_bob: bob {
+			regulator-min-microvolt = <3312000>;
+			regulator-max-microvolt = <3600000>;
+		};
+	};
+};
+
+&slpi_mem {
+	status = "disabled";
+};
+
+&usb3 {
+	qcom,select-utmi-as-pipe-clk;
+	status = "okay";
+};
+
+&usb3_dwc3 {
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	phys = <&qusb2phy>;
+	phy-names = "usb2-phy";
+};
