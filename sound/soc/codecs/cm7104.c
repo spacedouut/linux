@@ -195,20 +195,37 @@ static int cm_download(struct cm7104 *cm, u32 addr, const u8 *data, u32 size)
 /* Reset invalidates the programmed width, even if the request is unchanged. */
 static int cm_configure_aif1(struct cm7104 *cm, bool wide)
 {
+	u16 word = wide ? 0x0008 : 0;
+	u16 slot = wide ? 0x0300 : 0;
 	u8 width = wide ? 24 : 16;
+	bool program = !cm->ready || cm->aif1_width != width;
+	u32 value;
 	int ret;
 
-	if (cm->ready && cm->aif1_width == width)
-		return 0;
-
 	cm->aif1_width = 0;
-	ret = cm_update(cm, CM_I2S1, 0x000c, wide ? 0x0008 : 0);
+	if (program) {
+		ret = cm_update(cm, CM_I2S1, 0x000c, word);
+		if (ret)
+			return ret;
+		ret = cm_update(cm, CM_TDM1, 0x0300, slot);
+		if (ret)
+			return ret;
+	}
+
+	/* Check the hardware even on a same-width reopen after DSP reset. */
+	ret = cm_read(cm, CM_I2S1, &value);
 	if (ret)
 		return ret;
-	ret = cm_update(cm, CM_TDM1, 0x0300, wide ? 0x0300 : 0);
-	if (!ret)
-		cm->aif1_width = width;
-	return ret;
+	if ((value & 0x000c) != word)
+		return -EIO;
+	ret = cm_read(cm, CM_TDM1, &value);
+	if (ret)
+		return ret;
+	if ((value & 0x0300) != slot)
+		return -EIO;
+
+	cm->aif1_width = width;
+	return 0;
 }
 
 /* Program the codec before the board starts the shared bit clock. */
@@ -238,31 +255,33 @@ static int cm_check_gain(struct cm7104 *cm, u32 addr, u16 expected)
 	return (value & 0xfefe) == expected ? 0 : -EIO;
 }
 
-/* Verify both direct DAC2 paths, both line drivers and mixer releases. */
-static int cm_check_headphones(struct cm7104 *cm)
+/* Check the programmed route before the machine enables either amplifier. */
+static int cm_check_output(struct cm7104 *cm, enum cm7104_output output)
 {
-	static const struct {
+	bool speaker = output == CM7104_SPEAKER;
+	bool hp = output == CM7104_HEADPHONE;
+	bool off = output == CM7104_OFF;
+	u16 power = (off ? 0 : CM_PWR_I2S1) | (hp ? CM_PWR_DAC2 : 0);
+	const struct {
 		u32 addr;
 		u16 mask;
 		u16 value;
 	} checks[] = {
-		{ CM_HP_MIX, 0xaaaa, 0x8a8a },
-		{ CM_LINE_OUT, 0xa000, 0 },
-		{ CM_DSP_MIX, 0x0088, 0 },
-		{ CM_DAC_MIX, 0x2020, 0 },
-		{ CM_SPK_GAIN, 0x8080, 0x8080 },
-		{ CM_POWER, CM_PWR_I2S1 | CM_PWR_I2S2 | CM_PWR_DAC2,
-		  CM_PWR_I2S1 | CM_PWR_DAC2 },
+		{ CM_HP_MIX, 0xaaaa, hp ? 0x8a8a : 0xaaaa },
+		{ CM_LINE_OUT, 0xa000, hp ? 0 : 0xa000 },
+		{ CM_DSP_MIX, 0x0088, off ? 0x0088 : 0 },
+		{ CM_DAC_MIX, 0x2020, off ? 0x2020 : 0 },
+		{ CM_SPK_GAIN, 0x8080, speaker ? 0 : 0x8080 },
+		{ CM_POWER, power | CM_PWR_I2S2, power | (speaker ? CM_PWR_I2S2 : 0) },
 		{ CM_INPUT_MIX, 0xc0c3, CM_AIF1_INPUT },
 		{ CM_ASRC3, 0xffff, CM_AIF1_ASRC3 },
 		{ CM_ASRC5, 0xffff, CM_AIF1_ASRC5 },
-		{ }
 	};
 	unsigned int i;
 	u32 value;
 	int ret;
 
-	for (i = 0; checks[i].addr; i++) {
+	for (i = 0; i < ARRAY_SIZE(checks); i++) {
 		ret = cm_read(cm, checks[i].addr, &value);
 		if (ret)
 			return ret;
@@ -302,15 +321,17 @@ static int cm_output(struct cm7104 *cm, enum cm7104_output output)
 		return ret;
 	/* Mute crossfeeds and DAC1 without changing any attenuation bits. */
 	ret = cm_update(cm, CM_HP_MIX, 0xaaaa, hp ? 0x8a8a : 0xaaaa);
-	if (ret || output == CM7104_OFF)
+	if (ret)
 		return ret;
+	if (output == CM7104_OFF)
+		return cm_check_output(cm, output);
 	ret = cm_check_gain(cm, speaker ? CM_SPK_GAIN : CM_HP_GAIN, 0);
 	if (ret)
 		return ret;
 	ret = cm_mix(cm, false);
-	if (ret || !hp)
+	if (ret)
 		return ret;
-	return cm_check_headphones(cm);
+	return cm_check_output(cm, output);
 }
 
 int cm7104_set_output(struct snd_soc_component *component, enum cm7104_output output)
@@ -445,7 +466,12 @@ static int cm_boot(struct cm7104 *cm)
 	ret = cm_write(cm, CM_CLEAR, BIT(31));
 	if (ret)
 		return ret;
-	return cm_output(cm, CM7104_OFF);
+	ret = cm_output(cm, CM7104_OFF);
+	if (ret)
+		return ret;
+
+	/* A reset invalidates the previous capture mute. Check both channels. */
+	return cm_check_gain(cm, CM_MIC_GAIN, 0x8080);
 }
 
 static void cm_power_off(struct cm7104 *cm)

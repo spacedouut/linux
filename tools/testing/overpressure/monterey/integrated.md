@@ -96,8 +96,10 @@ native MSM submission and inherited KGSL descriptors remain restricted.
 The probe submits eight alternating writes from two private KGSL opens
 using the same GPU virtual address. It checks both buffers, fence status
 and retired timestamps after each write. Each queue must reject a dependency
-on its own next timestamp and accept its previous one. The probe pauses
-halfway to allow autosuspend.
+on its own next timestamp and accept its previous one. The ordinary queue
+must reject CPU waits and fence exports before submission. The queue with
+user-generated timestamps must allow an early export and leave the fence
+unsignaled until submission. The probe pauses halfway to allow autosuspend.
 Check the kernel log for GPU faults and recovery. A pass demonstrates
 these operations for a trusted client. It does not establish protection
 against arbitrary indirect buffers or prove Vulkan presentation.

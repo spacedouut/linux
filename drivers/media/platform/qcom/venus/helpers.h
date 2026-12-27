@@ -6,10 +6,45 @@
 #ifndef __VENUS_HELPERS_H__
 #define __VENUS_HELPERS_H__
 
+#include <linux/of.h>
+#include <media/v4l2-dev.h>
 #include <media/videobuf2-v4l2.h>
 
 struct venus_inst;
 struct venus_core;
+
+/* Leave the subcore bound without a video node if the alias is taken. */
+static inline int venus_register_video_device(struct device *dev, struct video_device **node)
+{
+	struct video_device *vdev = *node;
+	int nr = -1;
+	int ret;
+
+	/* The installed Quest 1 rules identify codecs by their node numbers. */
+	if (of_machine_is_compatible("oculus,monterey-pvt-b-sdc") ||
+	    of_machine_is_compatible("oculus,monterey-pvt-sdc")) {
+		nr = of_alias_get_id(dev->of_node, "video");
+		if (nr < 0)
+			nr = -1;
+	}
+
+	ret = video_register_device(vdev, VFL_TYPE_VIDEO, nr);
+	if (ret) {
+		video_device_release(vdev);
+		return ret;
+	}
+
+	/* V4L2 can return the next free number if the alias is occupied. */
+	if (nr >= 0 && vdev->num != nr) {
+		dev_err(dev, "video%d already in use, refusing %s\n",
+			nr, video_device_node_name(vdev));
+		video_unregister_device(vdev);
+		/* Its sibling still scales both subcore clocks. */
+		*node = NULL;
+	}
+
+	return 0;
+}
 
 bool venus_helper_check_codec(struct venus_inst *inst, u32 v4l2_pixfmt);
 struct vb2_v4l2_buffer *venus_helper_find_buf(struct venus_inst *inst,

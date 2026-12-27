@@ -104,7 +104,11 @@ of each buffer. The MMU maps a page, and DMA still writes full frames.
 The test accesses selected metadata bytes only. Keep output private.
 
 Three cycles alternate receiver order and open and close the entire
-group each time. Each must dequeue and requeue 303 buffers per sensor
+group each time. Cycle one releases receivers in reverse start order.
+Cycles two and three release the first user of PHY2 before the second,
+once with camera 3 first and once with camera 2 first. The MCU group
+is stopped before receiver teardown in every case.
+Each cycle must dequeue and requeue 303 buffers per sensor
 within eight seconds, align 300 sets with at most three leading skips,
 and match 150 successive type 224 pulses. Interrupting the test requests
 cleanup. The 45-second alarm requests the same cleanup and cannot bound

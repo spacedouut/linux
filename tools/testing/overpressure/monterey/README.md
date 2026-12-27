@@ -501,3 +501,20 @@ The driver waits for the OSM policy, then requests thermal, reliability
 and current control via SCM. The arm, release and upper points follow
 Meta 6929f734ce0e, `drivers/thermal/msm_lmh_dcvs.c`. Checking the DT
 does not demonstrate firmware acceptance or automatic throttling.
+
+## Optional PVT B SteamOS Venus test
+
+Append `arch/arm64/configs/monterey-venus.config` to the integrated fragment
+and select `qcom/msm8998-oculus-monterey-pvt-b-sdc-steamos-venus.dtb`.
+Pass the same private calibration directory to DTC for this target.
+The decoder and encoder request video32 and video33 respectively. Their
+native Qualcomm Venus card names keep legacy msm_vidc translation off.
+
+Before built-in probe supply this unit's split `venus.mdt` and matching
+`venus.b02`, `venus.b03` and `venus.b04` from its modem image under
+`/lib/firmware/qcom/monterey/`. Verify the extended private inventory
+with `check-firmware.py --early --venus --manifest` and use `--venus`
+on both `check-integrated.py` and `test-integrated.py` with the resolved
+config, DTB and matching reference. The default DT check rejects an active
+codec. These checks cannot establish firmware acceptance or streaming.
+H.264 encoding requires HFI 3.x transform property support.

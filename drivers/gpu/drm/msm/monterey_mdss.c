@@ -9,9 +9,11 @@
 
 #include <drm/drm_atomic_uapi.h>
 #include <drm/drm_blend.h>
+#include <drm/drm_color_mgmt.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_framebuffer.h>
+#include <drm/drm_property.h>
 #include <drm/drm_vblank.h>
 #include <drm/drm_vblank_work.h>
 
@@ -39,9 +41,9 @@ struct mdss_display {
 	struct work_struct brightness_work;
 	atomic_t request;
 	struct monterey_pcc pcc;
+	struct drm_property_blob *gamma;
 	bool attrs_registered;
 	bool led_registered;
-	bool have_pcc;
 	bool dead;
 };
 
@@ -129,14 +131,14 @@ static const struct dma_fence_ops mdss_fence_ops = {
 	.get_timeline_name = mdss_name,
 };
 
-static struct dma_fence *mdss_fence_create(int pending)
+static struct dma_fence *mdss_fence_create(void)
 {
 	struct mdss_fence *f = kzalloc_obj(*f);
 
 	if (!f)
 		return NULL;
 	spin_lock_init(&f->lock);
-	atomic_set(&f->pending, pending);
+	atomic_set(&f->pending, 2);
 	dma_fence_init(&f->base, &mdss_fence_ops, &f->lock, dma_fence_context_alloc(1), 1);
 	return &f->base;
 }
@@ -261,6 +263,7 @@ static int mdss_modeset(struct mdss_display *d, struct drm_atomic_commit *state,
 {
 	struct drm_connector_state *conn;
 	struct drm_crtc_state *cs;
+	struct drm_plane *plane;
 	struct drm_plane_state *ps;
 	int i, ret;
 
@@ -277,8 +280,30 @@ static int mdss_modeset(struct mdss_display *d, struct drm_atomic_commit *state,
 	if (ret)
 		return ret;
 	cs->active = !!fb;
-	if (fb && d->have_pcc)
+
+	/*
+	 * A previous DRM master may have left a cursor or overlay above
+	 * the black unblank frame. Retire it in the same atomic update.
+	 */
+	drm_for_each_plane_mask(plane, d->crtc->dev, cs->plane_mask) {
+		if (plane == d->plane[0] || plane == d->plane[1])
+			continue;
+		ps = drm_atomic_get_plane_state(state, plane);
+		if (IS_ERR(ps))
+			return PTR_ERR(ps);
+		ret = drm_atomic_set_crtc_for_plane(ps, NULL);
+		if (ret)
+			return ret;
+		drm_atomic_set_fb_for_plane(ps, NULL);
+	}
+
+	cs->color_mgmt_changed |= drm_property_replace_blob(&cs->gamma_lut, fb ? d->gamma : NULL);
+	if (fb) {
+		/* Legacy color state replaces the previous master's transform. */
+		cs->color_mgmt_changed |= drm_property_replace_blob(&cs->degamma_lut, NULL);
+		cs->color_mgmt_changed |= drm_property_replace_blob(&cs->ctm, NULL);
 		monterey_mdss_color(cs, &d->pcc);
+	}
 
 	for (i = 0; i < 2; i++) {
 		ps = drm_atomic_get_plane_state(state, d->plane[i]);
@@ -388,17 +413,23 @@ out:
 }
 
 static int mdss_flip(struct mdss_display *d, struct mdss_commit __user *arg,
-		     struct mdss_layer *layers, struct dma_fence *release,
-		     struct dma_fence *retire)
+		     struct mdss_layer *layers, struct dma_fence *release)
 {
 	int ret;
 
-	if (!release || !retire)
+	if (!release)
 		return -ENOMEM;
 	FD_PREPARE(rel, O_CLOEXEC, mdss_sync_file(release));
 	if (rel.err)
 		return rel.err;
-	FD_PREPARE(done, O_CLOEXEC, mdss_sync_file(retire));
+
+	/*
+	 * Video MDSS targets both fds at timeline + pending commits + 2.
+	 * This flip accounts for only the first tick. Give each fd its
+	 * own sync_file on the same fence so both wait for replacement
+	 * or disable of both eyes, even across native KMS takeover.
+	 */
+	FD_PREPARE(done, O_CLOEXEC, mdss_sync_file(release));
 	if (done.err)
 		return done.err;
 
@@ -416,8 +447,6 @@ static int mdss_flip(struct mdss_display *d, struct mdss_commit __user *arg,
 		return ret;
 	}
 
-	/* Blocking MSM atomic commit has waited for the flip. */
-	dma_fence_signal(retire);
 	fd_publish(rel);
 	fd_publish(done);
 	return 0;
@@ -426,7 +455,7 @@ static int mdss_flip(struct mdss_display *d, struct mdss_commit __user *arg,
 static int mdss_commit(struct mdss_display *d, struct mdss_commit __user *arg)
 {
 	struct mdss_layer layers[2], __user *user;
-	struct dma_fence *release, *retire;
+	struct dma_fence *release;
 	struct mdss_commit c;
 	int i, ret;
 
@@ -448,11 +477,9 @@ static int mdss_commit(struct mdss_display *d, struct mdss_commit __user *arg)
 			return ret;
 	}
 
-	release = mdss_fence_create(2);
-	retire = mdss_fence_create(1);
-	ret = mdss_flip(d, arg, layers, release, retire);
+	release = mdss_fence_create();
+	ret = mdss_flip(d, arg, layers, release);
 	dma_fence_put(release);
-	dma_fence_put(retire);
 	return ret;
 }
 
@@ -486,7 +513,8 @@ static ssize_t msm_fb_panel_info_show(struct device *dev, struct device_attribut
 	struct mdss_display *d = info->par;
 	int hz = drm_mode_vrefresh(&d->mode);
 
-	return sysfs_emit(buf, "dyn_fps_en=0\nmin_fps=%d\nmax_fps=%d\ndual_dsi=1\n", hz, hz);
+	return sysfs_emit(buf, "dyn_fps_en=0\nmin_fps=%d\nmax_fps=%d\ndual_dsi=1\n"
+			  "panel_name=Dual Samsung video mode dsi panel\n", hz, hz);
 }
 static DEVICE_ATTR_RO(msm_fb_panel_info);
 
@@ -537,25 +565,97 @@ static void mdss_vblank(struct kthread_work *work)
 	mdss_queue_vblank(d, count);
 }
 
-/* LP64 msmfb_mdp_pp, only the PCC v1.7 diagonal writes used by Monado. */
+/* LP64 msmfb_mdp_pp, diagonal PCC and display-wide PGC v1.7. */
 #define MSMFB_MDP_PP _IOWR('m', 156, u8[344])
 #define MDSS_SPLIT_LEFT  0x10000000
 #define MDSS_SPLIT_RIGHT 0x20000000
 #define MDSS_WRITE_ENABLE 5
+#define MDSS_WRITE_DISABLE 12
+#define MDSS_PGC_ENTRIES 1024
 
-static int mdss_set_pcc(struct mdss_display *d, void __user *arg)
+/* Convert the three DSPP tables to a DRM gamma LUT for the next commit. */
+static int mdss_set_pgc(struct mdss_display *d, u32 flags, void __user *payload)
 {
 	struct {
-		u32 op, pad, version, block, ops;
-		u32 unused[36];
+		u32 len, pad;
+		u64 channel[3];
+	} pgc;
+	struct drm_color_lut *lut __free(kfree) = NULL;
+	u32 *values __free(kfree) = NULL;
+	unsigned int i, c;
+
+	if (flags != MDSS_WRITE_ENABLE && flags != MDSS_WRITE_DISABLE)
+		return -EOPNOTSUPP;
+	if (!mdss_active(d))
+		return -EPIPE;
+	if (copy_from_user(&pgc, payload, sizeof(pgc)) || pgc.len != MDSS_PGC_ENTRIES)
+		return -EFAULT;
+
+	/* The v1.7 WRITE operation copies all three arrays even on disable. */
+	values = kmalloc_array(pgc.len, sizeof(*values), GFP_KERNEL);
+	if (!values)
+		return -ENOMEM;
+	if (flags == MDSS_WRITE_ENABLE) {
+		lut = kcalloc(pgc.len, sizeof(*lut), GFP_KERNEL);
+		if (!lut)
+			return -ENOMEM;
+	}
+
+	for (c = 0; c < ARRAY_SIZE(pgc.channel); c++) {
+		if (copy_from_user(values, u64_to_user_ptr(pgc.channel[c]),
+				   pgc.len * sizeof(*values)))
+			return -EFAULT;
+		if (!lut)
+			continue;
+		/* Keep black dark during takeover and proximity blanking. */
+		if (values[0] & 0x3ff)
+			return -EINVAL;
+		for (i = 0; i < pgc.len; i++) {
+			u16 value = DIV_ROUND_CLOSEST((values[i] & 0x3ff) * 65535, 1023);
+
+			/* DSPP order is green, blue, red. */
+			if (c == 0)
+				lut[i].green = value;
+			else if (c == 1)
+				lut[i].blue = value;
+			else
+				lut[i].red = value;
+		}
+	}
+
+	return drm_property_replace_global_blob(d->crtc->dev, &d->gamma,
+						pgc.len * sizeof(*lut), lut, NULL, NULL);
+}
+
+static int mdss_set_pp(struct mdss_display *d, void __user *arg)
+{
+	struct {
+		u32 op, pad;
+		union {
+			struct {
+				u32 version, block, ops;
+			};
+			struct {
+				u32 type, pad, version, block, flags;
+				u32 stages;
+				u64 unused[3], payload;
+			} lut;
+		};
+		u32 unused[26];
 		u64 payload;
 	} pp;
 	u32 coeff[3][8];
 	int eye, i, j;
 
+	static_assert(offsetof(typeof(pp), lut.flags) == 24);
+	static_assert(offsetof(typeof(pp), lut.payload) == 56);
 	static_assert(offsetof(typeof(pp), payload) == 168);
 	if (copy_from_user(&pp, arg, sizeof(pp)))
 		return -EFAULT;
+	/* mdp_op_lut_cfg, mdp_lut_pgc, v1.7, display 0. */
+	if (pp.op == 2 && pp.lut.type == 1 && pp.lut.version == 5 && pp.lut.block == 16)
+		return mdss_set_pgc(d, pp.lut.flags, u64_to_user_ptr(pp.lut.payload));
+
 	if (pp.op || pp.version != 13 || pp.block != 16)
 		return -EOPNOTSUPP;
 	if (pp.ops == (MDSS_SPLIT_RIGHT | MDSS_WRITE_ENABLE))
@@ -574,7 +674,6 @@ static int mdss_set_pcc(struct mdss_display *d, void __user *arg)
 		return -EPIPE;
 	for (i = 0; i < 3; i++)
 		d->pcc.gain[eye][i] = coeff[i][i + 1];
-	d->have_pcc = true;
 	return 0;
 }
 
@@ -589,7 +688,7 @@ static int mdss_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
 		return -ENODEV;
 	switch (cmd) {
 	case MSMFB_MDP_PP:
-		return mdss_set_pcc(d, ptr);
+		return mdss_set_pp(d, ptr);
 	case MSMFB_ATOMIC_COMMIT:
 		if (!mdss_active(d))
 			return -EPERM;
@@ -622,7 +721,7 @@ static int mdss_set_blank(struct mdss_display *d, int blank)
 	if (blank)
 		return mdss_present(d, NULL, NULL, false);
 
-	d->have_pcc = false;
+	drm_property_replace_blob(&d->gamma, NULL);
 	for (i = 0; i < 2; i++) {
 		black[i].flags = MDP_LAYER_SOLID_FILL;
 		black[i].buffer.width = EYE_WIDTH;
@@ -744,6 +843,7 @@ void monterey_mdss_unregister(struct drm_device *dev)
 	d = info->par;
 	mutex_lock(&d->lock);
 	d->dead = true;
+	drm_property_replace_blob(&d->gamma, NULL);
 	mutex_lock(&dev->master_mutex);
 	priv->mdss_fb = NULL;
 	mdss_revoke(d);

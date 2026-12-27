@@ -36,7 +36,7 @@ def config(path):
     return values
 
 
-def check_config(fragment, resolved):
+def check_config(fragment, resolved, venus=False):
     expected = config(fragment)
     actual = config(resolved)
     # Also catch regressions if a requirement disappears from the fragment
@@ -58,13 +58,17 @@ def check_config(fragment, resolved):
         QCOM_Q6V5_PAS QCOM_Q6V5_MSS ATH10K_SNOC BT_HCIUART_QCA BT_HCIUART_SERDEV
         SYNCBOSS HIGH_RES_TIMERS IOMMU_DEFAULT_DMA_STRICT ARM_SMMU_DISABLE_BYPASS_BY_DEFAULT
         CFG80211_REQUIRE_SIGNED_REGDB
+        INPUT_EVDEV INPUT_UINPUT KEYBOARD_GPIO INPUT_PM8941_PWRKEY
+        BT_HIDP UHID HIDRAW HID_APPLE HID_MICROSOFT HID_PLAYSTATION PLAYSTATION_FF
         MONTEREY_THERMAL QCOM_PMI8998_BATT_INFO QCOM_SPMI_ADC5 SENSORS_PWM_FAN
     """
+    if venus:
+        builtin += " VIDEO_QCOM_VENUS VIDEO_DEV V4L2_MEM2MEM_DEV VIDEOBUF2_DMA_CONTIG"
     expected.update(dict.fromkeys(builtin.split(), "y"))
     expected.update(NR_CPUS="8", ANDROID_BINDER_DEVICES='"binder,hwbinder,vndbinder"',
                     CHARGER_QCOM_SMB2="n", MONTEREY_CHARGE_POLICY="n",
                     FRAMEBUFFER_CONSOLE="n", DRM_FBDEV_EMULATION="n")
-    require(actual.get("BT_HCIUART") in ("m", "y"), "missing Bluetooth UART driver")
+    expected["BT_HCIUART"] = "m"  # Stage firmware before loading hci_uart.ko.
     errors = [f"CONFIG_{k} wants {v}, got {actual.get(k, 'unset')}"
               for k, v in expected.items() if actual.get(k, "n") != v]
     require(not errors, "\n".join(errors))
@@ -155,7 +159,7 @@ def check_resources(tree):
                 resolve(prop.as_uint32())
 
 
-def check_dt(tree, meta, parser, usb3=False, gpu_calibration=None):
+def check_dt(tree, meta, parser, usb3=False, gpu_calibration=None, *, venus=False):
     def prop(path, key):
         node = tree.path_offset(path)
         require(active(tree, node), f"{path} disabled")
@@ -232,20 +236,14 @@ def check_dt(tree, meta, parser, usb3=False, gpu_calibration=None):
     for supply, rail in (("vdd", "l1"), ("vdda12", "l2"), ("vdda-pll", "l12"),
                          ("vdda-phy-dpdm", "l24")):
         link(usbphy, supply + "-supply", RPM + rail)
+    BOARD["check_ufs_resources"](tree, parser)
     link(ufs, "phys", ufsphy)
-    for supply, rail, load in (("vcc", "l20", 750000), ("vccq", "l26", 560000),
-                               ("vccq2", "s4", 750000)):
-        link(ufs, supply + "-supply", RPM + rail)
-        cells(ufs, supply + "-max-microamp", [load])
-    link(ufsphy, "vdda-phy-supply", RPM + "l1")
-    link(ufsphy, "vdda-pll-supply", RPM + "l2")
     link(SOC + "display-subsystem@c900000/dsi@c994000/panel@0", "vdd-supply", RPM + "l14")
     for i in range(4):
         link(f"/camera-power-{i}", "cam_vdig-supply", RPM + "l14")
     link(codec, "avdd-supply", RPM + "l18")
     link(codec, "amic-supply", RPM + "l28")
-    for rail, uv in (("l1", 880000), ("l2", 1200000), ("l14", 1880000),
-                     ("l18", 3312000), ("l20", 2960000), ("l26", 1200000)):
+    for rail, uv in (("l14", 1880000), ("l18", 3312000)):
         for bound in ("min", "max"):
             cells(RPM + rail, f"regulator-{bound}-microvolt", [uv])
     for rail in ("l1", "l2", "l14", "l18", "l28"):
@@ -259,7 +257,42 @@ def check_dt(tree, meta, parser, usb3=False, gpu_calibration=None):
     link(gpu, "iommus", SOC + "iommu@5040000", 0)
     require(prop(zap, "firmware-name").as_str() == "qcom/monterey/a540_zap.mdt",
             "wrong signed A540 firmware path")
+    video = SOC + "video-codec@cc00000"
+    if venus:
+        mmcc = SOC + "clock-controller@c8c0000"
+        smmu = tree.get_phandle(tree.path_offset(SOC + "iommu@cd00000"))
+        require(prop(video, "compatible").as_str() == "qcom,msm8998-venus", "wrong Venus")
+        require(prop(video, "firmware-name").as_str() == "qcom/monterey/venus.mdt",
+                "wrong Venus firmware")
+        region = "/reserved-memory/memory@8b400000"
+        link(video, "memory-region", region)
+        cells(region, "reg", [0, 0x8b400000, 0, 0x500000])
+        cells(video, "reg", [0xcc00000, 0xff000])
+        cells(video, "interrupts", [0, 287, 4])
+        streams = [0x400, 0x401, 0x40a, 0x407, 0x40e, 0x40f, 0x408, 0x409, 0x40b, 0x40c,
+                   0x40d, 0x410, 0x421, 0x428, 0x429, 0x42b, 0x42c, 0x42d, 0x411, 0x431]
+        cells(video, "iommus", [v for sid in streams for v in (smmu, sid)])
+        # include/dt-bindings/clock/qcom,mmcc-msm8998.h
+        clock = tree.get_phandle(tree.path_offset(mmcc))
+        require(active(tree, tree.path_offset(mmcc)), "disabled MMCC")
+        link(video, "power-domains", mmcc, 1)
+        cells(video, "clocks", [clock, 56, clock, 57, clock, 58, clock, 59])
+        require(prop(video, "clock-names").as_stringlist() == ["core", "iface", "bus", "mbus"],
+                "wrong Venus clocks")
+        # venus_firmware_init() selects direct reset even if this child is disabled.
+        require(tree.subnode_offset(tree.path_offset(video), "video-firmware",
+                                    quiet=MISSING) == -libfdt.NOTFOUND,
+                "expected secure firmware loading")
+        for index, role in enumerate(("decoder", "encoder")):
+            child = video + "/video-" + role
+            require(prop(child, "compatible").as_str() == "venus-" + role, "wrong Venus child")
+            link(child, "power-domains", mmcc, 2 + index)
+            link(child, "clocks", mmcc, 60 + index)
+            require(prop(child, "clock-names").as_str() == "core", "wrong subcore clock")
+            require(prop("/aliases", f"video{32 + index}").as_str() == child, "wrong video alias")
     for node in walk(tree, 0):
+        if venus and tree.get_path(node) == video:
+            continue
         if tree.get_name(node).startswith(("ipa@", "video-codec@")):
             raise ValueError(f"unexpected active {tree.get_path(node)}")
     require(tree.getprop(tree.path_offset(adsp), "firmware-name", quiet=MISSING) in
@@ -315,6 +348,7 @@ def main():
     parser.add_argument("--fragment", type=Path, default=HERE.parents[3] /
                         "arch/arm64/configs/monterey-integrated.config")
     parser.add_argument("--dtb", type=Path)
+    parser.add_argument("--venus", action="store_true", help="require the optional Venus build")
     parser.add_argument("--usb3", action="store_true", help="require the optional Type-C tree")
     parser.add_argument("--reference", type=Path, help="4.4 vs1-pvt-b-sdc.dtb")
     parser.add_argument("--gpu-calibration", type=Path,
@@ -322,13 +356,15 @@ def main():
     args = parser.parse_args()
     if args.gpu_calibration and not (args.config and args.dtb and args.reference):
         parser.error("GPU calibration requires the resolved config, DTB and live reference")
+    if args.venus and not (args.dtb and args.config):
+        parser.error("--venus requires both a DTB and configuration")
     if args.usb3 and not args.dtb:
         parser.error("--usb3 requires a DTB")
     if not (args.config or args.dtb) or bool(args.dtb) != bool(args.reference):
         parser.error("provide --config and/or both --dtb and --reference")
     try:
         if args.config:
-            check_config(args.fragment, args.config)
+            check_config(args.fragment, args.config, venus=args.venus)
             if args.gpu_calibration:
                 actual = config(args.config)
                 for key in ("PM", "PM_OPP", "DEVFREQ_THERMAL", "DEVFREQ_GOV_SIMPLE_ONDEMAND",
@@ -336,7 +372,7 @@ def main():
                     require(actual.get(key) == "y", f"missing CONFIG_{key}")
         if args.dtb:
             check_dt(libfdt.Fdt(args.dtb.read_bytes()), libfdt.Fdt(args.reference.read_bytes()),
-                     parser, args.usb3, args.gpu_calibration)
+                     parser, args.usb3, args.gpu_calibration, venus=args.venus)
             options = ["--usb3"] if args.usb3 else []
             subprocess.run([sys.executable, HERE / "check-cooling.py", *options,
                             args.reference, args.dtb], check=True)

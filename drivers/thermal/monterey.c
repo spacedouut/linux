@@ -174,12 +174,8 @@ static const char * const zones[] = {
 	"gpu-bottom-thermal", "gpu-top-thermal", "mem-thermal", "battery-thermal",
 };
 
-struct cooling_sample {
-	unsigned long seen;
-	bool cool;
-	bool safe;
-	bool ready;
-};
+/* Only cooling_work changes the per-zone hysteresis latches. */
+static unsigned long tripped;
 
 /* Use the stricter limits at boot clocks and with paired CPU ceilings. */
 static bool use_bench_limits(void)
@@ -190,10 +186,10 @@ static bool use_bench_limits(void)
 /* Both the zone and its bindings are stable under the list and zone locks. */
 static int check_zone(struct thermal_zone_device *tz, void *data)
 {
-	struct cooling_sample *sample = data;
+	struct monterey_sample *sample = data;
 	struct thermal_trip_desc *td;
 	bool active = false, passive = false, critical = false, battery;
-	int temp, high, low;
+	int temp, high, low, span;
 	unsigned int i;
 
 	for (i = 0; i < ARRAY_SIZE(zones); i++)
@@ -238,21 +234,37 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 	}
 	if (!active || (i < 8 && (!passive || !critical)))
 		return -ENODEV;
-	/* Request full cooling at the start of the SteamOS fan ramp. */
-	if (use_bench_limits() && (temp <= 0 || temp >= (battery ? 36000 : 55000)))
-		return -ERANGE;
+	/* Linux reports both TSENS and battery in millidegrees Celsius. */
+	span = battery ? 12000 : 30000;
+	if (temp >= high)
+		tripped |= BIT(i);
+	else if (temp <= low)
+		tripped &= ~BIT(i);
+
+	/* Preserve both integer divisions and distinguish zero from below ramp. */
+	if (temp >= high - span) {
+		int fraction = (temp - (high - span)) * 256 / span;
+
+		sample->fraction = max(sample->fraction, min(fraction, 256));
+	}
 	if (temp > low)
 		sample->cool = false;
 
-	return temp >= high ? -ERANGE : 0;
+	/* Paired ceilings and GPU trials retain the early full-speed guard. */
+	if (sample->bench && temp <= 0)
+		return -ERANGE;
+	if ((cpu4_max_khz || monterey_gpu_test()) && temp >= high - span)
+		return -ERANGE;
+
+	return 0;
 }
 
 static int check_fan(struct thermal_cooling_device *cdev, void *data)
 {
-	struct cooling_sample *sample = data;
+	struct monterey_sample *sample = data;
 	int ret;
 
-	ret = monterey_fan_update(cdev, sample->safe, sample->cool, use_bench_limits());
+	ret = monterey_fan_update(cdev, sample);
 	if (ret > 0)
 		sample->ready = true;
 
@@ -261,10 +273,23 @@ static int check_fan(struct thermal_cooling_device *cdev, void *data)
 
 static void check_cooling(struct work_struct *work);
 static DECLARE_DELAYED_WORK(cooling_work, check_cooling);
+static bool monitor_active __ro_after_init;
+
+void monterey_poll_now(void)
+{
+	if (READ_ONCE(monitor_active))
+		mod_delayed_work(system_freezable_wq, &cooling_work, 0);
+}
 
 static void check_cooling(struct work_struct *work)
 {
-	struct cooling_sample sample = { .cool = true };
+	static bool capped;
+	struct monterey_sample sample = {
+		.cool = true,
+		.fraction = -1,
+		.bench = use_bench_limits(),
+		.capped = capped,
+	};
 	static const unsigned int max_khz[] = { 1900800, 2208000 };
 	static bool running;
 	bool allow;
@@ -275,6 +300,7 @@ static void check_cooling(struct work_struct *work)
 	sample.safe = !ret && sample.seen == GENMASK(ARRAY_SIZE(zones) - 1, 0);
 	if (!sample.safe)
 		pr_warn_ratelimited("zone check failed: seen=%#lx err=%d\n", sample.seen, ret);
+	sample.tripped = tripped;
 	if (monterey_max_khz < 300000)
 		sample.safe = false;
 	scoped_guard(mutex, &limits_lock) {
@@ -290,14 +316,18 @@ static void check_cooling(struct work_struct *work)
 	update_gpu_limit(allow && sample.safe && sample.cool);
 #endif
 	allow &= monterey_max_khz > 300000;
+	/* A standby stop must wait for both CPU votes to reach row zero. */
+	capped = !allow && sample.safe;
 
 	for (i = 0; i < ARRAY_SIZE(limits); i++) {
 		unsigned int requested = i && cpu4_max_khz ? cpu4_max_khz : monterey_max_khz;
 		unsigned int cap = allow ? min(max_khz[i], requested) : 300000;
 
 		if (freq_qos_request_active(&limits[i]) &&
-		    freq_qos_update_request(&limits[i], cap) < 0)
+		    freq_qos_update_request(&limits[i], cap) < 0) {
+			capped = false;
 			pr_err_ratelimited("cannot update CPU%u limit\n", i * 4);
+		}
 	}
 
 	if (running != allow) {
@@ -336,6 +366,7 @@ static int __init monterey_cooling_init(void)
 	if (ret)
 		return ret;
 
+	WRITE_ONCE(monitor_active, true);
 	queue_delayed_work(system_freezable_wq, &cooling_work, HZ);
 	return 0;
 }

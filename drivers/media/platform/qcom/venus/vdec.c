@@ -1683,6 +1683,10 @@ static int vdec_open(struct file *file)
 	struct venus_inst *inst;
 	int ret;
 
+	/* Registration may still be checking the assigned video number. */
+	if (!core)
+		return -ENODEV;
+
 	inst = kzalloc_obj(*inst);
 	if (!inst)
 		return -ENOMEM;
@@ -1809,23 +1813,20 @@ static int vdec_probe(struct platform_device *pdev)
 	vdev->v4l2_dev = &core->v4l2_dev;
 	vdev->device_caps = V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING;
 
-	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
+	ret = venus_register_video_device(dev, &vdev);
 	if (ret)
-		goto err_vdev_release;
+		return ret;
 
 	core->vdev_dec = vdev;
 	core->dev_dec = dev;
 
-	video_set_drvdata(vdev, core);
 	pm_runtime_set_autosuspend_delay(dev, 2000);
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_enable(dev);
+	if (vdev)
+		video_set_drvdata(vdev, core);
 
 	return 0;
-
-err_vdev_release:
-	video_device_release(vdev);
-	return ret;
 }
 
 static void vdec_remove(struct platform_device *pdev)

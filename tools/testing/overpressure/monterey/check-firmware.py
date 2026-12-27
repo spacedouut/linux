@@ -67,14 +67,17 @@ def check_image(path, base, size):
             f"{path.name}: outside reserved memory")
 
 
-def check(root, manifest, wireless=None, early=False):
+def check(root, manifest, wireless=None, early=False, venus=False):
     files = {}
     for path in root.rglob("*"):
         require(not path.is_symlink(), "unexpected symlink in firmware")
         if not path.is_dir():
             require(path.is_file() and path.stat().st_size, "empty or special firmware file")
             files[path.relative_to(root).as_posix()] = path
-    needed = REQUIRED | IMAGES.keys()
+    images = IMAGES.copy()
+    if venus:
+        images["qcom/monterey/venus.mdt"] = (0x8b400000, 0x500000)
+    needed = REQUIRED | images.keys()
     if early or wireless:
         needed -= LATE
         require(not LATE.intersection(files) and
@@ -95,7 +98,7 @@ def check(root, manifest, wireless=None, early=False):
     for name in files:
         if name.startswith(WLAN):
             require(name in REQUIRED, "unexpected ath10k file may override verified board data")
-    for name, (base, size) in IMAGES.items():
+    for name, (base, size) in images.items():
         if name in needed:
             check_image(files[name], base, size)
     if manifest:
@@ -119,12 +122,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("firmware", type=Path, help="directory supplied to ramdisk/build")
     parser.add_argument("--manifest", type=Path, help="trusted per-unit sha256sum list")
+    parser.add_argument("--venus", action="store_true", help="require the PVT B Venus image")
     parser.add_argument("--early", action="store_true", help="expect deferred radio files")
     parser.add_argument("--wireless", type=Path,
                         help="ramdisk wireless payload, radios staged after handoff")
     args = parser.parse_args()
     try:
-        count = check(args.firmware, args.manifest, args.wireless, args.early)
+        count = check(args.firmware, args.manifest, args.wireless, args.early, args.venus)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     if args.early or args.wireless:

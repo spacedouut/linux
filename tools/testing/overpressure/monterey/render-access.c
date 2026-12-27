@@ -179,6 +179,7 @@ struct client {
 	uint32_t ctx, id, timestamp, expected;
 	uint64_t addr;
 	uint32_t *page;
+	bool user_ts;
 };
 
 static void client_open(struct client *c, uint32_t guard)
@@ -187,6 +188,8 @@ static void client_open(struct client *c, uint32_t guard)
 	struct kgsl_gpuobj_alloc a = { .size = 4096 };
 	struct kgsl_gpuobj_info info = {};
 
+	if (c->user_ts)
+		q.flags |= KGSL_CONTEXT_USER_GENERATED_TS;
 	c->fd = open(nodes[1], O_RDWR | O_CLOEXEC);
 	CHECK(c->fd >= 0);
 	CHECK(!ioctl(c->fd, IOCTL_KGSL_DRAWCTXT_CREATE, &q) && q.drawctxt_id);
@@ -254,9 +257,20 @@ static void client_write(struct client *c, uint32_t value)
 	}
 	event.priv = &pfd.fd;
 	event.len = sizeof(pfd.fd);
-	CHECK(!ioctl(c->fd, IOCTL_KGSL_TIMESTAMP_EVENT, &event) && pfd.fd >= 0);
+	if (c->user_ts) {
+		cmd.timestamp = event.timestamp;
+		CHECK(!ioctl(c->fd, IOCTL_KGSL_TIMESTAMP_EVENT, &event) && pfd.fd >= 0);
+		CHECK(!poll(&pfd, 1, 0));
+	} else {
+		CHECK(ioctl(c->fd, IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID, &wait) == -1 &&
+		      errno == EINVAL);
+		CHECK(ioctl(c->fd, IOCTL_KGSL_TIMESTAMP_EVENT, &event) == -1 &&
+		      errno == EINVAL && pfd.fd == -1);
+	}
 	CHECK(!ioctl(c->fd, IOCTL_KGSL_GPU_COMMAND, &cmd));
 	CHECK(cmd.timestamp == event.timestamp);
+	if (!c->user_ts)
+		CHECK(!ioctl(c->fd, IOCTL_KGSL_TIMESTAMP_EVENT, &event) && pfd.fd >= 0);
 	CHECK(poll(&pfd, 1, 3000) == 1 && pfd.revents == POLLIN);
 	CHECK(!ioctl(pfd.fd, SYNC_IOC_FILE_INFO, &info) && info.status == 1);
 	CHECK(!close(pfd.fd));
@@ -271,7 +285,7 @@ static void client_write(struct client *c, uint32_t value)
 static void submit_pair(void)
 {
 	const uint32_t guards[] = { 0x13579bdf, 0x2468ace0 };
-	struct client c[2] = {};
+	struct client c[2] = { [1].user_ts = true };
 
 	for (unsigned int i = 0; i < 2; i++)
 		client_open(&c[i], guards[i]);

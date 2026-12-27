@@ -20,7 +20,7 @@ ssize_t miscfifo_fop_read(struct file *file,
 	struct miscfifo_client *client = file->private_data;
 
 	mutex_lock(&client->consumer_lock);
-	if (kfifo_is_empty(&client->fifo)) {
+	while (kfifo_is_empty(&client->fifo)) {
 		if (file->f_flags & O_NONBLOCK) {
 			rc = -EAGAIN;
 			goto exit_unlock;
@@ -53,7 +53,7 @@ ssize_t miscfifo_fop_read_many(struct file *file,
 	struct miscfifo_client *client = file->private_data;
 
 	mutex_lock(&client->consumer_lock);
-	if (kfifo_is_empty(&client->fifo)) {
+	while (kfifo_is_empty(&client->fifo)) {
 		if (file->f_flags & O_NONBLOCK) {
 			rc = -EAGAIN;
 			goto exit_unlock;
@@ -106,19 +106,11 @@ exit_unlock:
 unsigned int miscfifo_fop_poll(struct file *file,
 	struct poll_table_struct *pt)
 {
-	unsigned int mask = 0;
 	struct miscfifo_client *client = file->private_data;
 
-	if (kfifo_len(&client->fifo))
-		mask |= POLLIN;
-
-	if (!mask) {
-		poll_wait(file, &client->mf->clients.wait, pt);
-		if (kfifo_len(&client->fifo))
-			mask |= POLLIN;
-	}
-
-	return mask;
+	/* epoll installs its callback only on registration, even if ready. */
+	poll_wait(file, &client->mf->clients.wait, pt);
+	return kfifo_is_empty(&client->fifo) ? 0 : POLLIN;
 }
 
 int miscfifo_fop_release(struct inode *inode, struct file *file)
@@ -322,9 +314,10 @@ void devm_miscfifo_unregister(struct device *dev, struct miscfifo *mf)
 void *miscfifo_fop_xchg_context(struct file *file, void *context)
 {
 	struct miscfifo_client *client = file->private_data;
-	void *old = client->context;
+	void *old;
 
 	mutex_lock(&client->context_lock);
+	old = client->context;
 	client->context = context;
 	mutex_unlock(&client->context_lock);
 
