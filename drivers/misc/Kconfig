@@ -669,4 +669,16 @@ config SYNCBOSS_CAMERA_CONTROL
 	  the device tree, also expose the sensors as V4L2 subdevices.
 	  SyncBoss firmware controls synchronized start and stop.
 
+config MONTEREY_ASHMEM
+	tristate "Quest 1 ashmem tracking regions (EXPERIMENTAL)"
+	depends on ARM64 && !COMPAT && TMPFS && ANDROID_BINDER_IPC && SYNCBOSS && m
+	help
+	  Provide non-executable /dev/ashmem shared regions for isolated
+	  tests of the Quest 1 Android 10 tracking stack. Only the LP64
+	  region name, size, protection mask and offset-zero mappings are
+	  implemented. There is no pinning, purging or read/seek support.
+	  Leave this off on SteamOS. The mere presence of /dev/ashmem
+	  may select a tracking stack that also needs the legacy camera
+	  and ADSP RPC interfaces.
+
 endmenu
