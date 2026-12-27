@@ -4,6 +4,18 @@
 
 #include <linux/of.h>
 
+#if IS_ENABLED(CONFIG_MONTEREY_THERMAL) && IS_ENABLED(CONFIG_DRM_MSM_A540_KGSL)
+bool monterey_gpu_test(void);
+int monterey_gpu_bind(struct device *dev);
+void monterey_gpu_unbind(struct device *dev);
+void monterey_gpu_suspend(struct device *dev);
+#else
+static inline bool monterey_gpu_test(void) { return false; }
+static inline int monterey_gpu_bind(struct device *dev) { return -ENODEV; }
+static inline void monterey_gpu_unbind(struct device *dev) {}
+static inline void monterey_gpu_suspend(struct device *dev) {}
+#endif
+
 struct thermal_cooling_device;
 
 static inline bool monterey_cooling_enabled(void)

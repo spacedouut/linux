@@ -482,10 +482,12 @@ int monterey_fan_update(struct thermal_cooling_device *cdev, bool safe, bool coo
 	    time_after(jiffies, stamp + 2 * HZ)) {
 		ctx->good_samples = 0;
 		ctx->force_full = true;
-	} else if (!cool) {
+	} else if (!cool || (monterey_gpu_test() && rpm < 1500)) {
 		ctx->good_samples = 0;
 	} else if (ctx->force_full && stamp != ctx->last_check) {
-		if (++ctx->good_samples >= 5)
+		if (ctx->good_samples < 5)
+			ctx->good_samples++;
+		if (ctx->good_samples == 5 && !monterey_gpu_test())
 			ctx->force_full = false;
 	}
 	ctx->last_check = stamp;
@@ -504,7 +506,8 @@ int monterey_fan_update(struct thermal_cooling_device *cdev, bool safe, bool coo
 		ctx->pwm_failed = false;
 	}
 
-	return !ctx->force_full;
+	/* A GPU-only trial still requires fresh feedback at full duty. */
+	return !ctx->force_full || (monterey_gpu_test() && ctx->good_samples == 5);
 }
 #endif
 

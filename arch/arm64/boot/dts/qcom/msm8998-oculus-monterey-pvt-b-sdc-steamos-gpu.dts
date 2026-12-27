@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "msm8998-oculus-monterey-pvt-b-sdc-steamos.dts"
+
+/* Separate host-generated input for the supervised A540 experiment. */
+/include/ "monterey-a-gfx-levels.dtsi"
+
+&adreno_gpu {
+	vdd-supply = <&{/soc@0/spmi@800f000/pmic@5/regulators/s1}>;
+	qcom,gfx-mem-acc-syscon = <&tcsr_regs_2>;
+	#cooling-cells = <2>;
+};
