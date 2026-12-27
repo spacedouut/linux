@@ -44,7 +44,7 @@ struct msm_gem_submit *submit_create(struct drm_device *dev,
 	    (gpu->nr_rings != 1 || queue->ring_nr || !queue->ctx->a540_ttbr0 ||
 	     !queue->ctx->vm || queue->ctx->vm == gpu->vm ||
 	     !gpu->memptrs_vm || queue->ctx->vm == gpu->memptrs_vm ||
-	     !capable(CAP_SYS_RAWIO)))
+	     (!a540_kgsl_render_allowed(queue->ctx) && !capable(CAP_SYS_RAWIO))))
 		return ERR_PTR(-EPERM);
 
 	sz = struct_size(submit, bos, nr_bos) +

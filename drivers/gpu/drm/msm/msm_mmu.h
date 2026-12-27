@@ -57,6 +57,9 @@ struct msm_mmu {
 	void *arg;
 	enum msm_mmu_type type;
 
+	/* A540 shared TTBR1 may only have privileged GPU writers. */
+	bool restrict_writes;
+
 	/**
 	 * @prealloc: pre-allocated pages for pgtable
 	 *

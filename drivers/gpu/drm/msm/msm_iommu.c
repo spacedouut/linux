@@ -842,6 +842,9 @@ static int msm_iommu_map(struct msm_mmu *mmu, uint64_t iova,
 
 	WARN_ON(off != 0);
 
+	if (mmu->restrict_writes && (prot & IOMMU_WRITE) && !(prot & IOMMU_PRIV))
+		return -EPERM;
+
 	/* The arm-smmu driver expects the addresses to be sign extended */
 	if (iova & BIT_ULL(48))
 		iova |= GENMASK_ULL(63, 49);
