@@ -13,7 +13,9 @@
 #include "msm_gpu_trace.h"
 #include "adreno/adreno_gpu.h"
 
+#include <linux/pm_qos.h>
 #include <linux/string_helpers.h>
+#include <linux/units.h>
 #include <linux/devcoredump.h>
 #include <linux/sched/task.h>
 #include <uapi/linux/sched/types.h>
@@ -71,7 +73,26 @@ static int enable_clk(struct msm_gpu *gpu)
 	int ret;
 
 	if (gpu->core_clk && gpu->fast_rate) {
-		ret = dev_pm_opp_set_rate(&gpu->pdev->dev, gpu->fast_rate);
+		struct device *dev = &gpu->pdev->dev;
+		unsigned long rate = gpu->fast_rate;
+
+		/* Respect an existing thermal or userspace cap across runtime PM. */
+		if (to_adreno_gpu(gpu)->gfx_mem_acc) {
+			s32 max_khz = dev_pm_qos_read_value(dev, DEV_PM_QOS_MAX_FREQUENCY);
+
+			if (max_khz >= 0 && max_khz < DIV_ROUND_UP(rate, HZ_PER_KHZ)) {
+				struct dev_pm_opp *opp;
+
+				rate = max_khz * HZ_PER_KHZ;
+				opp = devfreq_recommended_opp(dev, &rate,
+							      DEVFREQ_FLAG_LEAST_UPPER_BOUND);
+				if (IS_ERR(opp))
+					return PTR_ERR(opp);
+				dev_pm_opp_put(opp);
+			}
+		}
+
+		ret = dev_pm_opp_set_rate(dev, rate);
 		if (ret)
 			return ret;
 	}
