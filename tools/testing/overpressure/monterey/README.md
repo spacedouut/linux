@@ -112,11 +112,11 @@ discards eight seconds of muted capture. Repeat after suspend and resume.
 This tests stream completion only. Audible output and microphone levels
 require separate qualification.
 
-The 7.2 driver uses 48 kHz stereo S16_LE on primary MI2S, with playback on
-PCM 0 and capture on PCM 1. Separate Q6ASM sessions keep the completion
-callbacks independent. The 4.4 SteamOS profile expects one duplex PCM and
-different mixer controls. Leave its automatic routing and EQ policy off
-for these tests.
+Both directions use MultiMedia1 on PCM 0, matching the 4.4 SteamOS
+profile. Set the playback mixer to PRI_MI2S_RX and the capture mixer to
+PRI_MI2S_TX. Each open uses an independent Q6ASM session at 48 kHz,
+stereo S16_LE. Verify both open orders and check the surviving stream
+after closing its peer. The codec mixer controls still differ from 4.4.
 
 ## Optional Samsung display test
 

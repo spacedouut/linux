@@ -62,7 +62,10 @@ def check_audio(board, parser, expected):
         parser.error("incomplete CM7104 audio path")
     afe = board.subnode_offset(board.subnode_offset(apr, "service@4"), "dais")
     asm = board.subnode_offset(board.subnode_offset(apr, "service@7"), "dais")
+    frontend = board.path_offset("/sound/multimedia-dai-link/cpu")
     for node, prop, values in (
+        (frontend, "sound-dai", [board.get_phandle(asm), 0]),
+        (board.subnode_offset(asm, "dai@0"), "direction", [0]),
         (card, "speaker-gpios", [pins, 54, 0]),
         (card, "headphone-gpios", [pins, 51, 0]),
         (card, "hp-det-gpios", [pins, 43, 1, pins, 44, 1]),

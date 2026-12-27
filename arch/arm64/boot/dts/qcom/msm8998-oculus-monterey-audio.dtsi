@@ -14,19 +14,11 @@
 		hp-det-gpios = <&tlmm 43 GPIO_ACTIVE_LOW>,
 			       <&tlmm 44 GPIO_ACTIVE_LOW>;
 
-		playback-dai-link {
+		multimedia-dai-link {
 			link-name = "MultiMedia1";
 
 			cpu {
 				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
-			};
-		};
-
-		capture-dai-link {
-			link-name = "MultiMedia2";
-
-			cpu {
-				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
 			};
 		};
 
@@ -118,12 +110,7 @@
 &q6asmdai {
 	dai@0 {
 		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
-		direction = <Q6ASM_DAI_RX>;
-	};
-
-	dai@1 {
-		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
-		direction = <Q6ASM_DAI_TX>;
+		direction = <Q6ASM_DAI_TX_RX>;
 	};
 };
 

@@ -20,7 +20,7 @@ set_control() {
 	amixer -q -D "hw:$card" cset "name=$1" "$2"
 }
 play='PRI_MI2S_RX Audio Mixer MultiMedia1'
-capture='MultiMedia2 Mixer PRI_MI2S_TX'
+capture='MultiMedia1 Mixer PRI_MI2S_TX'
 pid=
 cleanup() {
 	if [ -n "$pid" ]; then
@@ -46,7 +46,7 @@ if [ "$duplex" -eq 0 ]; then
 	exit 0
 fi
 set_control "$capture" on
-timeout 14 arecord -D "hw:$card,1" "$@" -d 8 - >/dev/null &
+timeout 14 arecord -D "hw:$card,0" "$@" -d 8 - >/dev/null &
 pid=$!
 sleep 1
 timeout 9 aplay -D "hw:$card,0" "$@" -d 4 /dev/zero
