@@ -120,6 +120,29 @@ per period and four periods, matching the SteamOS PipeWire nodes. Each
 open uses its own Q6ASM session. Primary MI2S stays stereo in both
 directions. This test cannot verify audible output or microphone levels.
 
+### SteamOS mixer checks
+
+The Quest 1 card still identifies as Monterey. Use `amixer -D hw:0`
+with the actual card number. Do not run the stock 4.4 startup sequence.
+The 7.2 card boots its own ADSP and has no legacy EQ or gain controls.
+
+While idle, set both `PRIM_MI2S_RX Format` and `PRIM_MI2S_TX Format`
+to `S24_3LE` and both matching `Channels` controls to `Two` to test the
+SteamOS bus settings. The format controls refer to a single clock. A
+change while open must fail with EBUSY. Check both directions again
+with the silent test. Expect 3.072 MHz on GPIO65, 48 kHz on GPIO66
+and 24 data bits in each 32-bit slot. The Q6 back end calls this
+S24_LE. The PCM 0 client still sends S16_LE. Restore the default
+`S16_LE` while idle and verify 1.536 MHz.
+
+Use `Speaker Switch` or `Headphone Switch` with paired values only.
+Both represent manual requests. A disable cancels Auto or the matching
+request. Both enables must fail on a locked boot. `Mic Switch` mirrors
+`Mic Capture Switch` and remains off for these tests. Check that a
+mixed pair fails without changing the route. Test each jack using
+`iface=CARD,name=Headphone Jack`. Leave automatic routing, software
+gain, EQ and any microphone enable to the session.
+
 ## Optional Samsung display test
 
 Use `pvt-b-sdc` for 8/0x0c or `pvt-sdc` for 8/0x0e. Both inherit the same
