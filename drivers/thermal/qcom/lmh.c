@@ -3,6 +3,7 @@
 /*
  * Copyright (C) 2021, Linaro Limited. All rights reserved.
  */
+#include <linux/cpufreq.h>
 #include <linux/module.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
@@ -31,6 +32,7 @@
 #define LMH_REG_DCVS_INTR_CLR		0x8
 
 #define LMH_ENABLE_ALGOS		1
+#define LMH_MSM8998			2
 
 struct lmh_hw_data {
 	void __iomem *base;
@@ -94,6 +96,52 @@ static const struct irq_domain_ops lmh_irq_ops = {
 	.xlate = irq_domain_xlate_onecell,
 };
 
+/* MSM8998 boots without OSM tables. Wait for the corresponding policy. */
+static int lmh_msm8998_init(struct device *dev, int cpu, u32 node_id,
+			    int arm, int high, int low)
+{
+	const struct {
+		u32 fn;
+		u32 setting;
+		u32 value;
+	} steps[] = {
+		{ LMH_SUB_FN_THERMAL, LMH_ALGO_MODE_ENABLE, 1 },
+		{ LMH_SUB_FN_THERMAL, LMH_TH_HI_THRESHOLD, high },
+		{ LMH_SUB_FN_THERMAL, LMH_TH_LOW_THRESHOLD, low },
+		{ LMH_SUB_FN_THERMAL, LMH_TH_ARM_THRESHOLD, arm },
+		{ LMH_SUB_FN_REL, LMH_ALGO_MODE_ENABLE, 1 },
+		{ LMH_SUB_FN_CRNT, LMH_ALGO_MODE_ENABLE, 1 },
+	};
+	struct cpufreq_policy *policy;
+	unsigned int i;
+	int ret;
+
+	if (arm <= 0 || arm >= low || low >= high)
+		return -EINVAL;
+
+	policy = cpufreq_cpu_get(cpu);
+	if (!policy)
+		return -EPROBE_DEFER;
+	cpufreq_cpu_put(policy);
+
+	/* Set the release point before arming. MSM8998 does not enable BCL here. */
+	for (i = 0; i < ARRAY_SIZE(steps); i++) {
+		ret = qcom_scm_lmh_dcvsh(steps[i].fn, steps[i].setting, steps[i].value,
+					 LMH_NODE_DCVS, node_id, 0);
+		if (ret)
+			return dev_err_probe(dev, ret, "LMh step %u failed\n", i);
+	}
+
+	/* The LMh v1 profile is global to both clusters. */
+	if (!cpu) {
+		ret = qcom_scm_lmh_profile_change(1);
+		if (ret)
+			return dev_err_probe(dev, ret, "LMh profile change failed\n");
+	}
+
+	return 0;
+}
+
 static int lmh_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -101,7 +149,7 @@ static int lmh_probe(struct platform_device *pdev)
 	struct device_node *cpu_node;
 	struct lmh_hw_data *lmh_data;
 	int temp_low, temp_high, temp_arm, cpu_id, ret;
-	unsigned int enable_alg;
+	unsigned int variant;
 	u32 node_id;
 
 	if (!qcom_scm_is_available())
@@ -139,11 +187,7 @@ static int lmh_probe(struct platform_device *pdev)
 		return ret;
 	}
 
-	/*
-	 * Only sdm845 has lmh hardware currently enabled from hlos. If this is needed
-	 * for other platforms, revisit this to check if the <cpu-id, node-id> should be part
-	 * of a dt match table.
-	 */
+	/* MSM8998 and SDM845 use the same cluster IDs. */
 	if (cpu_id == 0) {
 		node_id = LMH_CLUSTER0_NODE_ID;
 	} else if (cpu_id == 4) {
@@ -156,9 +200,21 @@ static int lmh_probe(struct platform_device *pdev)
 	if (!qcom_scm_lmh_dcvsh_available())
 		return -EINVAL;
 
-	enable_alg = (uintptr_t)of_device_get_match_data(dev);
+	ret = platform_get_irq(pdev, 0);
+	if (ret < 0)
+		return ret;
+	lmh_data->irq = ret;
 
-	if (enable_alg) {
+	variant = (uintptr_t)of_device_get_match_data(dev);
+
+	if (variant == LMH_MSM8998) {
+		ret = lmh_msm8998_init(dev, cpu_id, node_id, temp_arm, temp_high, temp_low);
+		if (ret)
+			return ret;
+		goto setup_irq;
+	}
+
+	if (variant == LMH_ENABLE_ALGOS) {
 		ret = qcom_scm_lmh_dcvsh(LMH_SUB_FN_CRNT, LMH_ALGO_MODE_ENABLE, 1,
 					 LMH_NODE_DCVS, node_id, 0);
 		if (ret)
@@ -210,7 +266,7 @@ static int lmh_probe(struct platform_device *pdev)
 		return ret;
 	}
 
-	lmh_data->irq = platform_get_irq(pdev, 0);
+setup_irq:
 	lmh_data->domain = irq_domain_create_linear(dev_fwnode(dev), 1, &lmh_irq_ops, lmh_data);
 	if (!lmh_data->domain) {
 		dev_err(dev, "Error adding irq_domain\n");
@@ -232,6 +288,7 @@ static int lmh_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id lmh_table[] = {
+	{ .compatible = "qcom,msm8998-lmh", .data = (void *)LMH_MSM8998 },
 	{ .compatible = "qcom,sc8180x-lmh", },
 	{ .compatible = "qcom,sdm845-lmh", .data = (void *)LMH_ENABLE_ALGOS},
 	{ .compatible = "qcom,sm8150-lmh", },
