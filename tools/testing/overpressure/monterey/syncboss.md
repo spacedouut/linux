@@ -75,6 +75,13 @@ dt-validate -s Documentation/devicetree/bindings -l oculus,syncboss:oculus,camer
   these boards' DT. Its attribute reads zero and rejects nonzero writes with
   EOPNOTSUPP. BOOTTIME pacing, MONOTONIC TE timestamps, retry and shutdown
   packets follow Meta. Userspace still sets transaction_length before open.
+* The installed Monado client requests a 1,000 µs SPI period, a 30 µs
+  minimum gap and 248 bytes at 8 MHz. The worker uses usleep_range() for
+  the remaining fraction of a millisecond. Both SyncBoss configurations
+  enable high-resolution timers, as in Nicolas' `recon/kernel.config`.
+  With only the 250 Hz periodic tick, timer expiry can take 4 ms. Check
+  `clock_getres(CLOCK_MONOTONIC)` after boot and measure delivery under
+  load. A fine clock resolution alone cannot establish a sample rate.
 * Descriptor GPIOs use active-low reset and active-high wake and TE. L28 is
   fixed at 1808000 microvolts in DT for both consumers, with the BOB parent
   used by Monterey audio. Only fitted supplies are requested. Reset stays

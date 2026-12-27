@@ -36,7 +36,7 @@ class Fixtures(unittest.TestCase):
         original = args.config.read_text()
         for key, bad in (("SCSI_UFS_QCOM", "m"), ("USB_CONFIGFS_NCM", "n"),
                          ("ANDROID_BINDER_DEVICES", '"binder"'), ("CPUSETS_V1", "n"),
-                         ("SECURITY_SELINUX", "n"),
+                         ("SECURITY_SELINUX", "n"), ("HIGH_RES_TIMERS", "n"),
                          ("DRM_MSM_A540_PRIVATE_VM", "n"), ("SYNCBOSS", "n")):
             with self.subTest(symbol=key):
                 prefix = "CONFIG_" + key + "="
