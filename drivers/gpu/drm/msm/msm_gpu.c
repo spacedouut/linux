@@ -570,7 +570,7 @@ static void a540_lose_queue(struct msm_gpu_submitqueue *q)
 
 	spin_lock_irqsave(&q->fence_lock, flags);
 	WRITE_ONCE(q->kgsl_lost, true);
-	q->faults++;
+	WRITE_ONCE(q->faults, q->faults + 1);
 	list_for_each_entry_safe(f, tmp, &q->fences, node) {
 		list_del(&f->node);
 		dma_fence_set_error(&f->base, -EIO);
@@ -663,7 +663,7 @@ static void recover_worker(struct kthread_work *work)
 	}
 
 	/* Increment the fault counts */
-	submit->queue->faults++;
+	WRITE_ONCE(submit->queue->faults, submit->queue->faults + 1);
 
 	task = get_pid_task(submit->pid, PIDTYPE_PID);
 	if (!task)

@@ -328,7 +328,7 @@ static int get_property(struct msm_gpu *gpu, struct msm_context *ctx,
 		u64 addr;
 	} data = {};
 	u32 len = sizeof(data.val), id, size = 0;
-	int ret;
+	int faults, ret;
 
 	switch (p->type) {
 	case KGSL_PROP_DEVICE_INFO:
@@ -365,11 +365,13 @@ static int get_property(struct msm_gpu *gpu, struct msm_context *ctx,
 		if (!q)
 			return -EINVAL;
 		mutex_lock(&q->lock);
-		data.val = q->faults != q->kgsl_faults ? KGSL_CTX_STAT_GUILTY_CONTEXT_RESET_EXT :
-							KGSL_CTX_STAT_NO_ERROR;
+		/* A fault during copy_to_user() belongs to the next query. */
+		faults = READ_ONCE(q->faults);
+		data.val = faults != q->kgsl_faults ?
+			KGSL_CTX_STAT_GUILTY_CONTEXT_RESET_EXT : KGSL_CTX_STAT_NO_ERROR;
 		ret = copy_to_user(p->value, &data.val, len) ? -EFAULT : 0;
 		if (!ret)
-			q->kgsl_faults = q->faults;
+			q->kgsl_faults = faults;
 		mutex_unlock(&q->lock);
 		msm_submitqueue_put(q);
 		return ret;
@@ -827,11 +829,19 @@ static int wait_timestamp(struct msm_context *ctx, struct kgsl_device_waittimest
 
 	if (!q)
 		return -EINVAL;
+	/* Meta permits waits ahead of submission only for user timestamps. */
+	if (!(q->kgsl_flags & KGSL_CONTEXT_USER_GENERATED_TS) &&
+	    fence_after(w->timestamp, READ_ONCE(q->timestamp))) {
+		msm_submitqueue_put(q);
+		return -EINVAL;
+	}
 	ret = wait_event_interruptible_timeout(q->waitqueue,
-			READ_ONCE(q->kgsl_lost) ||
+			READ_ONCE(q->kgsl_detached) || READ_ONCE(q->kgsl_lost) ||
 			!fence_before(READ_ONCE(q->timestamp_retired), w->timestamp),
-			msecs_to_jiffies(w->timeout));
-	if (READ_ONCE(q->kgsl_lost))
+			w->timeout ? msecs_to_jiffies(w->timeout) : MAX_SCHEDULE_TIMEOUT);
+	if (READ_ONCE(q->kgsl_detached))
+		ret = -ENOENT;
+	else if (READ_ONCE(q->kgsl_lost))
 		ret = -EIO;
 	msm_submitqueue_put(q);
 	return ret > 0 ? 0 : ret ?: -ETIMEDOUT;
