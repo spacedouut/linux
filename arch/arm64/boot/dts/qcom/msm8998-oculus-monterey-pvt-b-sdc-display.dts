@@ -149,6 +149,9 @@
 };
 
 &tlmm {
+	/* Lightman owns both resets after taking over the panel supplies. */
+	/delete-node/ panel-reset-hog;
+
 	panel_reset_default: panel-reset-default-state {
 		pins = "gpio8", "gpio9";
 		function = "gpio";

@@ -4,7 +4,7 @@
 
 import argparse
 from pathlib import Path
-from struct import iter_unpack
+from struct import iter_unpack, pack
 
 import libfdt
 
@@ -76,6 +76,24 @@ def check_display(board, parser):
     ):
         if board.getprop(node, prop).as_uint32_list() != expected:
             parser.error(f"wrong wiring or polarity on {board.get_name(node)} {prop}")
+
+
+def check_panel_resets(board, parser, display):
+    tlmm = board.path_offset("/soc@0/pinctrl@3400000")
+    missing = (libfdt.NOTFOUND,)
+    hog = board.subnode_offset(tlmm, "panel-reset-hog", quiet=missing)
+    if display:
+        if hog >= 0:
+            parser.error("panel reset GPIOs must be available to Lightman")
+        return
+
+    if (hog < 0 or not enabled(board, tlmm) or not enabled(board, hog)
+            or board.getprop(hog, "gpio-hog", quiet=missing) != b""
+            or board.getprop(hog, "gpios", quiet=missing) != pack(">4I", 8, 1, 9, 1)
+            or board.getprop(hog, "output-high", quiet=missing) != b""
+            or any(board.getprop(hog, p, quiet=missing) != -libfdt.NOTFOUND
+                   for p in ("input", "output-low"))):
+        parser.error("headless boot must assert both active-low panel resets")
 
 
 def check_wifi(board, parser, expected):
@@ -155,6 +173,7 @@ def main():
     if (args.ufs or display) and board.getprop(0, "qcom,board-id").as_uint32_list() != [8, 0x0c]:
         parser.error("optional tests require PVT B")
     check_wifi(board, parser, args.wifi)
+    check_panel_resets(board, parser, display)
     if display:
         check_display(board, parser)
     elif enabled(board, board.path_offset("/soc@0/display-subsystem@c900000")):

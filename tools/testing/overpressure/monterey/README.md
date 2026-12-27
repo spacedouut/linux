@@ -5,6 +5,14 @@ UFS and display takeover disabled. Do not boot these outputs on a headset.
 An inherited display can remain lit at an unsafe brightness. There is no
 thermal or panel safety validation in this test.
 
+Reserving splash memory does not blank a panel left running by the bootloader.
+Trees without a display driver hold TLMM 8 and 9 physically low using a GPIO
+hog. The display and display plus Wi-Fi trees must instead leave those lines
+to the built-in Lightman driver. Check the exact DTB being packed. On a bench,
+verify the reset levels and optical blanking through clock cleanup, the test
+and return to the bootloader. The DT check cannot verify light output or
+control what happens before TLMM probes or after the bootloader takes over.
+
 ## Build
 
 Run from the kernel root with an AArch64 cross compiler, the usual kernel
