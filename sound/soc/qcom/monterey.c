@@ -34,6 +34,7 @@ struct monterey {
 	atomic_t pending_edges;
 	struct snd_ctl_elem_id route_id;
 	struct snd_ctl_elem_id mic_id;
+	struct snd_ctl_elem_id switch_id[CM7104_HEADPHONE + 1];
 	int plugged;
 	struct delayed_work jack_work;
 	struct delayed_work start_work;
@@ -79,11 +80,20 @@ static bool monterey_allowed(struct monterey *m, unsigned int route)
 	       monterey_detect(m) == m->plugged && !atomic_read(&m->pending_edges);
 }
 
+/* Index zero is the mic. The other switches select explicit outputs. */
+static void monterey_switch_notify(struct monterey *m, unsigned int index)
+{
+	if (index <= CM7104_HEADPHONE && m->switch_id[index].numid)
+		snd_ctl_notify(m->card.snd_card, SNDRV_CTL_EVENT_MASK_VALUE,
+			       &m->switch_id[index]);
+}
+
 /* A second plug can clear the route without changing Headphone Jack. */
 static void monterey_clear_route(struct monterey *m)
 {
 	if (m->route == CM7104_OFF)
 		return;
+	monterey_switch_notify(m, m->route);
 	m->route = CM7104_OFF;
 	snd_ctl_notify(m->card.snd_card, SNDRV_CTL_EVENT_MASK_VALUE, &m->route_id);
 }
@@ -93,6 +103,7 @@ static void monterey_clear_mic(struct monterey *m)
 	if (!m->mic)
 		return;
 	m->mic = false;
+	monterey_switch_notify(m, 0);
 	snd_ctl_notify(m->card.snd_card, SNDRV_CTL_EVENT_MASK_VALUE, &m->mic_id);
 }
 
@@ -349,13 +360,11 @@ static int route_get(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
 	return 0;
 }
 
-static int route_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+static int monterey_set_route(struct monterey *m, unsigned int route, unsigned int source)
 {
-	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
-	unsigned int route = val->value.enumerated.item[0];
+	unsigned int old = m->route;
 	int ret;
 
-	guard(mutex)(&m->lock);
 	if (route >= ARRAY_SIZE(outputs))
 		return -EINVAL;
 	if (route && !bench_output)
@@ -364,10 +373,21 @@ static int route_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
 		return -ENODEV;
 	if (m->route == route)
 		return 0;
-	m->route_id = ctl->id;
 	m->route = route;
 	ret = monterey_output(m);
+	if (old && old != source)
+		monterey_switch_notify(m, old);
+	if (m->route && m->route != source)
+		monterey_switch_notify(m, m->route);
 	return ret ?: 1;
+}
+
+static int route_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
+
+	guard(mutex)(&m->lock);
+	return monterey_set_route(m, val->value.enumerated.item[0], 0);
 }
 
 static int mic_get(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
@@ -379,29 +399,104 @@ static int mic_get(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
 	return 0;
 }
 
-static int mic_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+static int monterey_set_mic(struct monterey *m, bool enable)
 {
-	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
-	bool enable = val->value.integer.value[0];
 	int ret;
 
-	guard(mutex)(&m->lock);
 	if (m->blocked)
 		return -EHOSTDOWN;
 	if (m->mic == enable)
 		return 0;
 	ret = monterey_capture(m, m->capturing && enable);
-	if (!ret) {
-		m->mic_id = ctl->id;
+	if (!ret)
 		m->mic = enable;
-	}
 	return ret ?: 1;
+}
+
+static int mic_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
+	int ret;
+
+	guard(mutex)(&m->lock);
+	ret = monterey_set_mic(m, val->value.integer.value[0]);
+	if (ret > 0)
+		monterey_switch_notify(m, 0);
+	return ret;
+}
+
+static int switch_get(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
+	unsigned int route = ctl->private_value;
+	bool enabled;
+
+	guard(mutex)(&m->lock);
+	enabled = route ? m->route == route : m->mic;
+	val->value.integer.value[0] = enabled;
+	val->value.integer.value[1] = enabled;
+	return 0;
+}
+
+/* The UCM switches are stereo, but each amplifier has one enable line. */
+static int switch_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
+	unsigned int route = ctl->private_value;
+	long enable = val->value.integer.value[0];
+	int ret;
+
+	if (enable < 0 || enable > 1 || enable != val->value.integer.value[1])
+		return -EINVAL;
+
+	guard(mutex)(&m->lock);
+	if (!route) {
+		ret = monterey_set_mic(m, enable);
+	} else {
+		/* Disabling an unrelated manual output must not drop its peer. */
+		if (!enable && m->route != route && m->route != MONTEREY_AUTO)
+			return 0;
+		ret = monterey_set_route(m, enable ? route : CM7104_OFF, route);
+	}
+	if (ret > 0)
+		snd_ctl_notify(m->card.snd_card, SNDRV_CTL_EVENT_MASK_VALUE,
+			       route ? &m->route_id : &m->mic_id);
+	return ret;
+}
+
+#define MONTEREY_SWITCH(label, output) {				\
+	.iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = label,		\
+	.info = snd_ctl_boolean_stereo_info, .private_value = output,	\
+	.get = switch_get, .put = switch_put,				\
 }
 
 static const struct snd_kcontrol_new monterey_controls[] = {
 	SOC_ENUM_EXT("Playback Route", output_enum, route_get, route_put),
 	SOC_SINGLE_BOOL_EXT("Mic Capture Switch", 0, mic_get, mic_put),
+	MONTEREY_SWITCH("Mic Switch", 0),
+	MONTEREY_SWITCH("Speaker Switch", CM7104_SPEAKER),
+	MONTEREY_SWITCH("Headphone Switch", CM7104_HEADPHONE),
 };
+
+/* Either spelling can be the first one written. Cache IDs after registration. */
+static int monterey_late_probe(struct snd_soc_card *card)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(card);
+	struct snd_ctl_elem_id *ids[] = {
+		&m->route_id, &m->mic_id, &m->switch_id[0],
+		&m->switch_id[CM7104_SPEAKER], &m->switch_id[CM7104_HEADPHONE],
+	};
+	struct snd_kcontrol *ctl;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(ids); i++) {
+		ctl = snd_soc_card_get_kcontrol(card, monterey_controls[i].name);
+		if (!ctl)
+			return -ENOENT;
+		*ids[i] = ctl->id;
+	}
+	return 0;
+}
 
 static int monterey_trigger(struct snd_pcm_substream *substream, int cmd)
 {
@@ -517,6 +612,7 @@ static int monterey_probe(struct platform_device *pdev)
 	m->card.driver_name = "Monterey";
 	m->card.controls = monterey_controls;
 	m->card.num_controls = ARRAY_SIZE(monterey_controls);
+	m->card.late_probe = monterey_late_probe;
 	m->card.suspend_pre = monterey_quiesce;
 	m->card.resume_post = monterey_resume;
 	snd_soc_card_set_drvdata(&m->card, m);
