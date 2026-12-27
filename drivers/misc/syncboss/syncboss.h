@@ -239,9 +239,6 @@ struct syncboss_dev_data {
 	/* True if we should not send any power state events to the user */
 	bool silence_all_powerstate_events;
 
-	/* True if power state events are enabled */
-	bool powerstate_events_enabled;
-
 	/* True if streaming is running */
 	bool is_streaming;
 

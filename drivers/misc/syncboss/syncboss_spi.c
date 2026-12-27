@@ -401,8 +401,7 @@ static int open_powerstate_fifo(struct syncboss_dev_data *devdata, struct file *
 	return 0;
 }
 
-static void powerstate_enable_locked(struct syncboss_dev_data *devdata);
-static void powerstate_disable_locked(struct syncboss_dev_data *devdata);
+static void update_powerstate_locked(struct syncboss_dev_data *devdata);
 
 static int syncboss_powerstate_open(struct inode *inode, struct file *f)
 {
@@ -433,7 +432,7 @@ static int syncboss_powerstate_open(struct inode *inode, struct file *f)
 			read_prox_cal(devdata);
 
 		dev_info(&devdata->spi->dev, "Enabling powerstate events");
-		powerstate_enable_locked(devdata);
+		update_powerstate_locked(devdata);
 	}
 
 out:
@@ -455,7 +454,7 @@ static int syncboss_powerstate_release(struct inode *inode, struct file *file)
 
 	if (devdata->powerstate_client_count == 0) {
 		dev_info(&devdata->spi->dev, "Disabling powerstate events");
-		powerstate_disable_locked(devdata);
+		update_powerstate_locked(devdata);
 		syncboss_dec_mcu_client_count_locked(devdata);
 	}
 
@@ -1647,7 +1646,7 @@ static int start_streaming_locked(struct syncboss_dev_data *devdata)
 	WRITE_ONCE(devdata->is_streaming, true);
 	wake_up_process(devdata->worker);
 
-	push_prox_cal_and_enable_wake(devdata, devdata->powerstate_events_enabled);
+	push_prox_cal_and_enable_wake(devdata, devdata->powerstate_client_count > 0);
 
 	/* Ask for the wake reason so powerstate0 has something to report */
 	if (devdata->has_wake_reasons)
@@ -1804,52 +1803,31 @@ static void stop_streaming_locked(struct syncboss_dev_data *devdata)
 	}
 }
 
-static void powerstate_set_enable_locked(struct syncboss_dev_data *devdata, bool enable)
+static void update_powerstate_locked(struct syncboss_dev_data *devdata)
 {
-	int status = 0;
-	bool must_wake_syncboss = !devdata->is_streaming;
+	lockdep_assert_held(&devdata->state_mutex);
 
-	if (must_wake_syncboss) {
-		/*
-		 * We're about to wake up syncboss, and then shut it
-		 * down again.  If we don't silence the powerstate messages,
-		 * the user will get a confusing stream of messages
-		 * during this process.
-		 */
-		scoped_guard(mutex, &devdata->powerstate_lock)
-			devdata->silence_all_powerstate_events = true;
-
-		status = start_streaming_locked(devdata);
-		if (status)
-			goto error;
+	if (devdata->is_streaming) {
+		push_prox_cal_and_enable_wake(devdata, devdata->powerstate_client_count > 0);
+		return;
 	}
 
-	push_prox_cal_and_enable_wake(devdata, enable);
+	/* The first real stream will apply the request once the HAL sets a length. */
+	if (!devdata->next_stream_settings.transaction_length)
+		return;
 
-	devdata->powerstate_events_enabled = enable;
-
-error:
 	/*
-	 * Note: We can stop streaming immediately since the stop
-	 * streaming impl sends a sleep command to SyncBoss and waits
-	 * for it to sleep.  This means our prox settings are ensured
-	 * to get over as well.
+	 * A temporary stream applies the current reader count at startup.
+	 * Hide its transitions and let shutdown drain the queued commands.
 	 */
-	if (must_wake_syncboss)
+	scoped_guard(mutex, &devdata->powerstate_lock)
+		devdata->silence_all_powerstate_events = true;
+
+	if (!start_streaming_locked(devdata))
 		stop_streaming_locked(devdata);
 
 	scoped_guard(mutex, &devdata->powerstate_lock)
 		devdata->silence_all_powerstate_events = false;
-}
-
-static void powerstate_enable_locked(struct syncboss_dev_data *devdata)
-{
-	powerstate_set_enable_locked(devdata, true);
-}
-
-static void powerstate_disable_locked(struct syncboss_dev_data *devdata)
-{
-	powerstate_set_enable_locked(devdata, false);
 }
 
 static irqreturn_t isr_primary_wakeup(int irq, void *p)
