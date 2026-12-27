@@ -4076,9 +4076,10 @@
 			};
 		};
 
-		power-manager@17812000 {
+		saw_gold: power-manager@17812000 {
 			compatible = "qcom,msm8998-gold-saw2-v4.1-l2", "qcom,saw2";
 			reg = <0x17812000 0x1000>;
+			status = "disabled";
 		};
 
 		apcs_glb: mailbox@17911000 {
@@ -4089,9 +4090,10 @@
 			#mbox-cells = <1>;
 		};
 
-		power-manager@17912000 {
+		saw_silver: power-manager@17912000 {
 			compatible = "qcom,msm8998-silver-saw2-v4.1-l2", "qcom,saw2";
 			reg = <0x17912000 0x1000>;
+			status = "disabled";
 		};
 
 		timer@17920000 {
@@ -4174,6 +4176,7 @@
 			nvmem-cell-names = "speed_bin";
 
 			#freq-domain-cells = <1>;
+			status = "disabled";
 		};
 
 		apc_cprh: power-controller@179c8000 {
@@ -4259,6 +4262,7 @@
 					   "cpr1_ring_osc2",
 					   "cpr1_ring_osc3",
 					   "cpr1_ring_osc4";
+			status = "disabled";
 		};
 
 		intc: interrupt-controller@17a00000 {
