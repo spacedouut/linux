@@ -82,8 +82,10 @@ dt-validate -s Documentation/devicetree/bindings -l oculus,syncboss:oculus,camer
   votes and common clocks replace Qualcomm camera helpers. VIO, VANA and
   VDIG precede the 24 MHz source and gate with 1 ms after each clock.
   The PVT boards do not request the EVT-only temperature workaround.
-  No downstream camera_init_v4l2 session, media capture stack, ttyHS99
-  UART or SWD firmware updater is supplied. Running firmware is required.
+  The optional [PVT B camera configuration](cameras.md) connects these
+  sensors to CAMSS via V4L2. The SyncBoss-only trees have no capture graph.
+  Running MCU firmware is required. The downstream camera_init_v4l2 session,
+  ttyHS99 UART and SWD firmware updater are absent.
 * The driver is built in with manual SPI unbind suppressed. Opens report
   ENODEV until probe finishes. Resume work takes its
   own mutex. Error paths balance supply votes, IRQs and pending transfers.
