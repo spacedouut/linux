@@ -218,30 +218,38 @@ int a540_gpmu_set_rate(struct msm_gpu *gpu, unsigned long rate)
 	struct a5xx_gpu *a5xx_gpu = to_a5xx_gpu(to_adreno_gpu(gpu));
 	struct device *dev = &gpu->pdev->dev;
 	unsigned long old, actual;
+	const unsigned long low = a540_rates[ARRAY_SIZE(a540_rates) - 1];
 	int pre, post, ret, level;
 
 	guard(mutex)(&a5xx_gpu->gpmu_lock);
-	if (!a5xx_gpu->gpmu_active)
-		return dev_pm_opp_set_rate(dev, rate);
-
 	level = a540_level(rate);
 	if (level < 0)
 		return level;
+
+	/* Devfreq resumes before HW init and may run during recovery. */
+	if (!a5xx_gpu->gpmu_active) {
+		if (rate != low)
+			return -EAGAIN;
+		return dev_pm_opp_set_rate(dev, rate);
+	}
+
+	/* A failed notification leaves the firmware's current level unknown. */
+	if (a5xx_gpu->gpmu_fault) {
+		ret = dev_pm_opp_set_rate(dev, low);
+		return ret ?: (rate == low ? 0 : -EIO);
+	}
 
 	old = clk_get_rate(gpu->core_clk);
 	if (old == rate)
 		return 0;
 
-	/* Never block a cooling downshift on an unresponsive GPMU. */
-	if (a5xx_gpu->gpmu_fault && rate > old)
-		return -EIO;
-
 	pre = a540_notify_level(gpu, level, true);
 	if (pre) {
 		a5xx_gpu->gpmu_fault = true;
 		dev_err_ratelimited(dev, "GPMU pre-change failed: %d\n", pre);
-		if (rate > old)
-			return pre;
+		/* Never leave a higher clock waiting for firmware to recover. */
+		ret = dev_pm_opp_set_rate(dev, low);
+		return ret ?: pre;
 	}
 
 	ret = dev_pm_opp_set_rate(dev, rate);
@@ -251,6 +259,8 @@ int a540_gpmu_set_rate(struct msm_gpu *gpu, unsigned long rate)
 		a5xx_gpu->gpmu_fault = true;
 		dev_err_ratelimited(dev, "GPMU level change failed: OPP %d, post %d\n",
 				    ret, post);
+		if (actual != low && dev_pm_opp_set_rate(dev, low))
+			dev_err_ratelimited(dev, "GPMU fallback clock failed\n");
 		return ret ?: post ?: -EIO;
 	}
 

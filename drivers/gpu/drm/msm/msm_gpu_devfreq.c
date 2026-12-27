@@ -400,7 +400,8 @@ static void msm_devfreq_idle_work(struct kthread_work *work)
 
 	idle_freq = get_freq(gpu);
 
-	if (priv->gpu_clamp_to_idle)
+	/* QoS changes only update the saved target while the GPU is idle. */
+	if (priv->gpu_clamp_to_idle || a540_gpmu_enabled(gpu))
 		msm_devfreq_target(&gpu->pdev->dev, &target_freq, 0);
 
 	df->idle_time = ktime_get();
