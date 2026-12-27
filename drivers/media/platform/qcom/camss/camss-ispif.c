@@ -774,6 +774,12 @@ static void ispif_set_intf_cmd(struct ispif_device *ispif, u8 cmd,
 {
 	u32 *val;
 
+	/* Do not replay a sibling's start or stop when changing one RDI. */
+	if (ispif->camss->res->version == CAMSS_8998) {
+		ispif->intf_cmd[vfe].cmd_0 = CMD_ALL_NO_CHANGE;
+		ispif->intf_cmd[vfe].cmd_1 = CMD_ALL_NO_CHANGE;
+	}
+
 	if (intf == RDI2) {
 		val = &ispif->intf_cmd[vfe].cmd_1;
 		*val &= ~(0x3 << (vc * 2 + 8));
