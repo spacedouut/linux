@@ -1,0 +1,71 @@
+# Quest A integrated SteamOS regression tests
+
+Use the resolved kernel configuration and the exact PVT B Samsung DTB being
+packed. Build the matching Meta 4.4 reference DTB as in [README.md](README.md).
+The host needs Python 3.11 or newer with pylibfdt, bubblewrap and static BusyBox.
+From the Linux tree in Bash, set `KBUILD_OUTPUT`, `META_DTB` and `MONTEREY`
+(the Quest device repository), then run
+
+```bash
+t=tools/testing/overpressure/monterey
+args=(--fragment arch/arm64/configs/monterey-integrated.config
+      --config "$KBUILD_OUTPUT/.config" --reference "$META_DTB"
+      --dtb "$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-b-sdc-steamos.dtb")
+python3 "$t/check-integrated.py" "${args[@]}"
+python3 "$t/test-integrated.py" "${args[@]}"
+"$t/check-handoff.sh" "$MONTEREY/ramdisk"
+```
+
+The default is USB2. Add `--usb3` to both Python invocations only for the
+optional Type-C tree with the corresponding `check-cooling.py --usb3` support.
+The checks reuse the display, audio, radio, SyncBoss and cooling tests. They
+also compare active GPIO, default mux, BAM, IOMMU, primary SoC register base
+and firmware memory claims by provider. The panel and amplifier startup
+states, shared rails and single 257 MHz GPU vote are specific to this profile.
+The test does not establish per-unit voltage provenance or optical safety.
+
+The mutation suite operates in memory and temporary directories. The handoff
+test runs the device repository's storage, gadget and prepare scripts inside
+a disposable filesystem with simulated block operations, configfs and mounts.
+It expects a unique userdata label and the legacy layout. The RAM overlay must
+mask updates and leave USB recovery independent of network management.
+Run the device repository's ramdisk QEMU test separately for actual mounts and
+PID 1 handoff.
+
+## Private firmware inputs
+
+Keep the staging directory and any trusted per-unit SHA-256 inventory private.
+Use `sha256sum` format with paths relative to the staging directory. Store the
+manifest outside that directory. Omit `--manifest` for a structural check only.
+
+```bash
+python3 "$t/check-firmware.py" "$firmware" --early --manifest "$early_manifest"
+python3 "$t/check-firmware.py" "$firmware" --wireless "$wireless" --manifest "$early_manifest"
+```
+
+Both commands check the CM7104, ADSP, GPU, ath10k metadata and signed regulatory
+database inputs. The second also checks the staged radio scripts and AArch64
+UART module header. The wireless staging tool checks kernel release and tool
+digests. Radio calibration and firmware must come from this headset after
+handoff. For the complete tree, run `check-firmware.py /run/monterey/firmware`
+after wireless startup, optionally with a separate full manifest. This adds
+the modem, WLAN board and QCA Bluetooth files. The MDT checks cover split
+ELF32 program headers, segment lengths and carveout bounds. Only the hardware
+can prove successful signed firmware authentication and operation.
+
+## Installed session
+
+On a supervised boot with USB connected, run `python3 check-steamos.py` as
+root and `python3 check-steamos.py --session` as the SteamOS session account.
+These read-only diagnostics check the live system, USB state, ALSA mixer
+lookups, battery reporting, device access and clock interfaces. The target is
+the original ABI, so gaps such as a changed ALSA driver name or missing EQ
+controls are reported even if an overlay works around them. Confirm a fresh
+serial shell, DHCP lease, GPU submission, audio streaming and presentation
+separately. The host fixtures cannot prove those operations.
+
+Reference contracts come from Quest1-SteamOS `bc10346afe36`,
+`tools/build-boot.sh`, `initrd/{init,rootsel.sh}`, `device/holo-*.sh`,
+`device/q1-steamos-manager.py` and `src/monado/src/xrt/compositor/main/comp_window_mdp*.c`.
+The board reference is Meta `6929f734ce0e`,
+`arch/arm64/boot/dts/oculus/vs1-pvt-b-sdc.dts`.
