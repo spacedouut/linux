@@ -647,6 +647,8 @@ static int monterey_fixup(struct snd_soc_pcm_runtime *rtd, struct snd_pcm_hw_par
 	guard(mutex)(&m->lock);
 	channels->min = channels->max = 2;
 	rate->min = rate->max = MONTEREY_RATE;
+	/* Drop the front-end S16 bit before selecting the shared bus width. */
+	snd_mask_none(hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT));
 	params_set_format(params, m->wide ? SNDRV_PCM_FORMAT_S24_LE : SNDRV_PCM_FORMAT_S16_LE);
 	return 0;
 }
