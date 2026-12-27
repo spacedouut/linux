@@ -38,6 +38,15 @@ config QCOM_PMI8998_SMB2_DIAGNOSTICS
 	  input power, manage charging or implement battery protection.
 	  Only use with a firmware-initialized pack and disabled SMB2 node.
 
+config MONTEREY_CHARGE_POLICY
+	bool "Quest 1 conditional charging votes"
+	depends on QCOM_PMI8998_SMB2_DIAGNOSTICS && DEBUG_FS
+	help
+	  Evaluate VS1 charging limits from cached pack ID and live pack
+	  measurements during charging. Report conditional votes for all
+	  profiles, cycle bands and thermal levels in debugfs. No hardware
+	  configuration or charger control is performed.
+
 config QCOM_SPMI_ADC_TM5
 	tristate "Qualcomm SPMI PMIC Thermal Monitor ADC5"
 	depends on OF && SPMI && IIO

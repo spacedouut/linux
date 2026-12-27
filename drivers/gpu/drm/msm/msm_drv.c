@@ -96,6 +96,8 @@ static int msm_drm_uninit(struct device *dev, const struct component_ops *gpu_op
 	struct msm_drm_private *priv = platform_get_drvdata(pdev);
 	struct drm_device *ddev = priv->dev;
 
+	monterey_mdss_unregister(ddev);
+
 	/*
 	 * Shutdown the hw if we're far enough along where things might be on.
 	 * If we run this too early, we'll end up panicking in any variety of
@@ -200,8 +202,10 @@ static int msm_drm_init(struct device *dev, const struct drm_driver *drv,
 	if (ret)
 		goto err_msm_uninit;
 
-	if (priv->kms_init)
+	if (priv->kms_init) {
 		msm_drm_kms_post_init(dev);
+		monterey_mdss_register(ddev);
+	}
 
 	msm_gem_thp_init(ddev);
 
@@ -899,6 +903,9 @@ static const struct drm_driver msm_driver = {
 #ifdef CONFIG_DEBUG_FS
 	.debugfs_init       = msm_debugfs_init,
 #endif
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	.master_set         = monterey_mdss_master_set,
+#endif
 	MSM_FBDEV_DRIVER_OPS,
 	.show_fdinfo        = msm_show_fdinfo,
 	.ioctls             = msm_ioctls,
@@ -921,6 +928,9 @@ static const struct drm_driver msm_kms_driver = {
 	.gem_prime_import_sg_table = msm_gem_prime_import_sg_table,
 #ifdef CONFIG_DEBUG_FS
 	.debugfs_init       = msm_debugfs_init,
+#endif
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	.master_set         = monterey_mdss_master_set,
 #endif
 	MSM_FBDEV_DRIVER_OPS,
 	.show_fdinfo        = msm_show_fdinfo,

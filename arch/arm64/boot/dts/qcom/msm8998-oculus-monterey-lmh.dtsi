@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+&lmh_cluster0 {
+	status = "okay";
+};
+
+&lmh_cluster1 {
+	status = "okay";
+};

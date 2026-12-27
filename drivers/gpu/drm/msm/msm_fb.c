@@ -18,6 +18,9 @@
 
 struct msm_framebuffer {
 	struct drm_framebuffer base;
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	struct dma_fence *release;
+#endif
 	const struct msm_format *format;
 
 	/* Count of # of attached planes which need dirtyfb: */
@@ -50,9 +53,18 @@ static int msm_framebuffer_dirtyfb(struct drm_framebuffer *fb,
 					 clips, num_clips);
 }
 
+static void msm_framebuffer_destroy(struct drm_framebuffer *fb)
+{
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	if (to_msm_framebuffer(fb)->release)
+		monterey_mdss_put(to_msm_framebuffer(fb)->release);
+#endif
+	drm_gem_fb_destroy(fb);
+}
+
 static const struct drm_framebuffer_funcs msm_framebuffer_funcs = {
 	.create_handle = drm_gem_fb_create_handle,
-	.destroy = drm_gem_fb_destroy,
+	.destroy = msm_framebuffer_destroy,
 	.dirty = msm_framebuffer_dirtyfb,
 };
 
@@ -295,3 +307,23 @@ msm_alloc_stolen_fb(struct drm_device *dev, int w, int h, int p, uint32_t format
 
 	return fb;
 }
+
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+struct drm_framebuffer *monterey_mdss_fb(struct drm_device *dev,
+					    struct drm_mode_fb_cmd2 *cmd,
+					    struct drm_gem_object *bo,
+					    struct dma_fence *release)
+{
+	const struct drm_format_info *info;
+	struct drm_framebuffer *fb;
+
+	info = drm_get_format_info(dev, cmd->pixel_format, cmd->modifier[0]);
+	if (!info || info->num_planes != 1)
+		return ERR_PTR(-EINVAL);
+
+	fb = msm_framebuffer_init(dev, info, cmd, &bo);
+	if (!IS_ERR(fb))
+		to_msm_framebuffer(fb)->release = dma_fence_get(release);
+	return fb;
+}
+#endif

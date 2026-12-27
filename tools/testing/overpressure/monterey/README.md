@@ -149,9 +149,37 @@ boost settings alone. The Samsung board's WLED node is disabled in 4.4.
 The [Lightman command table](https://github.com/facebookincubator/oculus-linux-kernel/blob/6929f734ce0e602018790ff3a52dc7bad646af60/arch/arm64/boot/dts/oculus/dsi-panel-sdc-lightman-video.dtsi)
 sets full drive on startup. Start each prepare at zero to avoid a bright
 first frame. Nonzero requests require an active panel. Userspace can set
-the one-byte shared backlight after committing a black framebuffer. This
-does not implement the legacy framebuffer, per-eye correction or proximity
-policy.
+the one-byte shared backlight after committing a black framebuffer. The base display fragment leaves legacy scanout off.
+
+### Legacy SteamOS display
+
+Append `monterey-mdss.config` after the display fragment. Keep fbcon,
+DRM fbdev emulation and LED triggers off. This adds the LP64 subset used
+by Nicolas’ splash and Monado at bc10346afe36. Check `/dev/fb0`,
+`vsync_event` and `/sys/class/leds/lcd-backlight/brightness`. The two
+1440×1600 layers use pipes 64 and 128. Validate a black unblank before
+any brightness request. Check fences, vblank polling, split PCC gains,
+blank, reopen and native DRM master handoff separately.
+
+The bridge limits nonzero requests to 1/255 and starts dark. Clients
+that do not write brightness can stay dark. This differs from Meta's
+default drive. Only a physical check can establish eye order and light
+output. Do not infer either from successful atomic commits.
+
+### Private A540 address spaces
+
+Append `monterey-gpu-vm.config` after the display fragment for privileged
+tests. No stock DT enables this. Use a GPU tree with the unit's own
+calibration, rail and ZAP reservation. Include `msm8998-adreno-smmu.dtsi`
+after the SoC definition. The driver must reject missing split translation
+and failed table readback. It uses one ring and one TTBR0 per open. Check
+two clients alternating the same virtual address with different contents,
+idle and reopen, and error fences after reset. Raw command streams remain
+privileged. This does not establish isolation for untrusted clients.
+
+Leave `msm.a540_gpmu` off. This separate experiment requires all seven
+calibrated OPPs and the memory accelerator. The power table protocol comes
+from Meta 6929f734ce0e, `drivers/gpu/msm/adreno_a5xx.c`.
 
 During a separately authorized off-face test, verify both DSI hosts bind
 before unused clock cleanup. Check that the CRTC is inactive and resets
@@ -207,6 +235,32 @@ discovery, the installed OS and headset peripherals still need separate tests.
 
 For a separate RAM test with delayed Qualcomm host discovery, see the
 [staged UFS probe](ufs-probe.md).
+
+### ARM64 instruction compatibility and standby
+
+Steam and SteamVR use instructions that Kryo 280 does not implement. The
+SteamOS fragment selects the EL0 LSE and LDAPR emulator, ported from
+`Quest1-SteamOS` at `bc10346afe36` (`kernel/lse_emul.c` and
+`kernel/lse-fast-undef.patch`). The hardware capability bits stay unchanged.
+The same fragment enables RTC alarms, wake locks and the freezer used by
+`device/holo-frame-mode.sh`. Both PMIC key devices report `qpnp_pon` so
+the session discovers them by name.
+
+For a QEMU-only build, append `CONFIG_RTC_DRV_PL031=y` to
+`steamos.inputs` before running the configuration and build above. Use a
+cross compiler with static ARM64 libc and pthread support for this test.
+
+```bash
+"$testdir/qemu.sh" --runtime "$KBUILD_OUTPUT" "$MONTEREY_BUSYBOX" \
+    "$QUEST1_STEAMOS/initrd/rootsel.sh"
+```
+
+The virtual Cortex-A72 must trap the instructions. The test checks the
+kernel emulation counter, contended atomics, mixed LL/SC and LSE across
+processes, register pairs, fault signals
+and an unrelated undefined instruction. It then exercises device suspend
+callbacks and wakes from suspend-to-idle using the virtual RTC. This does
+not verify PM8998 wake, SyncBoss proximity, power collapse or battery drain.
 
 ### QEMU UFS discovery
 
@@ -357,3 +411,30 @@ quarter-degree sample. Compare with `battery-thermal` in millidegrees
 (allow 50 m°C for rounding between simultaneous samples). The 4.4 gauge
 rounds to whole kelvins first. Check for errors, stale values and jumps.
 A successful read proves neither profile validity nor safe charging.
+
+Append `monterey-power.config` after battery diagnostics for read-only
+SMB2 reporting. The battery exposes status, voltage and signed current.
+USB and DC distinguish cable presence from valid input power. USB
+`current_max` reports the programmed input limit. The primary FCC and FV
+registers cannot determine the combined current with SMB138x. No profile
+is uploaded, cable current negotiated or charger setting changed.
+
+## CPU limits monitor
+
+Append `monterey-lmh.config` after the cooling inputs for LMh. Only the
+two explicit `-cooling-lmh` variants enable the controller. Compare both
+against the matching 4.4 references without heating a device.
+
+```bash
+for variant in pvt-b-sdc pvt-sdc; do
+    target="msm8998-oculus-monterey-$variant-cooling-lmh.dtb"
+    make "qcom/$target"
+    tools/testing/overpressure/monterey/check-cooling.py --lmh \
+        "$KBUILD_OUTPUT/vs1-$variant.dtb" "$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/$target"
+done
+```
+
+The driver waits for the OSM policy, then requests thermal, reliability
+and current control via SCM. The arm, release and upper points follow
+Meta 6929f734ce0e, `drivers/thermal/msm_lmh_dcvs.c`. Checking the DT
+does not demonstrate firmware acceptance or automatic throttling.

@@ -131,6 +131,18 @@ config DRM_MSM_DPU
 	  the MSM DRM driver. It is the display controller found in devices
 	  using e.g. SDM845 and newer platforms.
 
+config DRM_MSM_MONTEREY_MDSS
+	bool "Quest 1 SteamOS MDSS framebuffer interface"
+	depends on DRM_MSM=y && DRM_MSM_DPU && DRM_PANEL_SAMSUNG_LIGHTMAN=y
+	depends on ARM64 && !DRM_FBDEV_EMULATION && !FRAMEBUFFER_CONSOLE
+	depends on FB_CORE=y && FB_DEVICE
+	depends on LEDS_CLASS=y && !LEDS_TRIGGERS
+	help
+	  Expose the two-eye LP64 MDSS commit interface on Samsung Quest 1
+	  boards. The display stays off until explicitly requested.
+	  This interface supports DMA-BUF scanout and vblank notifications.
+	  Leave it disabled if userspace uses DRM/KMS directly.
+
 config DRM_MSM_DP
 	bool "Enable DisplayPort support in MSM DRM driver"
 	depends on DRM_MSM
