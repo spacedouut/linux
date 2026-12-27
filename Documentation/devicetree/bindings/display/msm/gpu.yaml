@@ -98,6 +98,9 @@ properties:
   power-domains:
     maxItems: 1
 
+  vdd-supply:
+    description: Regulator supplying the GPU core voltage for the operating points.
+
   zap-shader:
     type: object
     additionalProperties: false
@@ -137,6 +140,15 @@ required:
 additionalProperties: false
 
 allOf:
+  - if:
+      required:
+        - vdd-supply
+    then:
+      properties:
+        compatible:
+          contains:
+            pattern: '^qcom,adreno-540\.[0-9]+$'
+
   - if:
       properties:
         compatible:
