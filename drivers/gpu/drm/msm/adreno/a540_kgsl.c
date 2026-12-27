@@ -626,6 +626,10 @@ static int add_sync(struct msm_gem_submit *submit, struct kgsl_command_syncpoint
 			return -EINVAL;
 		if (copy_from_user(&ts, u64_to_user_ptr(s->priv), sizeof(ts)))
 			return -EFAULT;
+		/* A queue cannot retire work behind its own pending job. */
+		if (ts.context_id == submit->queue->id &&
+		    fence_after(ts.timestamp, READ_ONCE(submit->queue->timestamp)))
+			return -EINVAL;
 		fence = timestamp_fence(submit->queue->ctx, ts.context_id, ts.timestamp);
 		if (IS_ERR(fence))
 			return PTR_ERR(fence);
