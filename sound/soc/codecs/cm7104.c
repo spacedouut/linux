@@ -24,6 +24,7 @@
 #define CM_DSP_MIX		CM_REG(0x1b)
 #define CM_SPK_GAIN		CM_REG(0x1c)
 #define CM_MIC_GAIN		CM_REG(0x1f)
+#define CM_INPUT_MIX		CM_REG(0x29)
 #define CM_DAC_MIX		CM_REG(0x2a)
 #define CM_HP_MIX		CM_REG(0x2b)
 #define CM_TDM1			CM_REG(0x3b)
@@ -33,6 +34,8 @@
 #define CM_DSP_STATUS		CM_REG(0x66)
 #define CM_I2S1			CM_REG(0x70)
 #define CM_I2S2			CM_REG(0x71)
+#define CM_ASRC3		CM_REG(0x85)
+#define CM_ASRC5		CM_REG(0x87)
 #define CM_CLEAR		0x5ffc0000
 #define CM_VERSION		0x5ffc001c
 #define CM_EQ			0x5ffc0020
@@ -192,6 +195,36 @@ static int cm_check_gain(struct cm7104 *cm, u32 addr, u16 expected)
 	return (value & 0xfefe) == expected ? 0 : -EIO;
 }
 
+/* Verify both direct DAC2 paths, both line drivers and mixer releases. */
+static int cm_check_headphones(struct cm7104 *cm)
+{
+	static const struct {
+		u32 addr;
+		u16 mask;
+		u16 value;
+	} checks[] = {
+		{ CM_HP_MIX, 0xaaaa, 0x8a8a },
+		{ CM_LINE_OUT, 0xa000, 0 },
+		{ CM_DSP_MIX, 0x0088, 0 },
+		{ CM_DAC_MIX, 0x2020, 0 },
+		{ CM_SPK_GAIN, 0x8080, 0x8080 },
+		{ CM_POWER, BIT(14), 0 },
+		{ }
+	};
+	unsigned int i;
+	u32 value;
+	int ret;
+
+	for (i = 0; checks[i].addr; i++) {
+		ret = cm_read(cm, checks[i].addr, &value);
+		if (ret)
+			return ret;
+		if ((value & checks[i].mask) != checks[i].value)
+			return -EIO;
+	}
+	return 0;
+}
+
 static int cm_mix(struct cm7104 *cm, bool mute)
 {
 	int ret;
@@ -220,13 +253,17 @@ static int cm_output(struct cm7104 *cm, enum cm7104_output output)
 	ret = cm_update(cm, CM_LINE_OUT, 0xa000, hp ? 0 : 0xa000);
 	if (ret)
 		return ret;
-	ret = cm_update(cm, CM_HP_MIX, 0x2020, hp ? 0 : 0x2020);
+	/* Mute crossfeeds and DAC1 without changing any attenuation bits. */
+	ret = cm_update(cm, CM_HP_MIX, 0xaaaa, hp ? 0x8a8a : 0xaaaa);
 	if (ret || output == CM7104_OFF)
 		return ret;
 	ret = cm_check_gain(cm, speaker ? CM_SPK_GAIN : CM_HP_GAIN, 0);
 	if (ret)
 		return ret;
-	return cm_mix(cm, false);
+	ret = cm_mix(cm, false);
+	if (ret || !hp)
+		return ret;
+	return cm_check_headphones(cm);
 }
 
 int cm7104_set_output(struct snd_soc_component *component, enum cm7104_output output)
@@ -273,6 +310,9 @@ static int cm_boot(struct cm7104 *cm)
 		/* 16-bit primary MI2S, 24-bit internal amplifier interface. */
 		{ CM_I2S1, 0x000c, 0 }, { CM_TDM1, 0x0300, 0 },
 		{ CM_I2S2, 0x000c, 8 }, { CM_TDM2, 0x0300, 0x0300 },
+		/* Select AIF1 playback while the DSP and DAC mixers are muted. */
+		{ CM_INPUT_MIX, 0xc0c3, 0x4042 },
+		{ CM_ASRC3, 0xffff, 0x1011 }, { CM_ASRC5, 0xffff, 0x2100 },
 		/* Start at minimum gain with capture and both outputs muted. */
 		{ CM_SPK_GAIN, 0xfefe, 0x8080 }, { CM_HP_GAIN, 0xfefe, 0 },
 		{ CM_MIC_GAIN, 0xfefe, 0x8080 },
