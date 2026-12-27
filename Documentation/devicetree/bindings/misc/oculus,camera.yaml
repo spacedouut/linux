@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/misc/oculus,camera.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Oculus Quest tracking camera power and clock control
+
+maintainers:
+  - spaced <73479844+spacedouut@users.noreply.github.com>
+
+properties:
+  compatible:
+    const: oculus,camera
+  cell-index:
+    description: Physical tracking camera index
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 3
+  cam_vio-supply:
+    description: Camera I/O supply
+  cam_vana-supply:
+    description: Camera analog supply
+  cam_vdig-supply:
+    description: Camera digital supply
+  pwdn-gpios:
+    description: Active-low camera power down signal monitored by the AP
+    maxItems: 1
+  clocks:
+    items:
+      - description: Camera clock source
+      - description: Camera master clock
+  clock-names:
+    items:
+      - const: cam_src_clk
+      - const: cam_clk
+
+required:
+  - compatible
+  - cell-index
+  - cam_vio-supply
+  - cam_vana-supply
+  - cam_vdig-supply
+  - pwdn-gpios
+  - clocks
+  - clock-names
+
+additionalProperties: false
