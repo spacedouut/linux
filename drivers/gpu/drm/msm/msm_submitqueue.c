@@ -6,6 +6,7 @@
 #include <linux/uaccess.h>
 
 #include "msm_gpu.h"
+#include "adreno/a540_kgsl.h"
 
 int msm_context_set_sysprof(struct msm_context *ctx, struct msm_gpu *gpu, int sysprof)
 {
@@ -63,6 +64,7 @@ void __msm_context_destroy(struct kref *kref)
 		kfree(ctx->entities[i]);
 	}
 
+	a540_kgsl_close(ctx);
 	drm_gpuvm_put(ctx->vm);
 	kfree(ctx->comm);
 	kfree(ctx->cmdline);
@@ -83,7 +85,7 @@ void msm_submitqueue_destroy(struct kref *kref)
 
 	idr_destroy(&queue->fence_idr);
 
-	if (queue->entity == &queue->_vm_bind_entity[0])
+	if (queue->entity == queue->private_entity)
 		drm_sched_entity_destroy(queue->entity);
 
 	msm_context_put(queue->ctx);
@@ -102,13 +104,13 @@ void msm_submitqueue_retire_timestamp(struct msm_gpu_submitqueue *queue, u32 tim
 
 	spin_lock_irqsave(&queue->fence_lock, flags);
 	list_for_each_entry_safe(fence, tmp, &queue->fences, node) {
-		if (timestamp < fence->timestamp)
+		if (fence_before(timestamp, fence->timestamp))
 			continue;
+		list_del(&fence->node);
 		dma_fence_signal(&fence->base);
 		dma_fence_put(&fence->base);
-		list_del(&fence->node);
 	}
-	WARN_ON(timestamp < queue->timestamp_retired);
+	WARN_ON(fence_before(timestamp, queue->timestamp_retired));
 	queue->timestamp_retired = timestamp;
 	spin_unlock_irqrestore(&queue->fence_lock, flags);
 
@@ -152,7 +154,7 @@ void msm_submitqueue_close(struct msm_context *ctx)
 	 * be any more user ioctls coming our way
 	 */
 	list_for_each_entry_safe(queue, tmp, &ctx->submitqueues, node) {
-		if (queue->entity == &queue->_vm_bind_entity[0])
+		if (queue->flags & MSM_SUBMITQUEUE_VM_BIND)
 			drm_sched_entity_flush(queue->entity, MAX_WAIT_SCHED_ENTITY_Q_EMPTY);
 		list_del(&queue->node);
 		msm_submitqueue_put(queue);
@@ -203,15 +205,13 @@ get_sched_entity(struct msm_context *ctx, struct msm_ringbuffer *ring,
 
 void a7xx_reset_memstore(struct msm_gpu *gpu, uint32_t ctx_id);
 
-int msm_submitqueue_create(struct drm_device *drm, struct msm_context *ctx,
-		u32 prio, u32 flags, u32 *id)
+static int submitqueue_create(struct drm_device *drm, struct msm_context *ctx,
+			      u32 prio, u32 flags, u32 kgsl_flags, u32 *id)
 {
 	struct msm_drm_private *priv = drm->dev_private;
 	struct msm_gpu *gpu = priv->gpu;
 	struct msm_gpu_submitqueue *queue;
 	enum drm_sched_priority sched_prio;
-	extern int enable_preemption;
-	bool preemption_supported;
 	struct msm_ringbuffer *ring;
 	unsigned ring_nr, i;
 	int ret;
@@ -232,7 +232,7 @@ int msm_submitqueue_create(struct drm_device *drm, struct msm_context *ctx,
 		if (prio)
 			return -EINVAL;
 
-		sz = struct_size(queue, _vm_bind_entity, 1);
+		sz = struct_size(queue, private_entity, 1);
 		queue = kzalloc(sz, GFP_KERNEL);
 	} else {
 		extern int enable_preemption;
@@ -242,11 +242,18 @@ int msm_submitqueue_create(struct drm_device *drm, struct msm_context *ctx,
 		if (flags & MSM_SUBMITQUEUE_ALLOW_PREEMPT && preemption_supported)
 			return -EINVAL;
 
-		ret = msm_gpu_convert_priority(priv->gpu, prio, &ring_nr, &sched_prio);
-		if (ret)
-			return ret;
+		if (ctx->kgsl) {
+			unsigned int level;
 
-		queue = kzalloc_obj(*queue);
+			/* Lower KGSL numbers win. Never use the kernel runqueue. */
+			level = prio * gpu->nr_rings * NR_SCHED_PRIORITIES / 16;
+			ring_nr = level / NR_SCHED_PRIORITIES;
+			sched_prio = DRM_SCHED_PRIORITY_HIGH + level % NR_SCHED_PRIORITIES;
+		} else {
+			ret = msm_gpu_convert_priority(gpu, prio, &ring_nr, &sched_prio);
+			if (ret)
+				return ret;
+		}
 
 		if (flags & MSM_SUBMITQUEUE_LPAC) {
 			ring_nr = priv->gpu->nr_rings;
@@ -257,6 +264,7 @@ int msm_submitqueue_create(struct drm_device *drm, struct msm_context *ctx,
 
 		if (!ring)
 			return -EINVAL;
+		queue = kzalloc(struct_size(queue, private_entity, !!ctx->kgsl), GFP_KERNEL);
 	}
 
 	if (!queue)
@@ -264,18 +272,35 @@ int msm_submitqueue_create(struct drm_device *drm, struct msm_context *ctx,
 
 	kref_init(&queue->ref);
 	queue->flags = flags;
+	queue->kgsl_flags = kgsl_flags;
 
 	if (flags & MSM_SUBMITQUEUE_VM_BIND) {
 		struct drm_gpu_scheduler *sched = &to_msm_vm(msm_context_vm(drm, ctx))->sched;
 
-		queue->entity = &queue->_vm_bind_entity[0];
+		queue->entity = queue->private_entity;
 
-		drm_sched_entity_init(queue->entity, DRM_SCHED_PRIORITY_KERNEL,
-				      &sched, 1, NULL);
+		ret = drm_sched_entity_init(queue->entity, DRM_SCHED_PRIORITY_KERNEL,
+					    &sched, 1, NULL);
+		if (ret) {
+			kfree(queue);
+			return ret;
+		}
 	} else {
 		queue->ring_nr = ring_nr;
 
-		queue->entity = get_sched_entity(ctx, ring, ring_nr, sched_prio);
+		if (ctx->kgsl) {
+			struct drm_gpu_scheduler *sched = &ring->sched;
+
+			/* One blocked draw context must not stall its peers. */
+			queue->entity = queue->private_entity;
+			ret = drm_sched_entity_init(queue->entity, sched_prio, &sched, 1, NULL);
+			if (ret) {
+				kfree(queue);
+				return ret;
+			}
+		} else {
+			queue->entity = get_sched_entity(ctx, ring, ring_nr, sched_prio);
+		}
 	}
 
 	if (IS_ERR(queue->entity)) {
@@ -306,10 +331,15 @@ int msm_submitqueue_create(struct drm_device *drm, struct msm_context *ctx,
 	queue->gpu = gpu;
 	spin_lock(&gpu->id_lock);
 	for (i = 0; i < ARRAY_SIZE(gpu->id_map); i++) {
-		if (gpu->id_map[i] == ~0ull)
+		u64 used = gpu->id_map[i];
+
+		/* Slot zero is the global timestamp in the KGSL memstore. */
+		if (ctx->kgsl && !i)
+			used |= BIT_ULL(63);
+		if (used == ~0ull)
 			continue;
 
-		queue->id = __builtin_clzll(~gpu->id_map[i]);
+		queue->id = __builtin_clzll(~used);
 		gpu->id_map[i] |= 1ull << (~queue->id & 63);
 		queue->id += i*64;
 		break;
@@ -319,26 +349,45 @@ int msm_submitqueue_create(struct drm_device *drm, struct msm_context *ctx,
 
 	if (queue->id == -1) {
 		write_unlock(&ctx->queuelock);
+		if (queue->entity == queue->private_entity)
+			drm_sched_entity_destroy(queue->entity);
+		msm_context_put(queue->ctx);
 		kfree(queue);
 		return -ENOMEM;
 	}
 
-	a7xx_reset_memstore(gpu, queue->id);
+	if (ctx->kgsl)
+		a540_kgsl_reset(ctx, queue->id);
+	else
+		a7xx_reset_memstore(gpu, queue->id);
 
 	if (id)
 		*id = queue->id;
 
-	if(!(flags & MSM_SUBMITQUEUE_VM_BIND) && ring_nr == 0)
-	{
-		//if the ring id is 0, this is the high priority ring, so mark the work as unevictable
+	/* KGSL pins its objects individually. Its VM is shared with DRM. */
+	if (!ctx->kgsl && !(flags & MSM_SUBMITQUEUE_VM_BIND) && !ring_nr)
 		to_msm_vm(msm_context_vm(drm, ctx))->unevictable = 1;
-	}
 
 	list_add_tail(&queue->node, &ctx->submitqueues);
 
 	write_unlock(&ctx->queuelock);
 
 	return 0;
+}
+
+int msm_submitqueue_create(struct drm_device *drm, struct msm_context *ctx,
+			   u32 prio, u32 flags, u32 *id)
+{
+	return submitqueue_create(drm, ctx, prio, flags, 0, id);
+}
+
+int msm_submitqueue_create_kgsl(struct drm_device *drm, struct msm_context *ctx,
+				u32 prio, u32 kgsl_flags, u32 *id)
+{
+	if (!ctx->kgsl || prio >= 16)
+		return -EINVAL;
+
+	return submitqueue_create(drm, ctx, prio, 0, kgsl_flags, id);
 }
 
 /*

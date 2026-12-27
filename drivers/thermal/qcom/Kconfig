@@ -27,6 +27,17 @@ config QCOM_PMI8998_BATT_DIAGNOSTICS
 	  firmware-initialized gauge. No profile validation, charger
 	  status or low battery policy is provided.
 
+config QCOM_PMI8998_SMB2_DIAGNOSTICS
+	bool "Report firmware-configured PMI8998 charger and input state"
+	depends on QCOM_PMI8998_BATT_DIAGNOSTICS
+	depends on CHARGER_QCOM_SMB2=n
+	help
+	  Add read-only battery status, voltage, current, programmed primary
+	  charger limits and USB/DC supplies. Poll every five seconds while
+	  awake for changes. This does not initialize the gauge, negotiate
+	  input power, manage charging or implement battery protection.
+	  Only use with a firmware-initialized pack and disabled SMB2 node.
+
 config QCOM_SPMI_ADC_TM5
 	tristate "Qualcomm SPMI PMIC Thermal Monitor ADC5"
 	depends on OF && SPMI && IIO

@@ -554,6 +554,28 @@ static void hangcheck_ring_timer_reset(struct msm_gpu *gpu, struct msm_ringbuffe
 			  round_jiffies_up(jiffies + msecs_to_jiffies(priv->hangcheck_period)));
 }
 
+/* A failed A540 restart cannot satisfy pending KGSL timestamp waits. */
+static void a540_lose_queue(struct msm_gpu_submitqueue *q)
+{
+	struct kgsl_fence *f, *tmp;
+	unsigned long flags;
+
+	if (!q->ctx->kgsl)
+		return;
+
+	spin_lock_irqsave(&q->fence_lock, flags);
+	WRITE_ONCE(q->kgsl_lost, true);
+	q->faults++;
+	list_for_each_entry_safe(f, tmp, &q->fences, node) {
+		list_del(&f->node);
+		dma_fence_set_error(&f->base, -EIO);
+		dma_fence_signal(&f->base);
+		dma_fence_put(&f->base);
+	}
+	spin_unlock_irqrestore(&q->fence_lock, flags);
+	wake_up_interruptible(&q->waitqueue);
+}
+
 static void recover_worker(struct kthread_work *work)
 {
 	struct msm_gpu *gpu = container_of(work, struct msm_gpu, recover_work);
@@ -709,6 +731,26 @@ static void recover_worker(struct kthread_work *work)
 
 	/* retire completed submits, plus the one that hung: */
 	retire_submits(gpu);
+
+	/* Never replay after a failed TTBR0 check or GPMU restart. */
+	if (gpu->needs_hw_init && (gpu->init_client_vm || a540_gpmu_enabled(gpu))) {
+		for (i = 0; i < gpu->nr_rings; i++) {
+			struct msm_ringbuffer *ring = gpu->rb[i];
+			u32 seqno = ring->memptrs->fence;
+
+			/* GPU lock excludes dispatch and this worker serializes retirement. */
+			list_for_each_entry(submit, &ring->submits, node) {
+				a540_lose_queue(submit->queue);
+				dma_fence_set_error(submit->hw_fence, -EIO);
+				seqno = submit->seqno;
+			}
+			ring->memptrs->fence = seqno;
+			msm_update_fence(ring->fctx, seqno);
+		}
+		retire_submits(gpu);
+		pm_runtime_put(&gpu->pdev->dev);
+		goto out_unlock;
+	}
 
 	/*
 	 * Replay all remaining submits starting with highest priority
@@ -968,17 +1010,35 @@ void msm_gpu_retire(struct msm_gpu *gpu)
 }
 
 /* add bo's to gpu's ring, and kick gpu: */
-void msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
+int msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 {
 	struct msm_ringbuffer *ring = submit->ring;
 	unsigned long flags;
 
 	WARN_ON(!mutex_is_locked(&gpu->lock));
 
-	pm_runtime_get_sync(&gpu->pdev->dev);
+	if (gpu->init_client_vm || a540_gpmu_enabled(gpu)) {
+		int ret = READ_ONCE(submit->queue->kgsl_lost) ? -EIO :
+			  pm_runtime_resume_and_get(&gpu->pdev->dev);
 
-	msm_gpu_hw_init(gpu);
+		if (ret >= 0) {
+			ret = msm_gpu_hw_init(gpu);
+			if (ret)
+				pm_runtime_put(&gpu->pdev->dev);
+		}
+		if (ret < 0) {
+			/* No ring reference was taken. Drop the pinned BO references here. */
+			a540_lose_queue(submit->queue);
+			msm_submit_retire(submit);
+			return ret;
+		}
+	} else {
+		pm_runtime_get_sync(&gpu->pdev->dev);
+		msm_gpu_hw_init(gpu);
+	}
 
+	/* Reserve a ring sequence number only once hardware is ready. */
+	msm_fence_init(submit->hw_fence, ring->fctx);
 	submit->seqno = submit->hw_fence->seqno;
 
 	/*
@@ -1005,6 +1065,7 @@ void msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 
 	pm_runtime_put(&gpu->pdev->dev);
 	hangcheck_ring_timer_reset(gpu, submit->ring);
+	return 0;
 }
 
 /*

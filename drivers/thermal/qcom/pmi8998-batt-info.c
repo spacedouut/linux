@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Read-only pack thermometry from the firmware-configured Gen3 gauge. */
+#include <linux/devm-helpers.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -7,6 +9,7 @@
 #include <linux/regmap.h>
 #include <linux/thermal.h>
 #include <linux/unaligned.h>
+#include <linux/workqueue.h>
 #include <soc/qcom/qcom-spmi-pmic.h>
 
 #define BATT_SOC_BASE		0x4000
@@ -26,6 +29,9 @@
 #define BATT_INFO_INT_RT_STS	(BATT_INFO_BASE + 0x10)
 #define BATT_MISSING		BIT(3)
 #define BATT_INFO_TEMP		(BATT_INFO_BASE + 0x50)
+
+#define BATT_INFO_VBATT		(BATT_INFO_BASE + 0xa0)
+#define BATT_INFO_IBATT		(BATT_INFO_BASE + 0xa2)
 
 static int pmi8998_read_temp(struct regmap *map, int *temp)
 {
@@ -69,12 +75,6 @@ static int pmi8998_read_capacity(struct regmap *map, int *capacity)
 	int ret, i;
 	u8 soc[2];
 
-	ret = regmap_read(map, BATT_INFO_SYS_BATT, &status);
-	if (ret)
-		return ret;
-	if (status & BATT_MISSING_HW)
-		return -ENODATA;
-
 	ret = regmap_read(map, BATT_SOC_EN_CTL, &status);
 	if (ret)
 		return ret;
@@ -109,21 +109,204 @@ static int pmi8998_read_capacity(struct regmap *map, int *capacity)
 	return 0;
 }
 
+/* SMB2 shares the gauge's SPMI slave. Never start the charger or RRADC. */
+#define SMB2_STATUS1		0x1006
+#define SMB2_STATE		GENMASK(2, 0)
+#define SMB2_TERMINATE		5
+#define SMB2_INHIBIT		6
+#define SMB2_DISABLED		7
+#define SMB2_STATUS7		0x100d
+#define SMB2_CHARGE_ENABLES	GENMASK(7, 4)
+#define SMB2_QNOVO_CMD		0x1044
+#define SMB2_QNOVO_ENABLE	BIT(0)
+#define SMB2_FCC_CFG		0x1061
+#define SMB2_FV_CFG		0x1070
+#define SMB2_USB_RT_STS		0x1310
+#define SMB2_DC_RT_STS		0x1410
+#define SMB2_PLUGIN		BIT(4)
+#define SMB2_ICL_STATUS		0x1607
+#define SMB2_POWER_PATH		0x160b
+#define SMB2_USE_USB		BIT(4)
+#define SMB2_USE_DC		BIT(3)
+#define SMB2_VALID		BIT(0)
+
+struct pmi8998_pack {
+	struct regmap *map;
+	bool v1;
+	struct power_supply *battery;
+	struct power_supply *usb;
+	struct power_supply *dc;
+	struct delayed_work poll;
+	int last_status;
+	int last_capacity;
+	unsigned int last_path;
+};
+
+static int pmi8998_measure(struct pmi8998_pack *pack, bool voltage, int *value)
+{
+	unsigned int reg = voltage ? BATT_INFO_VBATT : BATT_INFO_IBATT;
+	u8 data[2];
+	u16 raw;
+	int ret;
+
+	ret = regmap_bulk_read(pack->map, reg, data, sizeof(data));
+	if (ret)
+		return ret;
+
+	/* PMI8998 v1 reverses both words. The gauge counts discharge positive. */
+	raw = pack->v1 ? get_unaligned_be16(data) : get_unaligned_le16(data);
+	if (voltage)
+		*value = div_u64((u64)raw * 122070, 1000);
+	else
+		*value = -div_s64((s64)(s16)raw * 488281, 1000);
+
+	return 0;
+}
+
+static bool pmi8998_online(unsigned int path, unsigned int input)
+{
+	return (path & SMB2_VALID) && (path & input);
+}
+
+static int pmi8998_status(struct regmap *map, unsigned int path, int *value)
+{
+	unsigned int state, enables, qnovo;
+	int ret;
+
+	ret = regmap_read(map, SMB2_STATUS1, &state);
+	if (ret)
+		return ret;
+	state &= SMB2_STATE;
+
+	/* Termination and inhibit indicate full even as input drops out. */
+	if (state == SMB2_TERMINATE || state == SMB2_INHIBIT) {
+		*value = POWER_SUPPLY_STATUS_FULL;
+	} else if (!pmi8998_online(path, SMB2_USE_USB | SMB2_USE_DC)) {
+		*value = POWER_SUPPLY_STATUS_DISCHARGING;
+	} else if (state == SMB2_DISABLED) {
+		*value = POWER_SUPPLY_STATUS_NOT_CHARGING;
+	} else {
+		ret = regmap_read(map, SMB2_STATUS7, &enables);
+		if (ret)
+			return ret;
+		ret = regmap_read(map, SMB2_QNOVO_CMD, &qnovo);
+		if (ret)
+			return ret;
+		if ((enables & SMB2_CHARGE_ENABLES) || (qnovo & SMB2_QNOVO_ENABLE))
+			*value = POWER_SUPPLY_STATUS_CHARGING;
+		else
+			*value = POWER_SUPPLY_STATUS_NOT_CHARGING;
+	}
+
+	return 0;
+}
+
+static int pmi8998_input_property(struct power_supply *psy,
+				  enum power_supply_property prop,
+				  union power_supply_propval *val)
+{
+	struct pmi8998_pack *pack = power_supply_get_drvdata(psy);
+	bool usb = psy->desc->type == POWER_SUPPLY_TYPE_USB;
+	unsigned int data;
+	int ret;
+
+	switch (prop) {
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+		if (!usb)
+			return -EINVAL;
+		ret = regmap_read(pack->map, SMB2_ICL_STATUS, &data);
+		if (ret)
+			return ret;
+		val->intval = data * 25000;
+		return 0;
+	case POWER_SUPPLY_PROP_ONLINE:
+		ret = regmap_read(pack->map, SMB2_POWER_PATH, &data);
+		if (ret)
+			return ret;
+		val->intval = pmi8998_online(data, usb ? SMB2_USE_USB : SMB2_USE_DC);
+		return 0;
+	case POWER_SUPPLY_PROP_PRESENT:
+		ret = regmap_read(pack->map, usb ? SMB2_USB_RT_STS : SMB2_DC_RT_STS, &data);
+		if (ret)
+			return ret;
+		val->intval = !!(data & SMB2_PLUGIN);
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static const enum power_supply_property pmi8998_input_props[] = {
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_ONLINE,
+};
+
+static const enum power_supply_property pmi8998_usb_props[] = {
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_CURRENT_MAX,
+};
+
+static const struct power_supply_desc pmi8998_usb_desc = {
+	.name = "usb",
+	.type = POWER_SUPPLY_TYPE_USB,
+	.properties = pmi8998_usb_props,
+	.num_properties = ARRAY_SIZE(pmi8998_usb_props),
+	.get_property = pmi8998_input_property,
+};
+
+static const struct power_supply_desc pmi8998_dc_desc = {
+	.name = "dc",
+	.type = POWER_SUPPLY_TYPE_MAINS,
+	.properties = pmi8998_input_props,
+	.num_properties = ARRAY_SIZE(pmi8998_input_props),
+	.get_property = pmi8998_input_property,
+};
+
 static int pmi8998_pack_property(struct power_supply *psy,
 				 enum power_supply_property prop,
 				 union power_supply_propval *val)
 {
-	struct regmap *map = power_supply_get_drvdata(psy);
-	unsigned int status;
+	struct pmi8998_pack *pack = power_supply_get_drvdata(psy);
+	struct regmap *map = pack->map;
+	unsigned int status, hw;
 	int ret, temp;
 
 	ret = regmap_read(map, BATT_INFO_INT_RT_STS, &status);
 	if (ret)
 		return ret;
-	if (status & BATT_MISSING)
+	ret = regmap_read(map, BATT_INFO_SYS_BATT, &hw);
+	if (ret)
+		return ret;
+	if (prop == POWER_SUPPLY_PROP_PRESENT) {
+		val->intval = !(status & BATT_MISSING) && !(hw & BATT_MISSING_HW);
+		return 0;
+	}
+	if ((status & BATT_MISSING) || (hw & BATT_MISSING_HW))
 		return -ENODATA;
 
 	switch (prop) {
+	case POWER_SUPPLY_PROP_STATUS:
+		ret = regmap_read(map, SMB2_POWER_PATH, &status);
+		if (ret)
+			return ret;
+		return pmi8998_status(map, status, &val->intval);
+	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+	case POWER_SUPPLY_PROP_CURRENT_NOW:
+		return pmi8998_measure(pack, prop == POWER_SUPPLY_PROP_VOLTAGE_NOW,
+					&val->intval);
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+		ret = regmap_read(map, SMB2_FCC_CFG, &status);
+		if (ret)
+			return ret;
+		val->intval = status * 25000;
+		return 0;
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
+		ret = regmap_read(map, SMB2_FV_CFG, &status);
+		if (ret)
+			return ret;
+		val->intval = 3487500 + status * 7500;
+		return 0;
 	case POWER_SUPPLY_PROP_CAPACITY:
 		return pmi8998_read_capacity(map, &val->intval);
 	case POWER_SUPPLY_PROP_TEMP:
@@ -138,6 +321,14 @@ static int pmi8998_pack_property(struct power_supply *psy,
 }
 
 static const enum power_supply_property pmi8998_pack_props[] = {
+#if IS_ENABLED(CONFIG_QCOM_PMI8998_SMB2_DIAGNOSTICS)
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
+#endif
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_TEMP,
 };
@@ -151,13 +342,54 @@ static const struct power_supply_desc pmi8998_pack_desc = {
 	.no_thermal = true,
 };
 
-static int pmi8998_register_pack(struct device *dev, struct regmap *map)
+/* Notify userspace without taking over the firmware's charger interrupts. */
+static void pmi8998_poll(struct work_struct *work)
+{
+	struct pmi8998_pack *pack = container_of(to_delayed_work(work),
+						 struct pmi8998_pack, poll);
+	union power_supply_propval val;
+	unsigned int path, usb, dc;
+	int status, capacity;
+
+	if (regmap_read(pack->map, SMB2_POWER_PATH, &path) ||
+	    regmap_read(pack->map, SMB2_USB_RT_STS, &usb) ||
+	    regmap_read(pack->map, SMB2_DC_RT_STS, &dc))
+		goto requeue;
+
+	if (pmi8998_pack_property(pack->battery, POWER_SUPPLY_PROP_CAPACITY, &val))
+		capacity = -1;
+	else
+		capacity = val.intval;
+
+	if (pmi8998_status(pack->map, path, &status))
+		status = POWER_SUPPLY_STATUS_UNKNOWN;
+
+	path &= SMB2_USE_USB | SMB2_USE_DC | SMB2_VALID;
+	path |= (usb & SMB2_PLUGIN) << 8;
+	path |= (dc & SMB2_PLUGIN) << 16;
+	if (path != pack->last_path) {
+		power_supply_changed(pack->usb);
+		power_supply_changed(pack->dc);
+	}
+	if (path != pack->last_path || status != pack->last_status ||
+	    capacity != pack->last_capacity)
+		power_supply_changed(pack->battery);
+
+	pack->last_path = path;
+	pack->last_status = status;
+	pack->last_capacity = capacity;
+requeue:
+	queue_delayed_work(system_freezable_power_efficient_wq, &pack->poll,
+			   msecs_to_jiffies(5000));
+}
+
+static int pmi8998_register_pack(struct device *dev, struct regmap *map, bool v1)
 {
 	struct power_supply_config cfg = {
-		.drv_data = map,
 		.no_wakeup_source = true,
 	};
-	struct power_supply *psy;
+	struct pmi8998_pack *pack;
+	bool monitor = IS_ENABLED(CONFIG_QCOM_PMI8998_SMB2_DIAGNOSTICS);
 	unsigned int subtype;
 	int ret;
 
@@ -167,8 +399,33 @@ static int pmi8998_register_pack(struct device *dev, struct regmap *map)
 	if (subtype != 0x10)
 		return -ENODEV;
 
-	psy = devm_power_supply_register(dev, &pmi8998_pack_desc, &cfg);
-	return PTR_ERR_OR_ZERO(psy);
+	pack = devm_kzalloc(dev, sizeof(*pack), GFP_KERNEL);
+	if (!pack)
+		return -ENOMEM;
+	pack->map = map;
+	pack->v1 = v1;
+	cfg.drv_data = pack;
+
+	if (monitor) {
+		pack->usb = devm_power_supply_register(dev, &pmi8998_usb_desc, &cfg);
+		if (IS_ERR(pack->usb))
+			return PTR_ERR(pack->usb);
+		pack->dc = devm_power_supply_register(dev, &pmi8998_dc_desc, &cfg);
+		if (IS_ERR(pack->dc))
+			return PTR_ERR(pack->dc);
+	}
+
+	pack->battery = devm_power_supply_register(dev, &pmi8998_pack_desc, &cfg);
+	if (IS_ERR(pack->battery))
+		return PTR_ERR(pack->battery);
+	if (!monitor)
+		return 0;
+
+	ret = devm_delayed_work_autocancel(dev, &pack->poll, pmi8998_poll);
+	if (ret)
+		return ret;
+	queue_delayed_work(system_freezable_power_efficient_wq, &pack->poll, 0);
+	return 0;
 }
 #endif
 
@@ -205,9 +462,17 @@ static int pmi8998_pack_probe(struct platform_device *pdev)
 
 #if IS_ENABLED(CONFIG_QCOM_PMI8998_BATT_DIAGNOSTICS)
 	/* Optional telemetry must never take down the cooling sensor. */
-	ret = pmi8998_register_pack(dev, map);
-	if (ret)
+	if (!devres_open_group(dev, NULL, GFP_KERNEL)) {
+		dev_warn(dev, "cannot allocate battery diagnostics group\n");
+		return 0;
+	}
+	ret = pmi8998_register_pack(dev, map, pmic->major < 2);
+	if (ret) {
+		devres_release_group(dev, NULL);
 		dev_warn(dev, "battery diagnostics unavailable: %d\n", ret);
+	} else {
+		devres_remove_group(dev, NULL);
+	}
 #endif
 	return 0;
 }

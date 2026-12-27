@@ -33,11 +33,6 @@ static const struct dma_fence_ops kgsl_fence_ops = {
 	.get_timeline_name = kgsl_fence_get_timeline_name,
 };
 
-struct msm_gem_submit *submit_create(struct drm_device *dev,
-		struct msm_gpu *gpu,
-		struct msm_gpu_submitqueue *queue, uint32_t nr_bos,
-		uint32_t nr_cmds);
-
 int wait_fence(struct msm_gpu_submitqueue *queue, uint32_t fence_id, signed long timeout);
 
 signed long drm_syncobj_array_wait_timeout(struct drm_syncobj **syncobjs,
@@ -362,12 +357,17 @@ long kgsl_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	struct msm_gpu *gpu = priv->gpu;
 	struct msm_gpu_submitqueue *queue;
 	struct drm_gem_object *obj;
-	struct drm_gpuvm *vm = msm_context_vm(dev, ctx);
+	struct drm_gpuvm *vm;
 	unsigned long flags;
 	int ret;
 
 	char __user *argp = (char __user *)arg;
 
+	/* The A540 has its own file operations and no A7xx shadow. */
+	if (!gpu || adreno_is_a540(to_adreno_gpu(gpu)))
+		return -ENOTTY;
+
+	vm = msm_context_vm(dev, ctx);
 	switch (cmd) {
 	case IOCTL_KGSL_DRAWCTXT_CREATE: {
 		struct kgsl_drawctxt_create create;
@@ -737,7 +737,7 @@ case IOCTL_KGSL_GPU_COMMAND: {
 	else
 		trace_msm_kgsl_gpu_command(cmd.context_id, cmd.timestamp);
 
-	submit = submit_create(dev, gpu, queue, 0, cmd.numcmds);
+	submit = submit_create(dev, gpu, queue, 0, cmd.numcmds, file_priv->client_id);
 	if (IS_ERR(submit))
 		return PTR_ERR(submit);
 

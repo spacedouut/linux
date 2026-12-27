@@ -130,6 +130,8 @@ msm-y += \
 	msm_syncobj.o \
 	msm_gpu_tracepoints.o \
 
+msm-$(CONFIG_DRM_MSM_A540_KGSL) += adreno/a540_kgsl.o adreno/a540_ion.o
+
 msm-$(CONFIG_DRM_MSM_KMS) += \
 	msm_atomic.o \
 	msm_atomic_tracepoints.o \
