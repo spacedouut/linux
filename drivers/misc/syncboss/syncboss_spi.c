@@ -14,6 +14,7 @@
 #include <linux/pm.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
+#include <linux/suspend.h>
 #include <linux/time64.h>
 #include <linux/wait.h>
 #include <linux/regulator/consumer.h>
@@ -1878,7 +1879,8 @@ static irqreturn_t isr_thread_wakeup(int irq, void *p)
 	 * Hold the wake-lock for a short period of time (which should
 	 * allow time for clients to open a handle to syncboss)
 	 */
-	pm_wakeup_event(&devdata->spi->dev, SYNCBOSS_WAKEUP_EVENT_DURATION_MS);
+	pm_wakeup_dev_event(&devdata->spi->dev, SYNCBOSS_WAKEUP_EVENT_DURATION_MS,
+			    pm_suspend_in_progress() && device_may_wakeup(&devdata->spi->dev));
 	return IRQ_HANDLED;
 }
 
@@ -1890,6 +1892,10 @@ static irqreturn_t timesync_irq_handler(int irq, void *p)
 	atomic64_set(&devdata->last_te_timestamp_ns, timestamp_ns);
 	return IRQ_HANDLED;
 }
+
+#ifdef CONFIG_PM
+static void do_syncboss_resume_work(struct work_struct *work);
+#endif
 
 static int init_syncboss_dev_data(struct syncboss_dev_data *devdata,
 				   struct spi_device *spi)
@@ -1917,6 +1923,9 @@ static int init_syncboss_dev_data(struct syncboss_dev_data *devdata,
 	dev_info(&devdata->spi->dev, "Initial SPI thread cpu affinity: %*pb\n",
 		cpumask_pr_args(&devdata->cpu_affinity));
 
+#ifdef CONFIG_PM
+	INIT_WORK(&devdata->resume_work, do_syncboss_resume_work);
+#endif
 	init_completion(&devdata->pm_resume_completion);
 	complete_all(&devdata->pm_resume_completion);
 
@@ -2131,10 +2140,9 @@ static int syncboss_probe(struct spi_device *spi)
 	 * Init device as a wakeup source (so wake interrupts can hold
 	 * the wake lock)
 	 */
-	status = enable_irq_wake(devdata->wakeup_irq);
+	status = device_init_wakeup(dev, true);
 	if (status)
 		goto error_after_sysfs;
-	device_init_wakeup(dev, true);
 	/* Publish all probe state before accepting misc opens. */
 	smp_store_release(&devdata->ready, true);
 
@@ -2165,7 +2173,6 @@ static void syncboss_remove(struct spi_device *spi)
 
 	devdata = (struct syncboss_dev_data *)dev_get_drvdata(&spi->dev);
 
-	disable_irq_wake(devdata->wakeup_irq);
 	device_init_wakeup(&spi->dev, false);
 	flush_workqueue(devdata->syncboss_pm_workqueue);
 	destroy_workqueue(devdata->syncboss_pm_workqueue);
@@ -2203,11 +2210,6 @@ static ssize_t syncboss_write(struct file *filp, const char __user *buf,
 }
 
 #ifdef CONFIG_PM
-struct syncboss_resume_work_data {
-	struct work_struct work;
-	struct syncboss_dev_data *devdata;
-};
-
 static int syncboss_suspend(struct device *dev)
 {
 	struct syncboss_dev_data *devdata =
@@ -2228,6 +2230,17 @@ static int syncboss_suspend(struct device *dev)
 	if (!mutex_trylock(&devdata->state_mutex)) {
 		dev_info(dev, "Aborting suspend due to in-progress syncboss state change.\n");
 		return -EBUSY;
+	}
+
+	/* Fail before stopping the stream if the wake line cannot be armed. */
+	if (device_may_wakeup(dev)) {
+		int ret = enable_irq_wake(devdata->wakeup_irq);
+
+		if (ret) {
+			mutex_unlock(&devdata->state_mutex);
+			return ret;
+		}
+		devdata->wake_armed = true;
 	}
 
 	if (devdata->streaming_client_count > 0) {
@@ -2261,8 +2274,8 @@ static int syncboss_suspend(struct device *dev)
 
 static void do_syncboss_resume_work(struct work_struct *work)
 {
-	struct syncboss_resume_work_data *wd = container_of(work, struct syncboss_resume_work_data, work);
-	struct syncboss_dev_data *devdata = wd->devdata;
+	struct syncboss_dev_data *devdata =
+		container_of(work, struct syncboss_dev_data, resume_work);
 	struct device *dev = &devdata->spi->dev;
 	int status;
 
@@ -2277,25 +2290,19 @@ static void do_syncboss_resume_work(struct work_struct *work)
 	mutex_unlock(&devdata->state_mutex);
 
 	complete_all(&devdata->pm_resume_completion);
-
-	devm_kfree(dev, wd);
 }
 
 static int syncboss_resume(struct device *dev)
 {
-	struct syncboss_dev_data *devdata = (struct syncboss_dev_data *)dev_get_drvdata(dev);
-	struct syncboss_resume_work_data *wd;
+	struct syncboss_dev_data *devdata = dev_get_drvdata(dev);
 
-	wd = devm_kmalloc(dev, sizeof(*wd), GFP_KERNEL);
-	if (!wd)
-		return -ENOMEM;
+	if (devdata->wake_armed) {
+		disable_irq_wake(devdata->wakeup_irq);
+		devdata->wake_armed = false;
+	}
 
 	reinit_completion(&devdata->pm_resume_completion);
-
-	wd->devdata = devdata;
-	INIT_WORK(&wd->work, do_syncboss_resume_work);
-
-	queue_work(devdata->syncboss_pm_workqueue, &wd->work);
+	queue_work(devdata->syncboss_pm_workqueue, &devdata->resume_work);
 
 	return 0;
 }

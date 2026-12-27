@@ -17,6 +17,7 @@
 #include <linux/platform_device.h>
 #include <linux/reboot.h>
 #include <linux/regmap.h>
+#include <linux/suspend.h>
 
 #define PON_REV2			0x01
 
@@ -81,6 +82,7 @@ struct pm8941_pwrkey {
 	u32 sw_debounce_time_us;
 	ktime_t sw_debounce_end_time;
 	bool last_status;
+	bool monterey_pon;
 	const struct pm8941_data *data;
 };
 
@@ -165,6 +167,11 @@ static irqreturn_t pm8941_pwrkey_irq(int irq, void *_data)
 	if (err)
 		return IRQ_HANDLED;
 
+	/* Catch presses during device suspend, before the IRQ core takes over. */
+	if (pwrkey->monterey_pon && device_may_wakeup(pwrkey->dev) &&
+	    pm_suspend_in_progress())
+		pm_wakeup_hard_event(pwrkey->dev);
+
 	sts &= pwrkey->data->status_bit;
 
 	if (pwrkey->sw_debounce_time_us && !sts)
@@ -244,8 +251,12 @@ static int pm8941_pwrkey_suspend(struct device *dev)
 {
 	struct pm8941_pwrkey *pwrkey = dev_get_drvdata(dev);
 
-	if (device_may_wakeup(dev))
-		enable_irq_wake(pwrkey->irq);
+	if (device_may_wakeup(dev)) {
+		int ret = enable_irq_wake(pwrkey->irq);
+
+		if (pwrkey->monterey_pon)
+			return ret;
+	}
 
 	return 0;
 }
@@ -355,7 +366,12 @@ static int pm8941_pwrkey_probe(struct platform_device *pdev)
 
 	input_set_capability(pwrkey->input, EV_KEY, pwrkey->code);
 
-	pwrkey->input->name = pwrkey->data->name;
+	/* Quest SteamOS finds both Power and Volume Down by this input name. */
+	pwrkey->monterey_pon =
+		(pwrkey->code == KEY_POWER || pwrkey->code == KEY_VOLUMEDOWN) &&
+		(of_machine_is_compatible("oculus,monterey-pvt-b-sdc") ||
+		 of_machine_is_compatible("oculus,monterey-pvt-sdc"));
+	pwrkey->input->name = pwrkey->monterey_pon ? "qpnp_pon" : pwrkey->data->name;
 	pwrkey->input->phys = pwrkey->data->phys;
 
 	if (pwrkey->data->supports_debounce_config) {

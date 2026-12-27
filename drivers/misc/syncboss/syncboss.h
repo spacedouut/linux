@@ -117,6 +117,8 @@ struct syncboss_dev_data {
 
 	/* Used to wait for events on resume to complete before allowing suspend */
 	struct completion pm_resume_completion;
+	struct work_struct resume_work;
+	bool wake_armed;
 
 	/* Handle to the task that is performing the periodic SPI
 	 * transactions
