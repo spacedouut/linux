@@ -2,6 +2,7 @@
 // Copyright (c) 2011-2017, The Linux Foundation. All rights reserved.
 // Copyright (c) 2018, Linaro Limited
 
+#include <linux/delay.h>
 #include <linux/slab.h>
 #include <linux/wait.h>
 #include <linux/kernel.h>
@@ -61,6 +62,8 @@ struct q6core {
 	struct avcs_cmdrsp_get_version *svc_version;
 	bool fwk_version_supported;
 	bool get_state_supported;
+	bool state_unsupported;
+	bool msm8998;
 	bool get_version_supported;
 	bool is_version_requested;
 };
@@ -75,8 +78,10 @@ static int q6core_callback(struct apr_device *adev, const struct apr_resp_pkt *d
 
 	result = data->payload;
 	switch (hdr->opcode) {
-	case APR_BASIC_RSP_RESULT:{
-		result = data->payload;
+	case APR_BASIC_RSP_RESULT: {
+		if (data->payload_size < (int)sizeof(*result))
+			return -EINVAL;
+
 		switch (result->opcode) {
 		case AVCS_GET_VERSIONS:
 			if (result->status == ADSP_EUNSUPPORTED)
@@ -89,8 +94,10 @@ static int q6core_callback(struct apr_device *adev, const struct apr_resp_pkt *d
 			core->resp_received = true;
 			break;
 		case AVCS_CMD_ADSP_EVENT_GET_STATE:
-			if (result->status == ADSP_EUNSUPPORTED)
+			if (result->status == ADSP_EUNSUPPORTED) {
+				core->state_unsupported = true;
 				core->get_state_supported = false;
+			}
 			core->resp_received = true;
 			break;
 		}
@@ -131,8 +138,10 @@ static int q6core_callback(struct apr_device *adev, const struct apr_resp_pkt *d
 		break;
 	}
 	case AVCS_CMDRSP_ADSP_EVENT_GET_STATE:
+		if (data->payload_size < (int)sizeof(core->avcs_state))
+			return -EINVAL;
 		core->get_state_supported = true;
-		core->avcs_state = result->opcode;
+		memcpy(&core->avcs_state, data->payload, sizeof(core->avcs_state));
 
 		core->resp_received = true;
 		break;
@@ -151,7 +160,7 @@ static int q6core_callback(struct apr_device *adev, const struct apr_resp_pkt *d
 static int q6core_get_fwk_versions(struct q6core *core)
 {
 	struct apr_device *adev = core->adev;
-	struct apr_pkt pkt;
+	struct apr_pkt pkt = {};
 	int rc;
 
 	pkt.hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
@@ -159,6 +168,7 @@ static int q6core_get_fwk_versions(struct q6core *core)
 	pkt.hdr.pkt_size = APR_HDR_SIZE;
 	pkt.hdr.opcode = AVCS_CMD_GET_FWK_VERSION;
 
+	core->resp_received = false;
 	rc = apr_send_pkt(adev, &pkt);
 	if (rc < 0)
 		return rc;
@@ -181,7 +191,7 @@ static int q6core_get_fwk_versions(struct q6core *core)
 static int q6core_get_svc_versions(struct q6core *core)
 {
 	struct apr_device *adev = core->adev;
-	struct apr_pkt pkt;
+	struct apr_pkt pkt = {};
 	int rc;
 
 	pkt.hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
@@ -189,6 +199,7 @@ static int q6core_get_svc_versions(struct q6core *core)
 	pkt.hdr.pkt_size = APR_HDR_SIZE;
 	pkt.hdr.opcode = AVCS_GET_VERSIONS;
 
+	core->resp_received = false;
 	rc = apr_send_pkt(adev, &pkt);
 	if (rc < 0)
 		return rc;
@@ -206,16 +217,18 @@ static int q6core_get_svc_versions(struct q6core *core)
 static bool __q6core_is_adsp_ready(struct q6core *core)
 {
 	struct apr_device *adev = core->adev;
-	struct apr_pkt pkt;
+	struct apr_pkt pkt = {};
 	int rc;
 
 	core->get_state_supported = false;
+	core->state_unsupported = false;
 
 	pkt.hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
 				      APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
 	pkt.hdr.pkt_size = APR_HDR_SIZE;
 	pkt.hdr.opcode = AVCS_CMD_ADSP_EVENT_GET_STATE;
 
+	core->resp_received = false;
 	rc = apr_send_pkt(adev, &pkt);
 	if (rc < 0)
 		return false;
@@ -225,12 +238,17 @@ static bool __q6core_is_adsp_ready(struct q6core *core)
 	if (rc > 0 && core->resp_received) {
 		core->resp_received = false;
 
+		/* Bit 0 means that the static services are available. */
+		if (core->msm8998)
+			return core->state_unsupported ||
+			       (core->get_state_supported && (core->avcs_state & BIT(0)));
+
 		if (core->avcs_state)
 			return true;
 	}
 
 	/* assume that the adsp is up if we not support this command */
-	if (!core->get_state_supported)
+	if (!core->msm8998 && !core->get_state_supported)
 		return true;
 
 	return false;
@@ -248,6 +266,10 @@ int q6core_get_svc_api_info(int svc_id, struct q6core_svc_api_info *ainfo)
 {
 	int i;
 	int ret = -ENOTSUPP;
+
+	/* On MSM8998 GLINK can be up before AVCS accepts a version request. */
+	if (of_machine_is_compatible("qcom,msm8998") && !q6core_is_adsp_ready())
+		return -EPROBE_DEFER;
 
 	if (!g_core || !ainfo)
 		return 0;
@@ -314,6 +336,9 @@ bool q6core_is_adsp_ready(void)
 			break;
 		}
 
+		if (g_core->msm8998)
+			msleep(20);
+
 		if (!time_after(timeout, jiffies)) {
 			ret = false;
 			break;
@@ -335,6 +360,7 @@ static int q6core_probe(struct apr_device *adev)
 
 	mutex_init(&g_core->lock);
 	g_core->adev = adev;
+	g_core->msm8998 = of_machine_is_compatible("qcom,msm8998");
 	init_waitqueue_head(&g_core->wait);
 	return 0;
 }

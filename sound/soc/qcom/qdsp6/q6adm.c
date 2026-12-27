@@ -574,10 +574,12 @@ static int q6adm_probe(struct apr_device *adev)
 	if (!adm)
 		return -ENOMEM;
 
+	if (q6core_get_svc_api_info(adev->svc_id, &adm->ainfo) == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
+
 	adm->apr = adev;
 	dev_set_drvdata(dev, adm);
 	adm->dev = dev;
-	q6core_get_svc_api_info(adev->svc_id, &adm->ainfo);
 	mutex_init(&adm->lock);
 	init_waitqueue_head(&adm->matrix_map_wait);
 
