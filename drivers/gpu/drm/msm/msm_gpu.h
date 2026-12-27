@@ -653,6 +653,7 @@ struct msm_gpu_submitqueue {
 	u32 kgsl_flags;
 	int kgsl_faults;
 	bool kgsl_lost;
+	bool kgsl_detached;
 	struct msm_gpu *gpu; // XXX
 
 	/** @private_entity: dedicated entity for VM_BIND or A540 KGSL */

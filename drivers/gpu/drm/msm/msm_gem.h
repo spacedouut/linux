@@ -280,6 +280,9 @@ int msm_gem_get_iova(struct drm_gem_object *obj, struct drm_gpuvm *vm,
 		     uint64_t *iova);
 int msm_gem_set_iova(struct drm_gem_object *obj, struct drm_gpuvm *vm,
 		     uint64_t iova);
+int msm_gem_get_and_pin_iova_aligned(struct drm_gem_object *obj,
+				     struct drm_gpuvm *vm, uint64_t *iova,
+				     u64 range_start, u64 range_end, u32 align);
 int msm_gem_get_and_pin_iova_range(struct drm_gem_object *obj,
 				   struct drm_gpuvm *vm, uint64_t *iova,
 				   u64 range_start, u64 range_end);
