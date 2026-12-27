@@ -69,3 +69,33 @@ Reference contracts come from Quest1-SteamOS `bc10346afe36`,
 `device/q1-steamos-manager.py` and `src/monado/src/xrt/compositor/main/comp_window_mdp*.c`.
 The board reference is Meta `6929f734ce0e`,
 `arch/arm64/boot/dts/oculus/vs1-pvt-b-sdc.dts`.
+
+## A540 render submission probe
+
+Build `render-access.c` for ARM64 with the Android r28c NDK. Point
+`META` at the Quest 4.4 checkout (6929f734ce0e) for both UAPI headers.
+
+```bash
+headers=$(mktemp -d)
+cp "$META"/include/uapi/linux/{ion,msm_kgsl}.h "$headers/"
+"$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" \
+    -static -O2 -s -Wall -Wextra -Werror -I"$headers" \
+    tools/testing/overpressure/monterey/render-access.c -o "$headers/render-access"
+```
+
+Use an isolated RAM boot with the panels off and a working return timer.
+The root harness takes `RENDER_GID MEMBER_UID OTHER_UID` and checks the
+0660 node modes, a nonmember, and a member with no capabilities. The
+default build must reject KGSL submission. For a controlled test build
+with `CONFIG_DRM_MSM_A540_KGSL_RENDER=y`, append `--submit` to those
+arguments. Alternatively run `render-access --member-submit` under
+the installed session account with its normal supplementary groups.
+This mode rejects root and retained capabilities and checks that
+native MSM submission and inherited KGSL descriptors remain restricted.
+
+The probe submits eight alternating writes from two private KGSL opens
+using the same GPU virtual address. It checks both buffers after each
+fence, checks retired timestamps and pauses halfway to allow autosuspend.
+Check the kernel log for GPU faults and recovery. A pass demonstrates
+these operations for a trusted client. It does not establish protection
+against arbitrary indirect buffers or prove Vulkan presentation.

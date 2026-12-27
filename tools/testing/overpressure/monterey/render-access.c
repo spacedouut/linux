@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Storage-disabled ARM64 initramfs only. Run as root after setting node DAC. */
+/* Isolated RAM tests only. See main() for the root and account probes. */
 #include <drm/msm_drm.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <linux/capability.h>
+#include <poll.h>
+#include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
@@ -154,6 +157,119 @@ static void check_clocks(void)
 	printf("KGSL devfreq %lu-%lu Hz, render group read-only\n", min, max);
 }
 
+/* Two independent KGSL files should get the same VA in different tables. */
+struct client {
+	int fd;
+	uint32_t ctx, id, timestamp, expected;
+	uint64_t addr;
+	uint32_t *page;
+};
+
+static void client_open(struct client *c, uint32_t guard)
+{
+	struct kgsl_drawctxt_create q = { .flags = KGSL_CONTEXT_PER_CONTEXT_TS };
+	struct kgsl_gpuobj_alloc a = { .size = 4096 };
+	struct kgsl_gpuobj_info info = {};
+
+	c->fd = open(nodes[1], O_RDWR | O_CLOEXEC);
+	CHECK(c->fd >= 0);
+	CHECK(!ioctl(c->fd, IOCTL_KGSL_DRAWCTXT_CREATE, &q) && q.drawctxt_id);
+	c->ctx = q.drawctxt_id;
+	CHECK(!ioctl(c->fd, IOCTL_KGSL_GPUOBJ_ALLOC, &a) && a.id);
+	c->id = a.id;
+	info.id = a.id;
+	CHECK(!ioctl(c->fd, IOCTL_KGSL_GPUOBJ_INFO, &info));
+	CHECK(info.size == 4096 && info.gpuaddr);
+	c->addr = info.gpuaddr;
+	c->page = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, c->fd,
+		       (off_t)c->id * 4096);
+	CHECK(c->page != MAP_FAILED);
+	for (unsigned int i = 0; i < 1024; i++)
+		c->page[i] = guard ^ i;
+	c->expected = guard ^ 512;
+}
+
+static void client_write(struct client *c, uint32_t value)
+{
+	struct kgsl_command_object ib = {
+		.gpuaddr = c->addr, .size = 16, .flags = KGSL_CMDLIST_IB, .id = c->id,
+	};
+	struct kgsl_gpu_command cmd = {
+		.cmdlist = (uintptr_t)&ib, .numcmds = 1, .cmdsize = sizeof(ib),
+		.context_id = c->ctx, .flags = KGSL_CMDBATCH_CTX_SWITCH,
+	};
+	struct kgsl_timestamp_event event = {
+		.type = KGSL_TIMESTAMP_EVENT_FENCE, .context_id = c->ctx,
+		.timestamp = c->timestamp + 1,
+	};
+	struct kgsl_device_waittimestamp_ctxtid wait = {
+		.context_id = c->ctx, .timestamp = event.timestamp, .timeout = 2000,
+	};
+	struct kgsl_cmdstream_readtimestamp_ctxtid read_ts = {
+		.context_id = c->ctx, .type = KGSL_TIMESTAMP_RETIRED,
+	};
+	struct pollfd pfd = { .fd = -1, .events = POLLIN };
+	uint64_t target = c->addr + 2048;
+
+	/* A5xx CP_MEM_WRITE of one word within our own page. */
+	c->page[0] = 0x703d8003;
+	c->page[1] = target;
+	c->page[2] = target >> 32;
+	c->page[3] = value;
+	__sync_synchronize();
+	if (!c->timestamp) {
+		ib.size = 4100;
+		CHECK(ioctl(c->fd, IOCTL_KGSL_GPU_COMMAND, &cmd) == -1 && errno == EINVAL);
+		ib.size = 16;
+	}
+	event.priv = &pfd.fd;
+	event.len = sizeof(pfd.fd);
+	CHECK(!ioctl(c->fd, IOCTL_KGSL_TIMESTAMP_EVENT, &event) && pfd.fd >= 0);
+	CHECK(!ioctl(c->fd, IOCTL_KGSL_GPU_COMMAND, &cmd));
+	CHECK(cmd.timestamp == event.timestamp);
+	CHECK(poll(&pfd, 1, 3000) == 1 && pfd.revents == POLLIN);
+	CHECK(!close(pfd.fd));
+	CHECK(!ioctl(c->fd, IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID, &wait));
+	CHECK(!ioctl(c->fd, IOCTL_KGSL_CMDSTREAM_READTIMESTAMP_CTXTID, &read_ts));
+	CHECK(read_ts.timestamp == cmd.timestamp);
+	__sync_synchronize();
+	c->timestamp = cmd.timestamp;
+	c->expected = value;
+}
+
+static void submit_pair(void)
+{
+	const uint32_t guards[] = { 0x13579bdf, 0x2468ace0 };
+	struct client c[2] = {};
+
+	for (unsigned int i = 0; i < 2; i++)
+		client_open(&c[i], guards[i]);
+	CHECK(c[0].addr == c[1].addr);
+	for (unsigned int n = 0; n < 8; n++) {
+		if (n == 4)
+			usleep(900000);
+		client_write(&c[n % 2], 0x54000000 + n);
+		for (unsigned int i = 0; i < 2; i++) {
+			CHECK(c[i].page[512] == c[i].expected);
+			for (unsigned int j = 4; j < 1024; j++)
+				if (j != 512)
+					CHECK(c[i].page[j] == (guards[i] ^ j));
+		}
+	}
+	for (unsigned int i = 0; i < 2; i++) {
+		struct kgsl_gpuobj_free release = { .id = c[i].id };
+		struct kgsl_drawctxt_destroy destroy = { .drawctxt_id = c[i].ctx };
+
+		CHECK(!munmap(c[i].page, 4096));
+		CHECK(!ioctl(c[i].fd, IOCTL_KGSL_GPUOBJ_FREE, &release));
+		CHECK(!ioctl(c[i].fd, IOCTL_KGSL_DRAWCTXT_DESTROY, &destroy));
+		CHECK(!close(c[i].fd));
+	}
+	puts("KGSL two private opens, 8 same-VA writes, fences and guards OK");
+}
+
+static bool submit;
+
 static void kgsl(void)
 {
 	struct kgsl_devinfo dev = {};
@@ -175,12 +291,15 @@ static void kgsl(void)
 	check_clocks();
 	CHECK(!ioctl(fd, IOCTL_KGSL_GPUOBJ_ALLOC, &a) && a.id);
 	check_page(fd, (off_t)a.id * 4096);
-	cmd.context_id = q.drawctxt_id;
-	CHECK(ioctl(fd, IOCTL_KGSL_GPU_COMMAND, &cmd) == -1 && errno == EPERM);
-	CHECK(ioctl(fd, IOCTL_KGSL_TIMESTAMP_EVENT, &event) == -1 && errno == EPERM);
+	if (!submit) {
+		cmd.context_id = q.drawctxt_id;
+		CHECK(ioctl(fd, IOCTL_KGSL_GPU_COMMAND, &cmd) == -1 && errno == EPERM);
+		CHECK(ioctl(fd, IOCTL_KGSL_TIMESTAMP_EVENT, &event) == -1 && errno == EPERM);
+	}
 	child = fork();
 	CHECK(child >= 0);
 	if (!child) {
+		CHECK(ioctl(fd, IOCTL_KGSL_GPU_COMMAND, &cmd) == -1 && errno == EPERM);
 		CHECK(ioctl(fd, IOCTL_KGSL_DEVICE_GETPROPERTY, &prop) == -1 && errno == EPERM);
 		CHECK(mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd,
 			   (off_t)a.id * 4096) == MAP_FAILED && errno == EPERM);
@@ -192,7 +311,11 @@ static void kgsl(void)
 	destroy.drawctxt_id = q.drawctxt_id;
 	CHECK(!ioctl(fd, IOCTL_KGSL_DRAWCTXT_DESTROY, &destroy));
 	close(fd);
-	puts("KGSL properties, context, mmap OK, raw submit, fence and inherited fd denied");
+	puts("KGSL properties, context, mmap OK, inherited fd denied");
+	if (submit)
+		submit_pair();
+	else
+		puts("KGSL submission and fence denied");
 }
 
 static void unrelated(void)
@@ -204,10 +327,20 @@ static void unrelated(void)
 	puts("Unrelated user denied on all three nodes");
 }
 
-static int run(uid_t uid, gid_t group, void (*test)(void))
+static void check_unprivileged(void)
 {
 	struct __user_cap_header_struct h = { .version = _LINUX_CAPABILITY_VERSION_3 };
 	struct __user_cap_data_struct caps[2] = {};
+
+	CHECK(getuid() && geteuid());
+	CHECK(!syscall(SYS_capget, &h, caps));
+	for (size_t i = 0; i < 2; i++)
+		CHECK(!caps[i].effective && !caps[i].permitted && !caps[i].inheritable);
+	alarm(30);
+}
+
+static int run(uid_t uid, gid_t group, void (*test)(void))
+{
 	pid_t child = fork();
 	int status;
 
@@ -223,9 +356,7 @@ static int run(uid_t uid, gid_t group, void (*test)(void))
 	CHECK(!setresgid(uid, uid, uid));
 	CHECK(!setresuid(uid, uid, uid));
 	CHECK(geteuid() == uid && getegid() == uid);
-	CHECK(!syscall(SYS_capget, &h, caps));
-	for (size_t i = 0; i < 2; i++)
-		CHECK(!caps[i].effective && !caps[i].permitted && !caps[i].inheritable);
+	check_unprivileged();
 	test();
 	_exit(0);
 }
@@ -247,7 +378,20 @@ int main(int argc, char **argv)
 	int failed;
 
 	setbuf(stdout, NULL);
-	CHECK(argc == 4 && !geteuid());
+	/* Installed account via setpriv. Check access and capabilities in place. */
+	if (argc == 2 && !strcmp(argv[1], "--member-submit")) {
+		CHECK(!prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
+		check_unprivileged();
+		submit = true;
+		render();
+		ion();
+		kgsl();
+		return 0;
+	}
+
+	/* Root harness takes RENDER_GID MEMBER_UID OTHER_UID [--submit]. */
+	submit = argc == 5 && !strcmp(argv[4], "--submit");
+	CHECK((argc == 4 || submit) && !geteuid());
 	group = number(argv[1]);
 	member = number(argv[2]);
 	other = number(argv[3]);
