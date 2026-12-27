@@ -118,21 +118,23 @@ callbacks independent. The 4.4 SteamOS profile expects one duplex PCM and
 different mixer controls. Leave its automatic routing and EQ policy off
 for these tests.
 
-## Optional PVT B Samsung display test
+## Optional Samsung display test
 
-Use only the explicit display DTB below with the display configuration. It
-shares the PVT B bootloader IDs with the RAM and UFS targets. Never package
-them together. This variant leaves storage disabled. Run these host checks
+Use `pvt-b-sdc` for 8/0x0c or `pvt-sdc` for 8/0x0e. Both inherit the same
+display wiring from Meta's `vs1-dvt.dtsi` in the 4.4 source linked above.
+Package only the matching display DTB. Other targets share its bootloader
+IDs. Both display variants leave storage disabled. Run these host checks
 before considering a separate, supervised RAM test.
 
 ```bash
 cat arch/arm64/configs/monterey{,-display}.config > "$KBUILD_OUTPUT/display.config"
 make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/display.config" alldefconfig
-dtb=msm8998-oculus-monterey-pvt-b-sdc-display.dtb
+variant=pvt-sdc # or pvt-b-sdc
+dtb=msm8998-oculus-monterey-$variant-display.dtb
 make -j4 Image.gz "qcom/$dtb"
 make -j4 CHECK_DTBS=y "qcom/$dtb"
 tools/testing/overpressure/monterey/check-board.py --display \
-    "$KBUILD_OUTPUT/vs1-pvt-b-sdc.dtb" "$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/$dtb"
+    "$KBUILD_OUTPUT/vs1-$variant.dtb" "$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/$dtb"
 tools/testing/overpressure/monterey/qemu.sh "$KBUILD_OUTPUT" "$MONTEREY_BUSYBOX"
 ```
 
