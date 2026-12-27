@@ -334,19 +334,29 @@ struct session_data {
 	int channels;
 	int perf_mode;
 	int numcopps;
-	int fedai_id;
 	unsigned long copp_map;
 	struct q6copp *copps[MAX_COPPS_PER_PORT];
 };
 
 struct msm_routing_data {
-	struct session_data sessions[MAX_SESSIONS];
+	/* Mixer shifts index playback routes first, then capture routes. */
+	struct session_data sessions[2 * MAX_SESSIONS];
 	struct session_data port_data[AFE_MAX_PORTS];
 	struct device *dev;
 	struct mutex lock;
 };
 
 static struct msm_routing_data *routing_data;
+
+static struct session_data *get_session_from_id(int fedai_id, int stream_type)
+{
+	if (fedai_id < 0 || fedai_id >= MAX_SESSIONS ||
+	    (stream_type != SNDRV_PCM_STREAM_PLAYBACK &&
+	     stream_type != SNDRV_PCM_STREAM_CAPTURE))
+		return NULL;
+
+	return &routing_data->sessions[stream_type * MAX_SESSIONS + fedai_id];
+}
 
 /**
  * q6routing_stream_open() - Register a new stream for route setup
@@ -372,17 +382,18 @@ int q6routing_stream_open(int fedai_id, int perf_mode,
 		return -EINVAL;
 	}
 
-	session = &routing_data->sessions[stream_id - 1];
+	session = get_session_from_id(fedai_id, stream_type);
+	if (!session)
+		return -EINVAL;
+
+	guard(mutex)(&routing_data->lock);
 	if (session->port_id < 0) {
 		dev_err(routing_data->dev, "Routing not setup for MultiMedia%d Session\n",
-			session->fedai_id);
+			fedai_id + 1);
 		return -EINVAL;
 	}
 
 	pdata = &routing_data->port_data[session->port_id];
-
-	mutex_lock(&routing_data->lock);
-	session->fedai_id = fedai_id;
 
 	session->path_type = pdata->path_type;
 	session->sample_rate = pdata->sample_rate;
@@ -396,10 +407,8 @@ int q6routing_stream_open(int fedai_id, int perf_mode,
 			      session->channels, topology, perf_mode,
 			      session->bits_per_sample, 0, 0);
 
-	if (IS_ERR_OR_NULL(copp)) {
-		mutex_unlock(&routing_data->lock);
+	if (IS_ERR_OR_NULL(copp))
 		return -EINVAL;
-	}
 
 	copp_idx = q6adm_get_copp_id(copp);
 	set_bit(copp_idx, &session->copp_map);
@@ -417,24 +426,10 @@ int q6routing_stream_open(int fedai_id, int perf_mode,
 		q6adm_matrix_map(routing_data->dev, session->path_type,
 				 payload, perf_mode);
 	}
-	mutex_unlock(&routing_data->lock);
 
 	return 0;
 }
 EXPORT_SYMBOL_GPL(q6routing_stream_open);
-
-static struct session_data *get_session_from_id(struct msm_routing_data *data,
-						int fedai_id)
-{
-	int i;
-
-	for (i = 0; i < MAX_SESSIONS; i++) {
-		if (fedai_id == data->sessions[i].fedai_id)
-			return &data->sessions[i];
-	}
-
-	return NULL;
-}
 
 /**
  * q6routing_stream_close() - Deregister a stream
@@ -449,10 +444,11 @@ void q6routing_stream_close(int fedai_id, int stream_type)
 	struct session_data *session;
 	int idx;
 
-	session = get_session_from_id(routing_data, fedai_id);
+	session = get_session_from_id(fedai_id, stream_type);
 	if (!session)
 		return;
 
+	guard(mutex)(&routing_data->lock);
 	for_each_set_bit(idx, &session->copp_map, MAX_COPPS_PER_PORT) {
 		if (session->copps[idx]) {
 			q6adm_close(routing_data->dev, session->copps[idx]);
@@ -460,7 +456,6 @@ void q6routing_stream_close(int fedai_id, int stream_type)
 		}
 	}
 
-	session->fedai_id = -1;
 	session->copp_map = 0;
 }
 EXPORT_SYMBOL_GPL(q6routing_stream_close);
@@ -711,28 +706,28 @@ static const struct snd_kcontrol_new rx_codec_dma_rx_7_mixer_controls[] = {
 
 
 static const struct snd_kcontrol_new mmul1_mixer_controls[] = {
-	Q6ROUTING_TX_MIXERS(MSM_FRONTEND_DAI_MULTIMEDIA1) };
+	Q6ROUTING_TX_MIXERS(MAX_SESSIONS + MSM_FRONTEND_DAI_MULTIMEDIA1) };
 
 static const struct snd_kcontrol_new mmul2_mixer_controls[] = {
-	Q6ROUTING_TX_MIXERS(MSM_FRONTEND_DAI_MULTIMEDIA2) };
+	Q6ROUTING_TX_MIXERS(MAX_SESSIONS + MSM_FRONTEND_DAI_MULTIMEDIA2) };
 
 static const struct snd_kcontrol_new mmul3_mixer_controls[] = {
-	Q6ROUTING_TX_MIXERS(MSM_FRONTEND_DAI_MULTIMEDIA3) };
+	Q6ROUTING_TX_MIXERS(MAX_SESSIONS + MSM_FRONTEND_DAI_MULTIMEDIA3) };
 
 static const struct snd_kcontrol_new mmul4_mixer_controls[] = {
-	Q6ROUTING_TX_MIXERS(MSM_FRONTEND_DAI_MULTIMEDIA4) };
+	Q6ROUTING_TX_MIXERS(MAX_SESSIONS + MSM_FRONTEND_DAI_MULTIMEDIA4) };
 
 static const struct snd_kcontrol_new mmul5_mixer_controls[] = {
-	Q6ROUTING_TX_MIXERS(MSM_FRONTEND_DAI_MULTIMEDIA5) };
+	Q6ROUTING_TX_MIXERS(MAX_SESSIONS + MSM_FRONTEND_DAI_MULTIMEDIA5) };
 
 static const struct snd_kcontrol_new mmul6_mixer_controls[] = {
-	Q6ROUTING_TX_MIXERS(MSM_FRONTEND_DAI_MULTIMEDIA6) };
+	Q6ROUTING_TX_MIXERS(MAX_SESSIONS + MSM_FRONTEND_DAI_MULTIMEDIA6) };
 
 static const struct snd_kcontrol_new mmul7_mixer_controls[] = {
-	Q6ROUTING_TX_MIXERS(MSM_FRONTEND_DAI_MULTIMEDIA7) };
+	Q6ROUTING_TX_MIXERS(MAX_SESSIONS + MSM_FRONTEND_DAI_MULTIMEDIA7) };
 
 static const struct snd_kcontrol_new mmul8_mixer_controls[] = {
-	Q6ROUTING_TX_MIXERS(MSM_FRONTEND_DAI_MULTIMEDIA8) };
+	Q6ROUTING_TX_MIXERS(MAX_SESSIONS + MSM_FRONTEND_DAI_MULTIMEDIA8) };
 
 static const struct snd_soc_dapm_widget msm_qdsp6_widgets[] = {
 	/* Mixer definitions */
@@ -1095,10 +1090,8 @@ static int msm_routing_probe(struct snd_soc_component *c)
 {
 	int i;
 
-	for (i = 0; i < MAX_SESSIONS; i++) {
+	for (i = 0; i < ARRAY_SIZE(routing_data->sessions); i++)
 		routing_data->sessions[i].port_id = -1;
-		routing_data->sessions[i].fedai_id = -1;
-	}
 
 	return 0;
 }

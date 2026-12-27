@@ -26,6 +26,7 @@ struct a540_kgsl {
 	struct a5xx_gpu *gpu;
 	struct pid *owner;
 	struct mm_struct *mm;
+	bool raw;
 	struct drm_gem_object *store_bo;
 	struct kgsl_devmemstore *store;
 	u64 store_iova;
@@ -149,10 +150,11 @@ static int kgsl_open(struct inode *inode, struct file *file)
 	struct drm_file *client;
 	struct msm_context *ctx;
 	struct a540_kgsl *kgsl;
+	bool raw = capable(CAP_SYS_RAWIO);
 	int ret;
 
-	/* Private TTBR0 alone does not validate raw command streams. */
-	if (!capable(CAP_SYS_RAWIO))
+	/* Only admit node-authorized, non-raw clients with private TTBR0. */
+	if (!raw && !IS_ENABLED(CONFIG_DRM_MSM_A540_PRIVATE_VM))
 		return -EPERM;
 	if (drm_dev_is_unplugged(dev))
 		return -ENODEV;
@@ -194,6 +196,7 @@ static int kgsl_open(struct inode *inode, struct file *file)
 		goto err;
 	}
 	xa_init_flags(&kgsl->objects, XA_FLAGS_ALLOC1);
+	kgsl->raw = raw;
 	kgsl->owner = get_pid(task_tgid(current));
 	kgsl->mm = current->mm;
 	mmgrab(kgsl->mm);
@@ -214,7 +217,26 @@ err:
 static bool client_allowed(struct a540_kgsl *kgsl)
 {
 	return kgsl->owner == task_tgid(current) && kgsl->mm == current->mm &&
-		capable(CAP_SYS_RAWIO);
+		(!kgsl->raw || capable(CAP_SYS_RAWIO));
+}
+
+/* Keep new ioctls privileged until their effects have been reviewed. */
+static bool nonraw_ioctl(unsigned int cmd)
+{
+	switch (cmd) {
+	case IOCTL_KGSL_DEVICE_GETPROPERTY:
+	case IOCTL_KGSL_DRAWCTXT_CREATE:
+	case IOCTL_KGSL_DRAWCTXT_DESTROY:
+	case IOCTL_KGSL_GPUOBJ_ALLOC:
+	case IOCTL_KGSL_GPUMEM_ALLOC_ID:
+	case IOCTL_KGSL_GPUMEM_FREE_ID:
+	case IOCTL_KGSL_GPUOBJ_IMPORT:
+	case IOCTL_KGSL_GPUOBJ_INFO:
+	case IOCTL_KGSL_GPUOBJ_FREE:
+		return true;
+	default:
+		return false;
+	}
 }
 
 static int kgsl_map(struct file *file, struct vm_area_struct *vma)
@@ -793,7 +815,7 @@ static long a540_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	u64 addr;
 	int ret;
 
-	if (!client_allowed(ctx->kgsl))
+	if (!client_allowed(ctx->kgsl) || (!ctx->kgsl->raw && !nonraw_ioctl(cmd)))
 		return -EPERM;
 	if (drm_dev_is_unplugged(dev))
 		return -ENODEV;
