@@ -75,7 +75,23 @@ struct msm_load_state {
 
 extern bool stall_on_fault;
 
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+void monterey_mdss_register(struct drm_device *dev);
+void monterey_mdss_unregister(struct drm_device *dev);
+void monterey_mdss_put(struct dma_fence *fence);
+struct drm_framebuffer *monterey_mdss_fb(struct drm_device *dev,
+					    struct drm_mode_fb_cmd2 *cmd,
+					    struct drm_gem_object *bo,
+					    struct dma_fence *release);
+#else
+static inline void monterey_mdss_register(struct drm_device *dev) {}
+static inline void monterey_mdss_unregister(struct drm_device *dev) {}
+#endif
+
 struct msm_drm_private {
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	struct fb_info *mdss_fb;
+#endif
 
 	struct drm_device *dev;
 

@@ -138,6 +138,7 @@ msm-$(CONFIG_DRM_MSM_KMS) += \
 	msm_fb.o \
 	msm_kms.o \
 
+msm-$(CONFIG_DRM_MSM_MONTEREY_MDSS) += monterey_mdss.o
 msm-$(CONFIG_DRM_MSM_KMS_FBDEV) += msm_fbdev.o
 
 msm-display-$(CONFIG_DRM_MSM_DP)+= dp/dp_aux.o \

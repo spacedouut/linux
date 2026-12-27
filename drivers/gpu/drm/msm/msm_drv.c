@@ -96,6 +96,8 @@ static int msm_drm_uninit(struct device *dev, const struct component_ops *gpu_op
 	struct msm_drm_private *priv = platform_get_drvdata(pdev);
 	struct drm_device *ddev = priv->dev;
 
+	monterey_mdss_unregister(ddev);
+
 	/*
 	 * Shutdown the hw if we're far enough along where things might be on.
 	 * If we run this too early, we'll end up panicking in any variety of
@@ -200,8 +202,10 @@ static int msm_drm_init(struct device *dev, const struct drm_driver *drv,
 	if (ret)
 		goto err_msm_uninit;
 
-	if (priv->kms_init)
+	if (priv->kms_init) {
 		msm_drm_kms_post_init(dev);
+		monterey_mdss_register(ddev);
+	}
 
 	msm_gem_thp_init(ddev);
 

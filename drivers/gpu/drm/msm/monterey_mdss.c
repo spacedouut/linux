@@ -1,0 +1,598 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Quest 1 SteamOS two-eye scanout on the bonded Lightman DRM connector. */
+#include <linux/dma-buf.h>
+#include <linux/fb.h>
+#include <linux/file.h>
+#include <linux/sync_file.h>
+
+#include <drm/drm_atomic_uapi.h>
+#include <drm/drm_blend.h>
+#include <drm/drm_drv.h>
+#include <drm/drm_fourcc.h>
+#include <drm/drm_framebuffer.h>
+#include <drm/drm_vblank.h>
+#include <drm/drm_vblank_work.h>
+
+#include "../drm_internal.h"
+#include "msm_drv.h"
+#include "msm_gem.h"
+#include "monterey_mdss.h"
+
+#define EYE_WIDTH 1440
+#define EYE_HEIGHT 1600
+
+struct mdss_display {
+	struct mutex lock; /* Also covers sysfs blank outside info->lock. */
+	struct drm_connector *connector;
+	struct drm_display_mode mode;
+	struct drm_crtc *crtc;
+	struct drm_plane *plane[2];
+	struct fb_info *info;
+	struct drm_vblank_work work;
+	atomic64_t timestamp;
+	unsigned int users;
+	bool vsync;
+	bool active;
+	bool dead;
+};
+
+struct mdss_fence {
+	struct dma_fence base;
+	spinlock_t lock;
+	atomic_t pending;
+};
+
+static const char *mdss_name(struct dma_fence *fence)
+{
+	return "monterey-mdss";
+}
+
+static const struct dma_fence_ops mdss_fence_ops = {
+	.get_driver_name = mdss_name,
+	.get_timeline_name = mdss_name,
+};
+
+static struct dma_fence *mdss_fence_create(int pending)
+{
+	struct mdss_fence *f = kzalloc_obj(*f);
+
+	if (!f)
+		return NULL;
+	spin_lock_init(&f->lock);
+	atomic_set(&f->pending, pending);
+	dma_fence_init(&f->base, &mdss_fence_ops, &f->lock, dma_fence_context_alloc(1), 1);
+	return &f->base;
+}
+
+/* Either KMS or a later legacy commit can replace one or both eyes. */
+void monterey_mdss_put(struct dma_fence *fence)
+{
+	struct mdss_fence *f = container_of(fence, struct mdss_fence, base);
+
+	if (atomic_dec_and_test(&f->pending))
+		dma_fence_signal(fence);
+	dma_fence_put(fence);
+}
+
+static struct file *mdss_sync_file(struct dma_fence *fence)
+{
+	struct sync_file *sync = sync_file_create(fence);
+
+	return sync ? sync->file : ERR_PTR(-ENOMEM);
+}
+
+static int mdss_validate(const struct mdss_layer *l, int eye)
+{
+	const struct mdss_buffer *b = &l->buffer;
+
+	if (l->pipe_ndx != (64 << eye) || l->alpha != 255 || l->z_order ||
+	    l->horz_deci || l->vert_deci || l->transp_mask || l->pp_info ||
+	    l->scale || l->rect_num || l->blend_op != BLEND_OP_OPAQUE ||
+	    l->color_space != MDP_CSC_ITU_R_709 || b->fence != -1 ||
+	    l->src.y || l->src.w != EYE_WIDTH || l->src.h != EYE_HEIGHT ||
+	    l->dst.x != eye * EYE_WIDTH || l->dst.y || l->dst.w != EYE_WIDTH ||
+	    l->dst.h != EYE_HEIGHT || b->height != EYE_HEIGHT ||
+	    b->width < EYE_WIDTH || b->width > 4096 ||
+	    l->src.x > b->width - EYE_WIDTH || b->planes[0].offset)
+		return -EINVAL;
+
+	if (l->flags == MDP_LAYER_SOLID_FILL)
+		return b->plane_count || b->format != MDP_RGBA_8888 ? -EINVAL : 0;
+
+	if (l->flags || b->plane_count != 1 || b->planes[0].stride != b->width * 4)
+		return -EINVAL;
+
+	switch (b->format) {
+	case MDP_RGBA_8888:
+	case MDP_BGRA_8888:
+		return 0;
+	case MDP_RGBA_8888_UBWC:
+		return IS_ALIGNED(b->width, 64) ? 0 : -EINVAL;
+	default:
+		return -EINVAL;
+	}
+}
+
+static struct drm_gem_object *mdss_solid(struct drm_device *dev, size_t size, u32 color)
+{
+	struct drm_gem_object *bo;
+	void *vaddr;
+
+	bo = msm_gem_new(dev, size, MSM_BO_SCANOUT | MSM_BO_WC);
+	if (IS_ERR(bo))
+		return bo;
+	vaddr = msm_gem_get_vaddr(bo);
+	if (IS_ERR(vaddr)) {
+		drm_gem_object_put(bo);
+		return ERR_CAST(vaddr);
+	}
+	memset32(vaddr, color, size / 4);
+	msm_gem_put_vaddr(bo);
+	return bo;
+}
+
+static struct drm_framebuffer *mdss_import(struct drm_device *dev,
+					   const struct mdss_layer *l,
+					   struct dma_fence *release)
+{
+	const struct mdss_buffer *b = &l->buffer;
+	struct drm_mode_fb_cmd2 cmd = {
+		.width = b->width,
+		.height = EYE_HEIGHT,
+		.pitches = { b->width * 4 },
+		.pixel_format = DRM_FORMAT_XBGR8888,
+	};
+	struct drm_framebuffer *fb;
+	struct drm_gem_object *bo;
+	struct dma_buf *buf;
+	size_t size = cmd.pitches[0] * cmd.height;
+
+	if (l->flags == MDP_LAYER_SOLID_FILL) {
+		cmd.pixel_format = DRM_FORMAT_XRGB8888;
+		bo = mdss_solid(dev, size, l->bg_color);
+	} else {
+		if (b->format == MDP_BGRA_8888)
+			cmd.pixel_format = DRM_FORMAT_XRGB8888;
+		if (b->format == MDP_RGBA_8888_UBWC) {
+			/* dpu_formats.c: RGB metadata precedes the bitstream. */
+			size = ALIGN(size, SZ_4K) +
+			       ALIGN(ALIGN(DIV_ROUND_UP(b->width, 16), 64) *
+				     ALIGN(DIV_ROUND_UP(EYE_HEIGHT, 4), 16), SZ_4K);
+			cmd.modifier[0] = DRM_FORMAT_MOD_QCOM_COMPRESSED;
+			cmd.flags = DRM_MODE_FB_MODIFIERS;
+		}
+		buf = dma_buf_get(b->planes[0].fd);
+		if (IS_ERR(buf))
+			return ERR_CAST(buf);
+		if (buf->size < size) {
+			dma_buf_put(buf);
+			return ERR_PTR(-EINVAL);
+		}
+		bo = msm_gem_prime_import(dev, buf);
+		dma_buf_put(buf);
+	}
+	if (IS_ERR(bo))
+		return ERR_CAST(bo);
+	fb = monterey_mdss_fb(dev, &cmd, bo, release);
+	if (IS_ERR(fb))
+		drm_gem_object_put(bo);
+	return fb;
+}
+
+static int mdss_modeset(struct mdss_display *d, struct drm_atomic_commit *state,
+			struct drm_framebuffer **fb, const struct mdss_layer *layers)
+{
+	struct drm_connector_state *conn;
+	struct drm_crtc_state *cs;
+	struct drm_plane_state *ps;
+	int i, ret;
+
+	cs = drm_atomic_get_crtc_state(state, d->crtc);
+	if (IS_ERR(cs))
+		return PTR_ERR(cs);
+	conn = drm_atomic_get_connector_state(state, d->connector);
+	if (IS_ERR(conn))
+		return PTR_ERR(conn);
+	ret = drm_atomic_set_crtc_for_connector(conn, fb ? d->crtc : NULL);
+	if (ret)
+		return ret;
+	ret = drm_atomic_set_mode_for_crtc(cs, fb ? &d->mode : NULL);
+	if (ret)
+		return ret;
+	cs->active = !!fb;
+
+	for (i = 0; i < 2; i++) {
+		ps = drm_atomic_get_plane_state(state, d->plane[i]);
+		if (IS_ERR(ps))
+			return PTR_ERR(ps);
+		ret = drm_atomic_set_crtc_for_plane(ps, fb ? d->crtc : NULL);
+		if (ret)
+			return ret;
+		drm_atomic_set_fb_for_plane(ps, fb ? fb[i] : NULL);
+		if (!fb)
+			continue;
+		if (!drm_plane_has_format(d->plane[i], fb[i]->format->format,
+					  fb[i]->modifier))
+			return -EINVAL;
+		ps->src_x = layers[i].src.x << 16;
+		ps->src_y = 0;
+		ps->src_w = EYE_WIDTH << 16;
+		ps->src_h = EYE_HEIGHT << 16;
+		/* Meta swaps mixers. DRM columns 0..1439 drive the left lens. */
+		ps->crtc_x = (1 - i) * EYE_WIDTH;
+		ps->crtc_y = 0;
+		ps->crtc_w = EYE_WIDTH;
+		ps->crtc_h = EYE_HEIGHT;
+		ps->rotation = DRM_MODE_ROTATE_0;
+		ps->alpha = DRM_BLEND_ALPHA_OPAQUE;
+		ps->zpos = i;
+	}
+	return drm_atomic_commit(state);
+}
+
+static int mdss_present(struct mdss_display *d, struct drm_framebuffer **fb,
+			const struct mdss_layer *layers)
+{
+	struct drm_device *dev = d->crtc->dev;
+	struct drm_modeset_acquire_ctx ctx;
+	struct drm_atomic_commit *state;
+	int ret;
+
+	if (!drm_master_internal_acquire(dev))
+		return -EBUSY;
+
+	DRM_MODESET_LOCK_ALL_BEGIN(dev, ctx, 0, ret);
+	state = drm_atomic_commit_alloc(dev);
+	if (state) {
+		state->acquire_ctx = &ctx;
+		ret = mdss_modeset(d, state, fb, layers);
+		drm_atomic_commit_put(state);
+	} else {
+		ret = -ENOMEM;
+	}
+	DRM_MODESET_LOCK_ALL_END(dev, ctx, ret);
+	drm_master_internal_release(dev);
+	if (!ret)
+		d->active = !!fb;
+	return ret;
+}
+
+static int mdss_submit(struct mdss_display *d, struct mdss_layer *layers,
+		       struct dma_fence *release)
+{
+	struct drm_framebuffer *fb[2];
+	int i, ret;
+
+	for (i = 0; i < 2; i++) {
+		fb[i] = mdss_import(d->crtc->dev, &layers[i], release);
+		if (IS_ERR(fb[i])) {
+			ret = PTR_ERR(fb[i]);
+			goto out;
+		}
+	}
+	ret = mdss_present(d, fb, layers);
+out:
+	while (i)
+		drm_framebuffer_put(fb[--i]);
+	return ret;
+}
+
+static int mdss_flip(struct mdss_display *d, struct mdss_commit __user *arg,
+		     struct mdss_layer *layers, struct dma_fence *release,
+		     struct dma_fence *retire)
+{
+	int ret;
+
+	if (!release || !retire)
+		return -ENOMEM;
+	FD_PREPARE(rel, O_CLOEXEC, mdss_sync_file(release));
+	if (rel.err)
+		return rel.err;
+	FD_PREPARE(done, O_CLOEXEC, mdss_sync_file(retire));
+	if (done.err)
+		return done.err;
+
+	/* Fault before changing scanout. Publish both fds only on success. */
+	if (put_user(fd_prepare_fd(rel), &arg->release_fence))
+		return -EFAULT;
+	if (put_user(fd_prepare_fd(done), &arg->retire_fence)) {
+		put_user(-1, &arg->release_fence);
+		return -EFAULT;
+	}
+	ret = mdss_submit(d, layers, release);
+	if (ret) {
+		put_user(-1, &arg->release_fence);
+		put_user(-1, &arg->retire_fence);
+		return ret;
+	}
+
+	/* Blocking MSM atomic commit has waited for the flip. */
+	dma_fence_signal(retire);
+	fd_publish(rel);
+	fd_publish(done);
+	return 0;
+}
+
+static int mdss_commit(struct mdss_display *d, struct mdss_commit __user *arg)
+{
+	struct mdss_layer layers[2], __user *user;
+	struct dma_fence *release, *retire;
+	struct mdss_commit c;
+	int i, ret;
+
+	/* Vendor padding differs with __LP64. Only read defined fields. */
+	if (copy_from_user(&c, arg, offsetof(struct mdss_commit, reserved)))
+		return -EFAULT;
+	if (c.version != MDP_COMMIT_VERSION_1_0 || c.count != 2 || c.flags ||
+	    c.output || c.scaler || c.scaler_count || c.brightness ||
+	    memchr_inv(c.roi, 0, sizeof(c.roi)))
+		return -EINVAL;
+	user = u64_to_user_ptr(c.layers);
+	if (copy_from_user(layers, user, sizeof(layers)))
+		return -EFAULT;
+	for (i = 0; i < 2; i++) {
+		ret = mdss_validate(&layers[i], i);
+		if (put_user(ret, &user[i].error_code))
+			return -EFAULT;
+		if (ret)
+			return ret;
+	}
+
+	release = mdss_fence_create(2);
+	retire = mdss_fence_create(1);
+	ret = mdss_flip(d, arg, layers, release, retire);
+	dma_fence_put(release);
+	dma_fence_put(retire);
+	return ret;
+}
+
+static ssize_t vsync_event_show(struct device *dev, struct device_attribute *attr,
+				char *buf)
+{
+	struct fb_info *info = dev_get_drvdata(dev);
+	struct mdss_display *d = info->par;
+
+	return sysfs_emit(buf, "VSYNC=%lld\n", atomic64_read(&d->timestamp));
+}
+static DEVICE_ATTR_RO(vsync_event);
+
+static void mdss_vblank(struct kthread_work *work)
+{
+	struct mdss_display *d = container_of(to_drm_vblank_work(work),
+					      struct mdss_display, work);
+	ktime_t timestamp;
+	u64 count;
+
+	count = drm_crtc_vblank_count_and_time(d->crtc, &timestamp);
+	atomic64_set(&d->timestamp, ktime_to_ns(timestamp));
+	sysfs_notify(&d->info->dev->kobj, NULL, "vsync_event");
+	drm_vblank_work_schedule(&d->work, count + 1, true);
+}
+
+static void mdss_vsync(struct mdss_display *d)
+{
+	if (d->vsync && d->active)
+		drm_vblank_work_schedule(&d->work, drm_crtc_vblank_count(d->crtc) + 1, true);
+	else
+		drm_vblank_work_cancel_sync(&d->work);
+}
+
+/* Opening fb0 never turns the panels on. */
+static int mdss_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
+{
+	struct mdss_display *d = info->par;
+	void __user *ptr = (void __user *)arg;
+	int on;
+
+	guard(mutex)(&d->lock);
+	if (d->dead)
+		return -ENODEV;
+	switch (cmd) {
+	case MSMFB_ATOMIC_COMMIT:
+		if (!d->active)
+			return -EPERM;
+		return mdss_commit(d, ptr);
+	case MSMFB_OVERLAY_VSYNC_CTRL:
+		if (get_user(on, (int __user *)ptr))
+			return -EFAULT;
+		d->vsync = !!on;
+		mdss_vsync(d);
+		return 0;
+	default:
+		return -ENOTTY;
+	}
+}
+
+static int mdss_set_blank(struct mdss_display *d, int blank)
+{
+	struct mdss_layer black[2] = {};
+	int ret, i;
+
+	if (d->dead)
+		return -ENODEV;
+	if (d->active == !blank)
+		return 0;
+	if (blank) {
+		drm_vblank_work_cancel_sync(&d->work);
+		ret = mdss_present(d, NULL, NULL);
+	} else {
+		for (i = 0; i < 2; i++) {
+			black[i].flags = MDP_LAYER_SOLID_FILL;
+			black[i].buffer.width = EYE_WIDTH;
+		}
+		ret = mdss_submit(d, black, NULL);
+	}
+	mdss_vsync(d);
+	return ret;
+}
+
+static int mdss_blank(int blank, struct fb_info *info)
+{
+	struct mdss_display *d = info->par;
+
+	guard(mutex)(&d->lock);
+	return mdss_set_blank(d, blank);
+}
+
+static int mdss_open(struct fb_info *info, int user)
+{
+	struct mdss_display *d = info->par;
+
+	guard(mutex)(&d->lock);
+	if (d->dead)
+		return -ENODEV;
+	d->users++;
+	return 0;
+}
+
+static int mdss_close(struct fb_info *info, int user)
+{
+	struct mdss_display *d = info->par;
+
+	guard(mutex)(&d->lock);
+	if (!--d->users && !d->dead) {
+		d->vsync = false;
+		mdss_vsync(d);
+		if (!mdss_set_blank(d, FB_BLANK_POWERDOWN))
+			info->blank = FB_BLANK_POWERDOWN;
+	}
+	return 0;
+}
+
+static ssize_t mdss_read(struct fb_info *info, char __user *buf, size_t n, loff_t *pos)
+{
+	return -EOPNOTSUPP;
+}
+
+static ssize_t mdss_write(struct fb_info *info, const char __user *buf, size_t n, loff_t *pos)
+{
+	return -EOPNOTSUPP;
+}
+
+static int mdss_mmap(struct fb_info *info, struct vm_area_struct *vma)
+{
+	return -ENODEV;
+}
+
+static const struct fb_ops mdss_ops = {
+	.owner = THIS_MODULE,
+	.fb_open = mdss_open,
+	.fb_release = mdss_close,
+	.fb_ioctl = mdss_ioctl,
+	.fb_blank = mdss_blank,
+	.fb_read = mdss_read,
+	.fb_write = mdss_write,
+	.fb_mmap = mdss_mmap,
+	.fb_destroy = framebuffer_release,
+};
+
+static bool mdss_find_display(struct drm_device *dev, struct mdss_display *d)
+{
+	struct drm_connector_list_iter iter;
+	struct drm_connector *connector;
+	struct drm_display_mode *mode;
+	struct drm_plane *plane;
+
+	if (dev->mode_config.num_crtc != 1)
+		return false;
+	d->crtc = drm_crtc_from_index(dev, 0);
+	d->plane[0] = d->crtc->primary;
+	drm_for_each_plane(plane, dev) {
+		if (plane->type == DRM_PLANE_TYPE_OVERLAY &&
+		    (plane->possible_crtcs & drm_crtc_mask(d->crtc))) {
+			d->plane[1] = plane;
+			break;
+		}
+	}
+	if (!d->plane[1])
+		return false;
+
+	guard(mutex)(&dev->mode_config.mutex);
+	drm_connector_list_iter_begin(dev, &iter);
+	drm_for_each_connector_iter(connector, &iter) {
+		if (connector->connector_type != DRM_MODE_CONNECTOR_DSI)
+			continue;
+		connector->funcs->fill_modes(connector, 2880, 1600);
+		list_for_each_entry(mode, &connector->modes, head) {
+			if (mode->hdisplay == 2880 && mode->vdisplay == 1600 &&
+			    drm_mode_vrefresh(mode) == 72) {
+				drm_mode_copy(&d->mode, mode);
+				drm_connector_get(connector);
+				d->connector = connector;
+				break;
+			}
+		}
+		break;
+	}
+	drm_connector_list_iter_end(&iter);
+	return !!d->connector;
+}
+
+void monterey_mdss_unregister(struct drm_device *dev)
+{
+	struct msm_drm_private *priv = dev->dev_private;
+	struct fb_info *info = priv->mdss_fb;
+	struct mdss_display *d;
+
+	if (!info)
+		return;
+	d = info->par;
+	mutex_lock(&d->lock);
+	d->dead = true;
+	drm_vblank_work_cancel_sync(&d->work);
+	mutex_unlock(&d->lock);
+	if (info->dev)
+		device_remove_file(info->dev, &dev_attr_vsync_event);
+	drm_connector_put(d->connector);
+	priv->mdss_fb = NULL;
+	unregister_framebuffer(info);
+}
+
+void monterey_mdss_register(struct drm_device *dev)
+{
+	struct msm_drm_private *priv = dev->dev_private;
+	struct mdss_display *d;
+	struct fb_info *info;
+	int ret;
+
+	if (!of_machine_is_compatible("oculus,monterey-pvt-b-sdc") &&
+	    !of_machine_is_compatible("oculus,monterey-pvt-sdc"))
+		return;
+	info = framebuffer_alloc(sizeof(*d), dev->dev);
+	if (!info)
+		return;
+	d = info->par;
+	if (!mdss_find_display(dev, d)) {
+		drm_err(dev, "Missing bonded Lightman display or overlay\n");
+		goto free;
+	}
+	mutex_init(&d->lock);
+	d->info = info;
+	d->dead = true;
+	drm_vblank_work_init(&d->work, d->crtc, mdss_vblank);
+	info->fbops = &mdss_ops;
+	strscpy(info->fix.id, "mdssfb");
+	info->fix.visual = FB_VISUAL_TRUECOLOR;
+	info->fix.line_length = 2880 * 4;
+	info->var.xres = info->var.xres_virtual = 2880;
+	info->var.yres = info->var.yres_virtual = 1600;
+	info->var.bits_per_pixel = 32;
+	ret = register_framebuffer(info);
+	if (ret) {
+		drm_connector_put(d->connector);
+		goto free;
+	}
+	priv->mdss_fb = info;
+	if (info->node || !info->dev ||
+	    device_create_file(info->dev, &dev_attr_vsync_event)) {
+		drm_err(dev, "Cannot register legacy fb0/vsync_event\n");
+		monterey_mdss_unregister(dev);
+		return;
+	}
+	mutex_lock(&d->lock);
+	d->dead = false;
+	mutex_unlock(&d->lock);
+	return;
+free:
+	framebuffer_release(info);
+}
