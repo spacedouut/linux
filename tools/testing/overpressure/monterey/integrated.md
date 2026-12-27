@@ -94,8 +94,10 @@ This mode rejects root and retained capabilities and checks that
 native MSM submission and inherited KGSL descriptors remain restricted.
 
 The probe submits eight alternating writes from two private KGSL opens
-using the same GPU virtual address. It checks both buffers after each
-fence, checks retired timestamps and pauses halfway to allow autosuspend.
+using the same GPU virtual address. It checks both buffers, fence status
+and retired timestamps after each write. Each queue must reject a dependency
+on its own next timestamp and accept its previous one. The probe pauses
+halfway to allow autosuspend.
 Check the kernel log for GPU faults and recovery. A pass demonstrates
 these operations for a trusted client. It does not establish protection
 against arbitrary indirect buffers or prove Vulkan presentation.

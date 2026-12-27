@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <linux/capability.h>
+#include <linux/sync_file.h>
 #include <poll.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -208,6 +209,12 @@ static void client_write(struct client *c, uint32_t value)
 	struct kgsl_cmdstream_readtimestamp_ctxtid read_ts = {
 		.context_id = c->ctx, .type = KGSL_TIMESTAMP_RETIRED,
 	};
+	struct kgsl_cmd_syncpoint_timestamp ts = { .context_id = c->ctx };
+	struct kgsl_command_syncpoint sync = {
+		.type = KGSL_CMD_SYNCPOINT_TYPE_TIMESTAMP,
+		.priv = (uintptr_t)&ts, .size = sizeof(ts),
+	};
+	struct sync_file_info info = {};
 	struct pollfd pfd = { .fd = -1, .events = POLLIN };
 	uint64_t target = c->addr + 2048;
 
@@ -221,6 +228,14 @@ static void client_write(struct client *c, uint32_t value)
 		ib.size = 4100;
 		CHECK(ioctl(c->fd, IOCTL_KGSL_GPU_COMMAND, &cmd) == -1 && errno == EINVAL);
 		ib.size = 16;
+	} else {
+		cmd.synclist = (uintptr_t)&sync;
+		cmd.syncsize = sizeof(sync);
+		cmd.numsyncs = 1;
+		/* The next timestamp cannot be a dependency of this job. */
+		ts.timestamp = event.timestamp;
+		CHECK(ioctl(c->fd, IOCTL_KGSL_GPU_COMMAND, &cmd) == -1 && errno == EINVAL);
+		ts.timestamp = c->timestamp;
 	}
 	event.priv = &pfd.fd;
 	event.len = sizeof(pfd.fd);
@@ -228,6 +243,7 @@ static void client_write(struct client *c, uint32_t value)
 	CHECK(!ioctl(c->fd, IOCTL_KGSL_GPU_COMMAND, &cmd));
 	CHECK(cmd.timestamp == event.timestamp);
 	CHECK(poll(&pfd, 1, 3000) == 1 && pfd.revents == POLLIN);
+	CHECK(!ioctl(pfd.fd, SYNC_IOC_FILE_INFO, &info) && info.status == 1);
 	CHECK(!close(pfd.fd));
 	CHECK(!ioctl(c->fd, IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID, &wait));
 	CHECK(!ioctl(c->fd, IOCTL_KGSL_CMDSTREAM_READTIMESTAMP_CTXTID, &read_ts));
