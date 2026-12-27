@@ -31,12 +31,18 @@
 #define CM_TDM1			CM_REG(0x3b)
 #define CM_TDM2			CM_REG(0x40)
 #define CM_POWER		CM_REG(0x61)
+#define CM_PWR_I2S1		BIT(15)
+#define CM_PWR_I2S2		BIT(14)
+#define CM_PWR_DAC2		BIT(11)
 #define CM_DSP_START		CM_REG(0x65)
 #define CM_DSP_STATUS		CM_REG(0x66)
 #define CM_I2S1			CM_REG(0x70)
 #define CM_I2S2			CM_REG(0x71)
 #define CM_ASRC3		CM_REG(0x85)
 #define CM_ASRC5		CM_REG(0x87)
+#define CM_AIF1_INPUT		0x4042
+#define CM_AIF1_ASRC3		0x1011
+#define CM_AIF1_ASRC5		0x2100
 #define CM_CLEAR		0x5ffc0000
 #define CM_VERSION		0x5ffc001c
 #define CM_EQ			0x5ffc0020
@@ -245,7 +251,11 @@ static int cm_check_headphones(struct cm7104 *cm)
 		{ CM_DSP_MIX, 0x0088, 0 },
 		{ CM_DAC_MIX, 0x2020, 0 },
 		{ CM_SPK_GAIN, 0x8080, 0x8080 },
-		{ CM_POWER, BIT(14), 0 },
+		{ CM_POWER, CM_PWR_I2S1 | CM_PWR_I2S2 | CM_PWR_DAC2,
+		  CM_PWR_I2S1 | CM_PWR_DAC2 },
+		{ CM_INPUT_MIX, 0xc0c3, CM_AIF1_INPUT },
+		{ CM_ASRC3, 0xffff, CM_AIF1_ASRC3 },
+		{ CM_ASRC5, 0xffff, CM_AIF1_ASRC5 },
 		{ }
 	};
 	unsigned int i;
@@ -284,7 +294,7 @@ static int cm_output(struct cm7104 *cm, enum cm7104_output output)
 	ret = cm_update(cm, CM_SPK_GAIN, 0x8080, speaker ? 0 : 0x8080);
 	if (ret)
 		return ret;
-	ret = cm_update(cm, CM_POWER, BIT(14), speaker ? BIT(14) : 0);
+	ret = cm_update(cm, CM_POWER, CM_PWR_I2S2, speaker ? CM_PWR_I2S2 : 0);
 	if (ret)
 		return ret;
 	ret = cm_update(cm, CM_LINE_OUT, 0xa000, hp ? 0 : 0xa000);
@@ -347,8 +357,9 @@ static int cm_boot(struct cm7104 *cm)
 		/* The internal amplifier interface is always 24-bit. */
 		{ CM_I2S2, 0x000c, 8 }, { CM_TDM2, 0x0300, 0x0300 },
 		/* Select AIF1 playback while the DSP and DAC mixers are muted. */
-		{ CM_INPUT_MIX, 0xc0c3, 0x4042 },
-		{ CM_ASRC3, 0xffff, 0x1011 }, { CM_ASRC5, 0xffff, 0x2100 },
+		{ CM_INPUT_MIX, 0xc0c3, CM_AIF1_INPUT },
+		{ CM_ASRC3, 0xffff, CM_AIF1_ASRC3 },
+		{ CM_ASRC5, 0xffff, CM_AIF1_ASRC5 },
 		/* Start at minimum gain with capture and both outputs muted. */
 		{ CM_SPK_GAIN, 0xfefe, 0x8080 }, { CM_HP_GAIN, 0xfefe, 0 },
 		{ CM_MIC_GAIN, 0xfefe, 0x8080 },
