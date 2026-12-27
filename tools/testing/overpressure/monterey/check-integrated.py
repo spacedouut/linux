@@ -154,7 +154,7 @@ def check_resources(tree):
                 resolve(prop.as_uint32())
 
 
-def check_dt(tree, meta, parser, usb3=False):
+def check_dt(tree, meta, parser, usb3=False, gpu_calibration=None):
     def prop(path, key):
         node = tree.path_offset(path)
         require(active(tree, node), f"{path} disabled")
@@ -277,6 +277,26 @@ def check_dt(tree, meta, parser, usb3=False):
     link(gpu, "operating-points-v2", table)
     opp = table + "/opp-257000000"
     rail = SOC + "spmi@800f000/pmic@5/regulators/s1"
+    if gpu_calibration:
+        # Recompute from the verified private capture, never from the generated DTSI.
+        helper = runpy.run_path(str(HERE / "a540_opp.py"))
+        rows = helper["levels"](meta, gpu_calibration)
+        link(gpu, "vdd-supply", rail)
+        link(gpu, "qcom,gfx-mem-acc-syscon", SOC + "syscon@1fc0000")
+        cells(gpu, "#cooling-cells", [2])
+        require(prop(rail, "regulator-always-on") == b"", "missing GFX hold")
+        cells(rail, "regulator-enable-ramp-delay", [500])
+        cells(rail, "regulator-min-microvolt", [rows[0][2]])
+        cells(rail, "regulator-max-microvolt", [rows[-1][2]])
+        require(len(list(walk(tree, tree.path_offset(table)))) == len(rows) + 1,
+                "wrong calibrated A540 OPP count")
+        for rate, level, uv in rows:
+            node = table + "/" + helper["opp_name"](rate)
+            require(prop(node, "opp-hz").as_uint64() == rate, "incorrect A540 PLL rate")
+            cells(node, "opp-level", [level])
+            cells(node, "opp-supported-hw", [0xff])
+            cells(node, "opp-microvolt", [uv])
+        return
     require(prop(opp, "opp-hz").as_uint64() == 257000024
             and len(list(walk(tree, tree.path_offset(table)))) == 2,
             "expected only the calibrated bring-up OPP")
@@ -296,7 +316,11 @@ def main():
     parser.add_argument("--dtb", type=Path)
     parser.add_argument("--usb3", action="store_true", help="require the optional Type-C tree")
     parser.add_argument("--reference", type=Path, help="4.4 vs1-pvt-b-sdc.dtb")
+    parser.add_argument("--gpu-calibration", type=Path,
+                        help="private evidence JSON for the separate seven-level GPU test")
     args = parser.parse_args()
+    if args.gpu_calibration and not (args.config and args.dtb and args.reference):
+        parser.error("GPU calibration requires the resolved config, DTB and live reference")
     if args.usb3 and not args.dtb:
         parser.error("--usb3 requires a DTB")
     if not (args.config or args.dtb) or bool(args.dtb) != bool(args.reference):
@@ -304,14 +328,19 @@ def main():
     try:
         if args.config:
             check_config(args.fragment, args.config)
+            if args.gpu_calibration:
+                actual = config(args.config)
+                for key in ("PM", "PM_OPP", "DEVFREQ_THERMAL", "DEVFREQ_GOV_SIMPLE_ONDEMAND",
+                            "QCOM_TSENS", "REGULATOR_QCOM_SPMI", "THERMAL_DEFAULT_GOV_STEP_WISE"):
+                    require(actual.get(key) == "y", f"missing CONFIG_{key}")
         if args.dtb:
             check_dt(libfdt.Fdt(args.dtb.read_bytes()), libfdt.Fdt(args.reference.read_bytes()),
-                     parser, args.usb3)
+                     parser, args.usb3, args.gpu_calibration)
             options = ["--usb3"] if args.usb3 else []
             subprocess.run([sys.executable, HERE / "check-cooling.py", *options,
                             args.reference, args.dtb], check=True)
             print(f"{args.dtb.name}: integrated Quest A resources passed")
-    except (ValueError, OSError, libfdt.FdtException, subprocess.CalledProcessError) as exc:
+    except (ValueError, KeyError, TypeError, OSError, libfdt.FdtException, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 
 
