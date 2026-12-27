@@ -774,6 +774,12 @@ static void ispif_set_intf_cmd(struct ispif_device *ispif, u8 cmd,
 {
 	u32 *val;
 
+	/* Do not replay a sibling's start or stop when changing one RDI. */
+	if (ispif->camss->res->version == CAMSS_8998) {
+		ispif->intf_cmd[vfe].cmd_0 = CMD_ALL_NO_CHANGE;
+		ispif->intf_cmd[vfe].cmd_1 = CMD_ALL_NO_CHANGE;
+	}
+
 	if (intf == RDI2) {
 		val = &ispif->intf_cmd[vfe].cmd_1;
 		*val &= ~(0x3 << (vc * 2 + 8));
@@ -816,6 +822,8 @@ static int ispif_set_stream(struct v4l2_subdev *sd, int enable)
 		if (!media_pad_remote_pad_first(&line->pads[MSM_ISPIF_PAD_SINK]))
 			return -ENOLINK;
 
+		line->idle = false;
+
 		/* Config */
 
 		mutex_lock(&ispif->config_lock);
@@ -850,6 +858,8 @@ static int ispif_set_stream(struct v4l2_subdev *sd, int enable)
 		ret = ispif_wait_for_stop(ispif, intf, vfe);
 		if (ret < 0)
 			return ret;
+
+		line->idle = true;
 
 		mutex_lock(&ispif->config_lock);
 		if (camss->res->version == CAMSS_8x96 ||

@@ -40,6 +40,7 @@ struct ispif_line {
 	u8 csid_id;
 	u8 vfe_id;
 	enum ispif_intf interface;
+	bool idle;
 	struct v4l2_subdev subdev;
 	struct media_pad pads[MSM_ISPIF_PADS_NUM];
 	struct v4l2_mbus_framefmt fmt[MSM_ISPIF_PADS_NUM];

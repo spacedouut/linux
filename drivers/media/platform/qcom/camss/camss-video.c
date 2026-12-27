@@ -436,8 +436,12 @@ static int camss_8998_stream(struct camss_video *video, bool enable)
 	for (i = 0; i < n; i++) {
 		int err = camss_8998_stage(camss, path[i], false);
 
-		if (!i && n >= 2)
-			video->ispif_idle = !err;
+		if (!i && n >= 2) {
+			struct ispif_line *line = v4l2_get_subdevdata(path[i]);
+
+			/* V4L2 turns s_stream(false) failures into success. */
+			video->ispif_idle = !err && line->idle;
+		}
 		if (err)
 			dev_warn(camss->dev, "Failed to stop %s: %d\n", path[i]->name, err);
 	}
