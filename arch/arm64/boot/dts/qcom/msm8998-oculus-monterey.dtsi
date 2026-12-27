@@ -192,6 +192,16 @@
 	status = "disabled";
 };
 
+&tlmm {
+	/* With no DSI host, hold both inherited panels in reset at TLMM probe. */
+	panel-reset-hog {
+		gpio-hog;
+		gpios = <8 GPIO_ACTIVE_LOW>, <9 GPIO_ACTIVE_LOW>;
+		output-high; /* Assert both active-low resets. */
+		line-name = "panel-reset";
+	};
+};
+
 &usb3 {
 	qcom,select-utmi-as-pipe-clk;
 	status = "okay";
