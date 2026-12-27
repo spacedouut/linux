@@ -38,6 +38,13 @@ Keep the staging directory and any trusted per-unit SHA-256 inventory private.
 Use `sha256sum` format with paths relative to the staging directory. Store the
 manifest outside that directory. Omit `--manifest` for a structural check only.
 
+For wear detection stage the same unit's four factory files at the firmware
+root. Keep `PROX_PS_CAL_VERSION`, `PROX_PS_CANC`, `PROX_PS_THDL` and
+`PROX_PS_THDH` byte-for-byte and include them in the inventory. The checker
+accepts an omitted set for isolated tests and rejects incomplete sets or
+values the SyncBoss driver cannot use. A valid set alone cannot prove that
+the MCU received the calibration or detected a wear transition.
+
 ```bash
 python3 "$t/check-firmware.py" "$firmware" --early --manifest "$early_manifest"
 python3 "$t/check-firmware.py" "$firmware" --wireless "$wireless" --manifest "$early_manifest"
