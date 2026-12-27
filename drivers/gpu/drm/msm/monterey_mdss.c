@@ -33,12 +33,13 @@ struct mdss_display {
 	struct drm_vblank_work work;
 	atomic64_t timestamp;
 	unsigned int users;
-	bool vsync;
+	bool notify_vsync;
 	struct backlight_device *bl;
 	struct led_classdev led;
 	struct work_struct brightness_work;
 	atomic_t request;
 	struct monterey_pcc pcc;
+	bool attrs_registered;
 	bool led_registered;
 	bool have_pcc;
 	bool dead;
@@ -98,6 +99,8 @@ static void mdss_revoke(struct mdss_display *d)
 	if (atomic_xchg(&d->request, MDSS_OFF) == MDSS_OFF)
 		return;
 	drm_vblank_work_cancel_sync(&d->work);
+	atomic64_set(&d->timestamp, 0);
+	sysfs_notify(&d->info->dev->kobj, NULL, "show_blank_event");
 	if (backlight_device_set_brightness(d->bl, 0))
 		drm_err(d->crtc->dev, "Lightman blank write failed\n");
 }
@@ -306,6 +309,17 @@ static int mdss_modeset(struct mdss_display *d, struct drm_atomic_commit *state,
 	return drm_atomic_commit(state);
 }
 
+static int mdss_queue_vblank(struct mdss_display *d, u64 count)
+{
+	int ret = drm_vblank_work_schedule(&d->work, count + 1, true);
+
+	if (ret < 0) {
+		atomic64_set(&d->timestamp, 0);
+		drm_err_ratelimited(d->crtc->dev, "Cannot arm legacy vblank: %d\n", ret);
+	}
+	return min(ret, 0);
+}
+
 static int mdss_present(struct mdss_display *d, struct drm_framebuffer **fb,
 			const struct mdss_layer *layers, bool unblank)
 {
@@ -343,10 +357,12 @@ static int mdss_present(struct mdss_display *d, struct drm_framebuffer **fb,
 		ret = -ENOMEM;
 	}
 	DRM_MODESET_LOCK_ALL_END(dev, ctx, ret);
-	if (!ret && unblank)
+	/* An unsuccessful disable leaves the previous mode running. */
+	if ((!ret && unblank) || (ret && !fb)) {
 		atomic_set(&d->request, MDSS_IDLE);
-	if (ret && !fb)
-		atomic_set(&d->request, MDSS_IDLE);
+		mdss_queue_vblank(d, drm_crtc_vblank_count(d->crtc));
+		sysfs_notify(&d->info->dev->kobj, NULL, "show_blank_event");
+	}
 	drm_master_internal_release(dev);
 	return ret;
 }
@@ -445,10 +461,66 @@ static ssize_t vsync_event_show(struct device *dev, struct device_attribute *att
 {
 	struct fb_info *info = dev_get_drvdata(dev);
 	struct mdss_display *d = info->par;
+	s64 timestamp = atomic64_read(&d->timestamp);
 
-	return sysfs_emit(buf, "VSYNC=%lld\n", atomic64_read(&d->timestamp));
+	if (!mdss_active(d) || !timestamp)
+		return -EAGAIN;
+	return sysfs_emit(buf, "VSYNC=%lld\n", timestamp);
 }
 static DEVICE_ATTR_RO(vsync_event);
+
+/* Report whether the legacy pipes are available, including master handoff. */
+static ssize_t show_blank_event_show(struct device *dev, struct device_attribute *attr,
+				     char *buf)
+{
+	struct fb_info *info = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "panel_power_on = %d\n", mdss_active(info->par));
+}
+static DEVICE_ATTR_RO(show_blank_event);
+
+static ssize_t msm_fb_panel_info_show(struct device *dev, struct device_attribute *attr,
+				      char *buf)
+{
+	struct fb_info *info = dev_get_drvdata(dev);
+	struct mdss_display *d = info->par;
+	int hz = drm_mode_vrefresh(&d->mode);
+
+	return sysfs_emit(buf, "dyn_fps_en=0\nmin_fps=%d\nmax_fps=%d\ndual_dsi=1\n", hz, hz);
+}
+static DEVICE_ATTR_RO(msm_fb_panel_info);
+
+static ssize_t dynamic_fps_show(struct device *dev, struct device_attribute *attr,
+				char *buf)
+{
+	struct fb_info *info = dev_get_drvdata(dev);
+	struct mdss_display *d = info->par;
+
+	if (!mdss_active(d))
+		return 0;
+	return sysfs_emit(buf, "%d\n", drm_mode_vrefresh(&d->mode));
+}
+static DEVICE_ATTR_RO(dynamic_fps);
+
+static ssize_t power_on_fps_show(struct device *dev, struct device_attribute *attr,
+				 char *buf)
+{
+	struct fb_info *info = dev_get_drvdata(dev);
+	struct mdss_display *d = info->par;
+
+	return sysfs_emit(buf, "%d\n", drm_mode_vrefresh(&d->mode));
+}
+static DEVICE_ATTR_RO(power_on_fps);
+
+static struct attribute *mdss_attrs[] = {
+	&dev_attr_vsync_event.attr,
+	&dev_attr_show_blank_event.attr,
+	&dev_attr_msm_fb_panel_info.attr,
+	&dev_attr_dynamic_fps.attr,
+	&dev_attr_power_on_fps.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(mdss);
 
 static void mdss_vblank(struct kthread_work *work)
 {
@@ -458,19 +530,11 @@ static void mdss_vblank(struct kthread_work *work)
 	u64 count;
 
 	count = drm_crtc_vblank_count_and_time(d->crtc, &timestamp);
+	/* Keep Meta's readable clock even when Monado stops polling. */
 	atomic64_set(&d->timestamp, ktime_to_ns(timestamp));
-	sysfs_notify(&d->info->dev->kobj, NULL, "vsync_event");
-	drm_vblank_work_schedule(&d->work, count + 1, true);
-}
-
-static void mdss_vsync(struct mdss_display *d)
-{
-	guard(mutex)(&d->crtc->dev->master_mutex);
-
-	if (d->vsync && mdss_active(d))
-		drm_vblank_work_schedule(&d->work, drm_crtc_vblank_count(d->crtc) + 1, true);
-	else
-		drm_vblank_work_cancel_sync(&d->work);
+	if (timestamp && READ_ONCE(d->notify_vsync))
+		sysfs_notify(&d->info->dev->kobj, NULL, "vsync_event");
+	mdss_queue_vblank(d, count);
 }
 
 /* LP64 msmfb_mdp_pp, only the PCC v1.7 diagonal writes used by Monado. */
@@ -533,8 +597,13 @@ static int mdss_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
 	case MSMFB_OVERLAY_VSYNC_CTRL:
 		if (get_user(on, (int __user *)ptr))
 			return -EFAULT;
-		d->vsync = !!on;
-		mdss_vsync(d);
+		WRITE_ONCE(d->notify_vsync, !!on);
+		if (on) {
+			guard(mutex)(&d->crtc->dev->master_mutex);
+
+			if (mdss_active(d))
+				return mdss_queue_vblank(d, drm_crtc_vblank_count(d->crtc));
+		}
 		return 0;
 	default:
 		return -ENOTTY;
@@ -544,27 +613,22 @@ static int mdss_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
 static int mdss_set_blank(struct mdss_display *d, int blank)
 {
 	struct mdss_layer black[2] = {};
-	int ret, i;
+	int i;
 
 	if (d->dead)
 		return -ENODEV;
 	if (mdss_active(d) == !blank)
 		return 0;
-	if (blank) {
-		drm_vblank_work_cancel_sync(&d->work);
-		ret = mdss_present(d, NULL, NULL, false);
-	} else {
-		for (i = 0; i < 2; i++) {
-			black[i].flags = MDP_LAYER_SOLID_FILL;
-			black[i].buffer.width = EYE_WIDTH;
-		}
-		d->have_pcc = false;
-		for (i = 0; i < 2; i++)
-			memset32(d->pcc.gain[i], 0x8000, 3);
-		ret = mdss_submit(d, black, NULL);
+	if (blank)
+		return mdss_present(d, NULL, NULL, false);
+
+	d->have_pcc = false;
+	for (i = 0; i < 2; i++) {
+		black[i].flags = MDP_LAYER_SOLID_FILL;
+		black[i].buffer.width = EYE_WIDTH;
+		memset32(d->pcc.gain[i], 0x8000, 3);
 	}
-	mdss_vsync(d);
-	return ret;
+	return mdss_submit(d, black, NULL);
 }
 
 static int mdss_blank(int blank, struct fb_info *info)
@@ -593,8 +657,7 @@ static int mdss_close(struct fb_info *info, int user)
 
 	guard(mutex)(&d->lock);
 	if (!--d->users && !d->dead) {
-		d->vsync = false;
-		mdss_vsync(d);
+		WRITE_ONCE(d->notify_vsync, false);
 		if (!mdss_set_blank(d, FB_BLANK_POWERDOWN))
 			info->blank = FB_BLANK_POWERDOWN;
 	}
@@ -687,8 +750,8 @@ void monterey_mdss_unregister(struct drm_device *dev)
 	mutex_unlock(&dev->master_mutex);
 	drm_vblank_work_cancel_sync(&d->work);
 	mutex_unlock(&d->lock);
-	if (info->dev)
-		device_remove_file(info->dev, &dev_attr_vsync_event);
+	if (d->attrs_registered)
+		device_remove_groups(info->dev, mdss_groups);
 	if (d->led_registered)
 		led_classdev_unregister(&d->led);
 	cancel_work_sync(&d->brightness_work);
@@ -752,12 +815,12 @@ void monterey_mdss_register(struct drm_device *dev)
 	mutex_lock(&dev->master_mutex);
 	priv->mdss_fb = info;
 	mutex_unlock(&dev->master_mutex);
-	if (info->node || !info->dev ||
-	    device_create_file(info->dev, &dev_attr_vsync_event)) {
-		drm_err(dev, "Cannot register legacy fb0/vsync_event\n");
+	if (info->node || !info->dev || device_add_groups(info->dev, mdss_groups)) {
+		drm_err(dev, "Cannot register legacy fb0 attributes\n");
 		monterey_mdss_unregister(dev);
 		return;
 	}
+	d->attrs_registered = true;
 	ret = led_classdev_register(info->dev, &d->led);
 	if (ret) {
 		drm_err(dev, "Cannot register lcd-backlight: %d\n", ret);
