@@ -321,6 +321,7 @@ static int qca_tlv_check_data(struct hci_dev *hdev,
 	struct tlv_type_nvm *tlv_nvm;
 	uint8_t nvm_baud_rate = config->user_baud_rate;
 	u8 type;
+	bool sleep = !config->quirks || !config->quirks->disable_sleep;
 
 	config->dnld_mode = QCA_SKIP_EVT_NONE;
 	config->dnld_type = QCA_SKIP_EVT_NONE;
@@ -438,11 +439,11 @@ static int qca_tlv_check_data(struct hci_dev *hdev,
 				if (tag_len < 3)
 					return -EINVAL;
 
-				/* HCI transport layer parameters
-				 * enabling software inband sleep
-				 * onto controller side.
-				 */
-				tlv_nvm->data[0] |= 0x80;
+				/* HCI transport in-band sleep */
+				if (sleep)
+					tlv_nvm->data[0] |= 0x80;
+				else
+					tlv_nvm->data[0] &= ~0x80;
 
 				/* UART Baud Rate */
 				if (soc_type >= QCA_WCN3991)
@@ -456,10 +457,11 @@ static int qca_tlv_check_data(struct hci_dev *hdev,
 				if (tag_len < 1)
 					return -EINVAL;
 
-				/* Sleep enable mask
-				 * enabling deep sleep feature on controller.
-				 */
-				tlv_nvm->data[0] |= 0x01;
+				/* Deep sleep */
+				if (sleep)
+					tlv_nvm->data[0] |= 0x01;
+				else
+					tlv_nvm->data[0] &= ~0x01;
 
 				break;
 			}
@@ -578,6 +580,7 @@ static int qca_download_firmware(struct hci_dev *hdev,
 	u8 *data;
 	const u8 *segment;
 	int ret, size, remain, i = 0;
+	bool drain;
 
 	bt_dev_info(hdev, "QCA Downloading %s", config->fwname);
 
@@ -618,6 +621,10 @@ static int qca_download_firmware(struct hci_dev *hdev,
 	if (ret)
 		goto out;
 
+	/* Monterey's mode-3 patch has no ACK, even on its last segment. */
+	drain = config->quirks && config->quirks->drain_patch &&
+		config->type == TLV_TYPE_PATCH &&
+		config->dnld_mode == QCA_SKIP_EVT_VSE_CC;
 	segment = data;
 	remain = size;
 	while (remain > 0) {
@@ -626,14 +633,20 @@ static int qca_download_firmware(struct hci_dev *hdev,
 		bt_dev_dbg(hdev, "Send segment %d, size %d", i++, segsize);
 
 		remain -= segsize;
-		/* The last segment is always acked regardless download mode */
-		if (!remain || segsize < MAX_SIZE_PER_TLV_SEGMENT)
+		/* Other controllers acknowledge the final segment. */
+		if (!remain && !drain)
 			config->dnld_mode = QCA_SKIP_EVT_NONE;
 
 		ret = qca_tlv_send_segment(hdev, segsize, segment,
 					   config->dnld_mode, soc_type);
 		if (ret)
 			goto out;
+
+		if (drain) {
+			ret = config->quirks->drain_patch(hdev);
+			if (ret)
+				goto out;
+		}
 
 		segment += segsize;
 	}
@@ -767,9 +780,10 @@ static void qca_get_nvm_name_by_board(char *fwname, size_t max_size,
 
 int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 		   enum qca_btsoc_type soc_type, struct qca_btsoc_version ver,
-		   const char *firmware_name, const char *rampatch_name)
+		   const char *firmware_name, const char *rampatch_name,
+		   const struct qca_uart_quirks *quirks)
 {
-	struct qca_fw_config config = {};
+	struct qca_fw_config config = { .quirks = quirks };
 	const char *variant = "";
 	int err;
 	u8 rom_ver = 0;
@@ -876,7 +890,7 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 	}
 
 	/* Give the controller some time to get ready to receive the NVM */
-	msleep(10);
+	msleep(quirks ? quirks->patch_delay_ms : 10);
 
 	if (soc_type == QCA_QCA2066 || soc_type == QCA_WCN7850)
 		qca_read_fw_board_id(hdev, &boardid);
@@ -995,6 +1009,9 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 		bt_dev_err(hdev, "QCA Failed to run HCI_RESET (%d)", err);
 		return err;
 	}
+
+	if (quirks && quirks->reset_delay_ms)
+		msleep(quirks->reset_delay_ms);
 
 	switch (soc_type) {
 	case QCA_WCN3991:

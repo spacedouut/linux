@@ -140,6 +140,7 @@ struct qca_dump_size {
 
 struct qca_data {
 	struct hci_uart *hu;
+	bool monterey;
 	struct sk_buff *rx_skb;
 	struct sk_buff_head txq;
 	struct sk_buff_head tx_wait_q;	/* HCI_IBS wait queue	*/
@@ -621,6 +622,9 @@ static int qca_open(struct hci_uart *hu)
 
 	if (hu->serdev) {
 		qcadev = serdev_device_get_drvdata(hu->serdev);
+		qca->monterey = qcadev->btsoc_type == QCA_WCN3990 &&
+			(of_machine_is_compatible("oculus,monterey-pvt-sdc") ||
+			 of_machine_is_compatible("oculus,monterey-pvt-b-sdc"));
 
 		switch (qcadev->btsoc_type) {
 		case QCA_WCN3950:
@@ -917,7 +921,7 @@ static int qca_enqueue(struct hci_uart *hu, struct sk_buff *skb)
 	 * Out-Of-Band(GPIOs control) sleep is selected.
 	 * Don't wake the device up when suspending.
 	 */
-	if (test_bit(QCA_IBS_DISABLED, &qca->flags) ||
+	if (qca->monterey || test_bit(QCA_IBS_DISABLED, &qca->flags) ||
 	    test_bit(QCA_SUSPENDING, &qca->flags)) {
 		skb_queue_tail(&qca->txq, skb);
 		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
@@ -1340,6 +1344,33 @@ static uint8_t qca_get_baudrate_value(int speed)
 	}
 }
 
+/* Wait for both the serdev worker and the UART before another segment. */
+static int qca_monterey_drain(struct hci_dev *hdev)
+{
+	struct hci_uart *hu = hci_get_drvdata(hdev);
+	struct qca_data *qca = hu->priv;
+	unsigned long deadline = jiffies + CMD_TRANS_TIMEOUT;
+
+	while (!skb_queue_empty(&qca->txq) ||
+	       test_bit(HCI_UART_SENDING, &hu->tx_state) ||
+	       READ_ONCE(hu->tx_skb)) {
+		if (time_after(jiffies, deadline))
+			return -ETIMEDOUT;
+		usleep_range(100, 200);
+	}
+
+	serdev_device_wait_until_sent(hu->serdev, CMD_TRANS_TIMEOUT);
+	return 0;
+}
+
+/* The Quest firmware stalls on the first reset with IBS enabled. */
+static const struct qca_uart_quirks monterey_quirks = {
+	.drain_patch = qca_monterey_drain,
+	.patch_delay_ms = 300,
+	.reset_delay_ms = 200,
+	.disable_sleep = true,
+};
+
 static int qca_set_baudrate(struct hci_dev *hdev, uint8_t baudrate)
 {
 	struct hci_uart *hu = hci_get_drvdata(hdev);
@@ -1364,6 +1395,10 @@ static int qca_set_baudrate(struct hci_dev *hdev, uint8_t baudrate)
 
 	skb_queue_tail(&qca->txq, skb);
 	hci_uart_tx_wakeup(hu);
+
+	/* Switch immediately after TX, keeping hardware flow control on. */
+	if (qca->monterey)
+		return qca_monterey_drain(hdev);
 
 	/* Wait for the baudrate change request to be sent */
 
@@ -1514,7 +1549,8 @@ static int qca_set_speed(struct hci_uart *hu, enum qca_speed_type speed_type)
 		case QCA_WCN6750:
 		case QCA_WCN6855:
 		case QCA_WCN7850:
-			hci_uart_set_flow_control(hu, true);
+			if (!qca->monterey)
+				hci_uart_set_flow_control(hu, true);
 			break;
 
 		default:
@@ -1549,7 +1585,8 @@ error:
 		case QCA_WCN6750:
 		case QCA_WCN6855:
 		case QCA_WCN7850:
-			hci_uart_set_flow_control(hu, false);
+			if (!qca->monterey)
+				hci_uart_set_flow_control(hu, false);
 			break;
 
 		default:
@@ -1558,11 +1595,11 @@ error:
 
 		switch (soc_type) {
 		case QCA_WCN3990:
-			/* Wait for the controller to send the vendor event
-			 * for the baudrate change command.
+			/* Monterey may omit the event. The NVM download
+			 * still requires responses at the new speed.
 			 */
 			if (!wait_for_completion_timeout(&qca->drop_ev_comp,
-						 msecs_to_jiffies(100))) {
+						 msecs_to_jiffies(100)) && !qca->monterey) {
 				bt_dev_err(hu->hdev,
 					   "Failed to change controller baudrate\n");
 				ret = -ETIMEDOUT;
@@ -1992,6 +2029,16 @@ retry:
 
 		hci_set_aosp_capable(hdev);
 
+		/* The Quest ROM ignores the version command until reset. */
+		if (qca->monterey) {
+			ret = __hci_cmd_sync_status(hdev, HCI_OP_RESET, 0, NULL,
+						    HCI_INIT_TIMEOUT);
+			if (ret > 0)
+				ret = -bt_to_errno(ret);
+			if (ret)
+				goto out;
+		}
+
 		ret = qca_read_soc_version(hdev, &ver, soc_type);
 		if (ret)
 			goto out;
@@ -1999,6 +2046,13 @@ retry:
 
 	default:
 		qca_set_speed(hu, QCA_INIT_SPEED);
+	}
+
+	if (qca->monterey && (le32_to_cpu(ver.soc_id) != 0x40010214 ||
+			      le16_to_cpu(ver.rom_ver) != 0x0201)) {
+		bt_dev_err(hdev, "Unexpected Monterey controller revision");
+		ret = -ENODEV;
+		goto out;
 	}
 
 	/* Setup user speed if needed */
@@ -2031,7 +2085,10 @@ retry:
 
 	/* Setup patch / NVM configurations */
 	ret = qca_uart_setup(hdev, qca_baudrate, soc_type, ver,
-			firmware_name, rampatch_name);
+			firmware_name, rampatch_name,
+			qca->monterey ? &monterey_quirks : NULL);
+	if (ret && qca->monterey)
+		goto out;
 	if (!ret) {
 		clear_bit(QCA_IBS_DISABLED, &qca->flags);
 		qca_debugfs_init(hdev);
@@ -2673,7 +2730,7 @@ static int __maybe_unused qca_suspend(struct device *dev)
 	/* if BT SoC is running with default firmware then it does not
 	 * support in-band sleep
 	 */
-	if (test_bit(QCA_ROM_FW, &qca->flags))
+	if (qca->monterey || test_bit(QCA_ROM_FW, &qca->flags))
 		return 0;
 
 	/* During SSR after memory dump collection, controller will be

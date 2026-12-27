@@ -19,7 +19,9 @@ properties:
 
   clocks:
     items:
-      - description: External low-power 32.768 kHz clock input
+      - description: |
+          External low-power 32.768 kHz clock input or, on WCN3990,
+          the pin-controlled 19.2 MHz RF reference shared with WLAN.
 
   vddch0-supply:
     description: VDD_CH0 supply regulator handle
