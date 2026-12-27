@@ -38,8 +38,8 @@ config DRM_MSM_A540_KGSL
 	help
 	  Expose the native 64-bit KGSL command interface on Adreno 540.
 	  The device uses the MSM scheduler, GEM buffers and sync files.
-	  Shared address space opens and all KGSL command submissions
-	  require CAP_SYS_RAWIO. Leave disabled for general use.
+	  Shared address space opens require CAP_SYS_RAWIO. By default,
+	  KGSL command submission requires it too.
 
 config DRM_MSM_A540_PRIVATE_VM
 	bool "Require private single-ring A540 GPU page tables"
@@ -52,6 +52,18 @@ config DRM_MSM_A540_PRIVATE_VM
 	  properties, contexts and buffer management without CAP_SYS_RAWIO.
 	  Private page tables do not validate GPU command streams.
 	  Leave disabled on normal systems.
+
+config DRM_MSM_A540_KGSL_RENDER
+	bool "Experimental A540 KGSL submission from render clients"
+	depends on DRM_MSM_A540_PRIVATE_VM && !DRM_MSM_GPU_SUDO
+	help
+	  Allow the owner of a KGSL file to submit indirect buffers and
+	  use timestamp fences in its private VM. Require register protection
+	  readback and same-address translation tests on each GPU start.
+	  Like downstream KGSL this trusts the command processor firmware
+	  to enforce IB privileges. This is not a software packet validator.
+	  For controlled testing with trusted clients only. Leave disabled
+	  on normal systems.
 
 config DRM_MSM_GPU_STATE
 	bool

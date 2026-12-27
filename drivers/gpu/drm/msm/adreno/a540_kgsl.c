@@ -224,8 +224,24 @@ static bool client_allowed(struct a540_kgsl *kgsl)
 		(!kgsl->raw || capable(CAP_SYS_RAWIO));
 }
 
+/*
+ * Only a KGSL open can reach this path. Native DRM, priority changes and
+ * passed file descriptors retain their existing permission checks.
+ */
+bool a540_kgsl_render_allowed(struct msm_context *ctx)
+{
+	struct a540_kgsl *kgsl = ctx->kgsl;
+
+	if (!IS_ENABLED(CONFIG_DRM_MSM_A540_KGSL_RENDER) ||
+	    !kgsl || kgsl->raw || !client_allowed(kgsl))
+		return false;
+
+	return kgsl->gpu->probe_bo && ctx->vm != kgsl->gpu->probe_vm &&
+		kgsl->gpu->base.base.init_client_vm && ctx->a540_ttbr0;
+}
+
 /* Keep new ioctls privileged until their effects have been reviewed. */
-static bool nonraw_ioctl(unsigned int cmd)
+static bool nonraw_ioctl(struct msm_context *ctx, unsigned int cmd)
 {
 	switch (cmd) {
 	case IOCTL_KGSL_DEVICE_GETPROPERTY:
@@ -238,6 +254,11 @@ static bool nonraw_ioctl(unsigned int cmd)
 	case IOCTL_KGSL_GPUOBJ_INFO:
 	case IOCTL_KGSL_GPUOBJ_FREE:
 		return true;
+	case IOCTL_KGSL_GPU_COMMAND:
+	case IOCTL_KGSL_TIMESTAMP_EVENT:
+	case IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID:
+	case IOCTL_KGSL_CMDSTREAM_READTIMESTAMP_CTXTID:
+		return a540_kgsl_render_allowed(ctx);
 	default:
 		return false;
 	}
@@ -669,7 +690,8 @@ static int submit_command(struct drm_file *client, struct kgsl_gpu_command *cmd)
 	 * Accept only known 3.14 batch semantics. As in kgsl_ioctl_gpu_command(),
 	 * profiling without a profile object is ignored. add_object() rejects
 	 * profile objects until GPU tick capture is supported. This validates
-	 * the envelope only. IB contents still require CAP_SYS_RAWIO.
+	 * the envelope only. Like downstream, the opt-in private render path
+	 * relies on the CP for IB privileges and the SMMU for address checks.
 	 */
 	if (cmd->flags & ~(u64)(KGSL_CMDBATCH_MEMLIST | KGSL_CMDBATCH_MARKER |
 				KGSL_CMDBATCH_SUBMIT_IB_LIST | KGSL_CMDBATCH_CTX_SWITCH |
@@ -823,7 +845,7 @@ static long a540_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	u64 addr;
 	int ret;
 
-	if (!client_allowed(ctx->kgsl) || (!ctx->kgsl->raw && !nonraw_ioctl(cmd)))
+	if (!client_allowed(ctx->kgsl) || (!ctx->kgsl->raw && !nonraw_ioctl(ctx, cmd)))
 		return -EPERM;
 	if (drm_dev_is_unplugged(dev))
 		return -ENODEV;

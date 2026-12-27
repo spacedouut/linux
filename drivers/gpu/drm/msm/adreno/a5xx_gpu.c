@@ -262,6 +262,8 @@ static int a5xx_init_memptrs_vm(struct msm_gpu *gpu, const struct msm_gpu_config
 		return PTR_ERR(vm);
 	}
 
+	if (IS_ENABLED(CONFIG_DRM_MSM_A540_KGSL_RENDER))
+		to_msm_vm(gpu->vm)->mmu->restrict_writes = true;
 	a5xx->client_va_size = start - SZ_16M;
 	gpu->memptrs_vm = vm;
 	return 0;
@@ -270,6 +272,9 @@ static int a5xx_init_memptrs_vm(struct msm_gpu *gpu, const struct msm_gpu_config
 static int a540_init_translation(struct msm_gpu *gpu)
 {
 	struct a5xx_gpu *a5xx = to_a5xx_gpu(to_adreno_gpu(gpu));
+	struct drm_gpuvm *vm;
+	struct msm_mmu *pt;
+	u64 iova;
 	u32 *nop;
 	int ret;
 
@@ -278,9 +283,25 @@ static int a540_init_translation(struct msm_gpu *gpu)
 	    gpu->rb[0]->memptrs_iova != SZ_16M + a5xx->client_va_size)
 		return -EOPNOTSUPP;
 
-	ret = a540_new_pt(gpu, gpu->nr_rings, &a5xx->probe_pt, &a5xx->probe_ttbr0);
+	ret = a540_new_pt(gpu, gpu->nr_rings, &pt, &a5xx->probe_ttbr0);
 	if (ret)
 		return ret;
+
+	vm = msm_gem_vm_create(gpu->dev, pt, "a540-probe", gpu->rb[0]->memptrs_iova,
+			       PAGE_SIZE, true);
+	if (IS_ERR(vm)) {
+		pt->funcs->destroy(pt);
+		return PTR_ERR(vm);
+	}
+	a5xx->probe_vm = vm;
+	if (IS_ENABLED(CONFIG_DRM_MSM_A540_KGSL_RENDER)) {
+		a5xx->probe = msm_gem_kernel_new(gpu->dev, PAGE_SIZE, MSM_BO_WC,
+						 vm, &a5xx->probe_bo, &iova);
+		if (IS_ERR(a5xx->probe))
+			return PTR_ERR(a5xx->probe);
+		if (iova != gpu->rb[0]->memptrs_iova || a5xx->probe_ttbr0 == a5xx->idle_ttbr0)
+			return -EIO;
+	}
 
 	nop = msm_gem_kernel_new(gpu->dev, PAGE_SIZE, MSM_BO_WC | MSM_BO_GPU_READONLY,
 				 gpu->vm, &a5xx->nop_bo, &a5xx->nop_iova);
@@ -941,7 +962,50 @@ static int a540_check_switch(struct msm_gpu *gpu, phys_addr_t ttbr, u32 context)
 	return 0;
 }
 
-static int a540_check_idle_fence(struct msm_gpu *gpu)
+/* Use the existing A5xx protection ranges for programming and readback. */
+static const u32 a5xx_protect[] = {
+	/* RBBM */
+	ADRENO_PROTECT_RW(0x04, 4),
+	ADRENO_PROTECT_RW(0x08, 8),
+	ADRENO_PROTECT_RW(0x10, 16),
+	ADRENO_PROTECT_RW(0x20, 32),
+	ADRENO_PROTECT_RW(0x40, 64),
+	ADRENO_PROTECT_RW(0x80, 64),
+	/* Content protection */
+	ADRENO_PROTECT_RW(REG_A5XX_RBBM_SECVID_TSB_TRUSTED_BASE_LO, 16),
+	ADRENO_PROTECT_RW(REG_A5XX_RBBM_SECVID_TRUST_CNTL, 2),
+	/* CP */
+	ADRENO_PROTECT_RW(0x800, 64),
+	ADRENO_PROTECT_RW(0x840, 8),
+	ADRENO_PROTECT_RW(0x880, 32),
+	ADRENO_PROTECT_RW(0xAA0, 1),
+	/* RB */
+	ADRENO_PROTECT_RW(0xCC0, 1),
+	ADRENO_PROTECT_RW(0xCF0, 2),
+	/* VPC */
+	ADRENO_PROTECT_RW(0xE68, 8),
+	ADRENO_PROTECT_RW(0xE70, 16),
+	/* UCHE */
+	ADRENO_PROTECT_RW(0xE80, 16),
+	/* SMMU */
+	ADRENO_PROTECT_RW(0x10000, 0x8000),
+};
+
+static int a540_check_protection(struct msm_gpu *gpu)
+{
+	unsigned int i;
+
+	if (gpu_read(gpu, REG_A5XX_CP_PROTECT_CNTL) != 7 ||
+	    (gpu_read(gpu, REG_A5XX_CP_CNTL) & 1))
+		return -EIO;
+	for (i = 0; i < ARRAY_SIZE(a5xx_protect); i++)
+		if (gpu_read(gpu, REG_A5XX_CP_PROTECT(i)) != a5xx_protect[i])
+			return -EIO;
+	return 0;
+}
+
+static int a540_check_fence(struct msm_gpu *gpu, struct msm_rbmemptrs *target,
+			    struct msm_rbmemptrs *other)
 {
 	struct msm_ringbuffer *ring = gpu->rb[0];
 	u64 addr = rbmemptr(ring, bv_rptr);
@@ -951,7 +1015,10 @@ static int a540_check_idle_fence(struct msm_gpu *gpu)
 	 * Use the A7xx-only BV pointer slot and omit IRQ so recovery can run
 	 * this check without changing the live fence or retiring any work.
 	 */
-	WRITE_ONCE(ring->memptrs->bv_rptr, 0);
+	WRITE_ONCE(target->bv_rptr, 0);
+	if (other)
+		WRITE_ONCE(other->bv_rptr, ~0U);
+	dma_wmb();
 	OUT_PKT7(ring, CP_EVENT_WRITE, 4);
 	OUT_RING(ring, CP_EVENT_WRITE_0_EVENT(CACHE_FLUSH_TS));
 	OUT_RING(ring, lower_32_bits(addr));
@@ -962,7 +1029,9 @@ static int a540_check_idle_fence(struct msm_gpu *gpu)
 		return -ETIMEDOUT;
 
 	dma_rmb();
-	return READ_ONCE(ring->memptrs->bv_rptr) == 1 ? 0 : -EIO;
+	if (READ_ONCE(target->bv_rptr) != 1 || (other && READ_ONCE(other->bv_rptr) != ~0U))
+		return -EIO;
+	return 0;
 }
 
 static int a5xx_hw_init(struct msm_gpu *gpu)
@@ -970,6 +1039,7 @@ static int a5xx_hw_init(struct msm_gpu *gpu)
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a5xx_gpu *a5xx_gpu = to_a5xx_gpu(adreno_gpu);
 	u32 hbb;
+	unsigned int i;
 	int ret;
 
 	gpu_write(gpu, REG_A5XX_VBIF_ROUND_ROBIN_QOS_ARB, 0x00000003);
@@ -1117,44 +1187,9 @@ static int a5xx_hw_init(struct msm_gpu *gpu)
 	/* Disable All flat shading optimization (ALLFLATOPTDIS) */
 	gpu_rmw(gpu, REG_A5XX_VPC_DBG_ECO_CNTL, 0, (1 << 10));
 
-	/* Protect registers from the CP */
-	gpu_write(gpu, REG_A5XX_CP_PROTECT_CNTL, 0x00000007);
-
-	/* RBBM */
-	gpu_write(gpu, REG_A5XX_CP_PROTECT(0), ADRENO_PROTECT_RW(0x04, 4));
-	gpu_write(gpu, REG_A5XX_CP_PROTECT(1), ADRENO_PROTECT_RW(0x08, 8));
-	gpu_write(gpu, REG_A5XX_CP_PROTECT(2), ADRENO_PROTECT_RW(0x10, 16));
-	gpu_write(gpu, REG_A5XX_CP_PROTECT(3), ADRENO_PROTECT_RW(0x20, 32));
-	gpu_write(gpu, REG_A5XX_CP_PROTECT(4), ADRENO_PROTECT_RW(0x40, 64));
-	gpu_write(gpu, REG_A5XX_CP_PROTECT(5), ADRENO_PROTECT_RW(0x80, 64));
-
-	/* Content protect */
-	gpu_write(gpu, REG_A5XX_CP_PROTECT(6),
-		ADRENO_PROTECT_RW(REG_A5XX_RBBM_SECVID_TSB_TRUSTED_BASE_LO,
-			16));
-	gpu_write(gpu, REG_A5XX_CP_PROTECT(7),
-		ADRENO_PROTECT_RW(REG_A5XX_RBBM_SECVID_TRUST_CNTL, 2));
-
-	/* CP */
-	gpu_write(gpu, REG_A5XX_CP_PROTECT(8), ADRENO_PROTECT_RW(0x800, 64));
-	gpu_write(gpu, REG_A5XX_CP_PROTECT(9), ADRENO_PROTECT_RW(0x840, 8));
-	gpu_write(gpu, REG_A5XX_CP_PROTECT(10), ADRENO_PROTECT_RW(0x880, 32));
-	gpu_write(gpu, REG_A5XX_CP_PROTECT(11), ADRENO_PROTECT_RW(0xAA0, 1));
-
-	/* RB */
-	gpu_write(gpu, REG_A5XX_CP_PROTECT(12), ADRENO_PROTECT_RW(0xCC0, 1));
-	gpu_write(gpu, REG_A5XX_CP_PROTECT(13), ADRENO_PROTECT_RW(0xCF0, 2));
-
-	/* VPC */
-	gpu_write(gpu, REG_A5XX_CP_PROTECT(14), ADRENO_PROTECT_RW(0xE68, 8));
-	gpu_write(gpu, REG_A5XX_CP_PROTECT(15), ADRENO_PROTECT_RW(0xE70, 16));
-
-	/* UCHE */
-	gpu_write(gpu, REG_A5XX_CP_PROTECT(16), ADRENO_PROTECT_RW(0xE80, 16));
-
-	/* SMMU */
-	gpu_write(gpu, REG_A5XX_CP_PROTECT(17),
-			ADRENO_PROTECT_RW(0x10000, 0x8000));
+	gpu_write(gpu, REG_A5XX_CP_PROTECT_CNTL, 7);
+	for (i = 0; i < ARRAY_SIZE(a5xx_protect); i++)
+		gpu_write(gpu, REG_A5XX_CP_PROTECT(i), a5xx_protect[i]);
 
 	gpu_write(gpu, REG_A5XX_RBBM_SECVID_TSB_CNTL, 0);
 	/*
@@ -1279,10 +1314,18 @@ static int a5xx_hw_init(struct msm_gpu *gpu)
 		ret = a540_check_switch(gpu, a5xx_gpu->probe_ttbr0, 1);
 		if (ret)
 			return ret;
+		if (a5xx_gpu->probe) {
+			ret = a540_check_protection(gpu);
+			if (ret)
+				return ret;
+			ret = a540_check_fence(gpu, a5xx_gpu->probe, gpu->rb[0]->memptrs);
+			if (ret)
+				return ret;
+		}
 		ret = a540_check_switch(gpu, a5xx_gpu->idle_ttbr0, 0);
 		if (ret)
 			return ret;
-		return a540_check_idle_fence(gpu);
+		return a540_check_fence(gpu, gpu->rb[0]->memptrs, a5xx_gpu->probe);
 	}
 
 	/* Last step - yield the ringbuffer */
@@ -1331,8 +1374,10 @@ static void a5xx_destroy(struct msm_gpu *gpu)
 	put_pid(a5xx_gpu->max_priority_tid);
 	msm_gem_kernel_put(a5xx_gpu->pt_desc_bo, gpu->vm);
 	msm_gem_kernel_put(a5xx_gpu->nop_bo, gpu->vm);
-	if (a5xx_gpu->probe_pt)
-		a5xx_gpu->probe_pt->funcs->destroy(a5xx_gpu->probe_pt);
+	if (a5xx_gpu->probe_vm) {
+		msm_gem_kernel_put(a5xx_gpu->probe_bo, a5xx_gpu->probe_vm);
+		drm_gpuvm_put(a5xx_gpu->probe_vm);
+	}
 
 	if (a5xx_gpu->pm4_bo) {
 		msm_gem_unpin_iova(a5xx_gpu->pm4_bo, gpu->vm);
