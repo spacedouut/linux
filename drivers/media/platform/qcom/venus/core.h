@@ -78,6 +78,7 @@ struct venus_resources {
 	unsigned int reg_tbl_size;
 	bool init_wrapper_clocks;
 	bool has_prepend_spspps;
+	bool has_dynamic_peak_bitrate;
 	const struct hfi_ubwc_config *ubwc_conf;
 	const char * const clks[VIDC_CLKS_NUM_MAX];
 	unsigned int clks_num;

@@ -791,6 +791,7 @@ static const struct venus_resources msm8998_res = {
 	.reg_tbl_size = ARRAY_SIZE(msm8998_reg_preset),
 	.init_wrapper_clocks = true,
 	.has_prepend_spspps = true,
+	.has_dynamic_peak_bitrate = true,
 	.clks = { "core", "iface", "bus", "mbus" },
 	.clks_num = 4,
 	.vcodec0_clks = { "core" },

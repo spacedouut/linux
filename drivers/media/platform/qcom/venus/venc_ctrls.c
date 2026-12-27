@@ -84,6 +84,34 @@ static int dynamic_bitrate_update(struct venus_inst *inst, u32 bitrate,
 	return ret;
 }
 
+static int venc_set_bitrate(struct venus_inst *inst, u32 bitrate, bool peak)
+{
+	struct venc_controls *ctr = &inst->controls.enc;
+	struct hfi_bitrate rate = { .bitrate = bitrate, .layer_id = 0 };
+	u32 property = peak ? HFI_PROPERTY_CONFIG_VENC_MAX_BITRATE :
+			      HFI_PROPERTY_CONFIG_VENC_TARGET_BITRATE;
+	int ret = 0;
+
+	mutex_lock(&inst->lock);
+	if (inst->streamon_out && inst->streamon_cap && !(peak && ctr->layer_bitrate)) {
+		if (peak && bitrate < ctr->bitrate)
+			ret = -EINVAL;
+		else
+			ret = hfi_session_set_property(inst, property, &rate);
+	}
+
+	/* Peak validation needs the last target accepted by firmware. */
+	if (!ret) {
+		if (peak)
+			ctr->bitrate_peak = bitrate;
+		else
+			ctr->bitrate = bitrate;
+	}
+	mutex_unlock(&inst->lock);
+
+	return ret;
+}
+
 static int venc_op_s_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct venus_inst *inst = ctrl_to_inst(ctrl);
@@ -100,12 +128,16 @@ static int venc_op_s_ctrl(struct v4l2_ctrl *ctrl)
 		ctr->bitrate_mode = ctrl->val;
 		break;
 	case V4L2_CID_MPEG_VIDEO_BITRATE:
+		if (inst->core->res->has_dynamic_peak_bitrate)
+			return venc_set_bitrate(inst, ctrl->val, false);
 		ctr->bitrate = ctrl->val;
 		ret = dynamic_bitrate_update(inst, ctr->bitrate, 0);
 		if (ret)
 			return ret;
 		break;
 	case V4L2_CID_MPEG_VIDEO_BITRATE_PEAK:
+		if (inst->core->res->has_dynamic_peak_bitrate)
+			return venc_set_bitrate(inst, ctrl->val, true);
 		ctr->bitrate_peak = ctrl->val;
 		break;
 	case V4L2_CID_MPEG_VIDEO_H264_ENTROPY_MODE:
