@@ -71,9 +71,6 @@ static const u8 lightman_pps[] = {
 	0x2b, 0x34, 0x2b, 0x74, 0x3b, 0x74, 0x6b, 0xf4,
 };
 
-/* Only drive 1 has off-face evidence. Limit both native and legacy requests. */
-#define LIGHTMAN_DRIVE_MAX 1
-
 static int lightman_write_level(struct lightman *lm, u8 level)
 {
 	u8 cmd[] = { MIPI_DCS_SET_DISPLAY_BRIGHTNESS, level };
@@ -100,7 +97,7 @@ static int lightman_write_level(struct lightman *lm, u8 level)
 static int lightman_update_status(struct backlight_device *bl)
 {
 	struct lightman *lm = bl_get_data(bl);
-	int level = min(backlight_get_brightness(bl), LIGHTMAN_DRIVE_MAX);
+	int level = backlight_get_brightness(bl);
 	int ret;
 
 	guard(mutex)(&lm->lock);

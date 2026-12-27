@@ -193,10 +193,11 @@ by Nicolas’ splash and Monado at bc10346afe36. Check `/dev/fb0`,
 any brightness request. Check fences, vblank polling, split PCC gains,
 blank, reopen and native DRM master handoff separately.
 
-The bridge limits nonzero requests to 1/255 and starts dark. Clients
-that do not write brightness can stay dark. This differs from Meta's
-default drive. Only a physical check can establish eye order and light
-output. Do not infer either from successful atomic commits.
+Both native and legacy backlights start dark and accept explicit writes
+from 0 to 255. Nicolas’ compositor defaults to a drive of 255 even at
+low software gain. For off-head bring-up, keep the test at 1/255 and
+verify blanking before and after. Only a physical check can establish
+eye order and light output.
 
 ### Private A540 address spaces
 

@@ -44,8 +44,6 @@ struct mdss_display {
 	bool dead;
 };
 
-/* Only the 1/255 Lightman level has off-face display evidence. */
-#define MDSS_LEVEL_MAX 1
 #define MDSS_OFF (-2)
 #define MDSS_IDLE (-1)
 
@@ -63,7 +61,7 @@ static void mdss_set_level(struct led_classdev *led, enum led_brightness level)
 	do {
 		if (old == MDSS_OFF)
 			return;
-	} while (!atomic_try_cmpxchg(&d->request, &old, min_t(int, level, MDSS_LEVEL_MAX)));
+	} while (!atomic_try_cmpxchg(&d->request, &old, level));
 	schedule_work(&d->brightness_work);
 }
 
