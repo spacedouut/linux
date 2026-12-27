@@ -119,6 +119,15 @@ config TYPEC_WUSB3801
 	  If you choose to build this driver as a dynamically linked module, the
 	  module will be called wusb3801.ko.
 
+config TYPEC_PMI8998_SINK_PHY
+	bool "Experimental Qualcomm PMI8998 PD sink transport"
+	depends on TYPEC=y && MFD_SPMI_PMIC=y && REGULATOR
+	help
+	  Build a sink-only PMI8998 PD transport. It starts only through
+	  an explicit call from an owner with a validated handoff. It has
+	  no automatic probe, source support or charger programming.
+	  Leave disabled for firmware-managed ports.
+
 source "drivers/usb/typec/mux/Kconfig"
 
 source "drivers/usb/typec/altmodes/Kconfig"
