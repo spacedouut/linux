@@ -675,6 +675,10 @@ static int venc_set_properties(struct venus_inst *inst)
 	u32 profile, level;
 	int ret;
 
+	if (ctr->prepend_spspps && inst->fmt_cap->pixfmt != V4L2_PIX_FMT_H264 &&
+	    inst->fmt_cap->pixfmt != V4L2_PIX_FMT_HEVC)
+		return -EINVAL;
+
 	ret = venus_helper_set_work_mode(inst);
 	if (ret)
 		return ret;
@@ -766,7 +770,7 @@ static int venc_set_properties(struct venus_inst *inst)
 		 * n > 1 - every n-th I-frame will be IDR frame
 		 */
 		ptype = HFI_PROPERTY_CONFIG_VENC_IDR_PERIOD;
-		idrp.idr_period = 0;
+		idrp.idr_period = ctr->prepend_spspps;
 		ret = hfi_session_set_property(inst, ptype, &idrp);
 		if (ret)
 			return ret;

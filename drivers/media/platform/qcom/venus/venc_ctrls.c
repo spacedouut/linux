@@ -216,7 +216,22 @@ static int venc_op_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MPEG_VIDEO_H264_LOOP_FILTER_MODE:
 		ctr->h264_loop_filter_mode = ctrl->val;
 		break;
+	case V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR:
+		/* HFI 3.x joins headers to sync frames. Make every I an IDR. */
+		mutex_lock(&inst->lock);
+		if (inst->streamon_out || inst->streamon_cap) {
+			ret = -EBUSY;
+		} else if (ctrl->val && ctr->header_mode == V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE) {
+			ret = -EINVAL;
+		} else {
+			ctr->prepend_spspps = ctrl->val;
+			ret = 0;
+		}
+		mutex_unlock(&inst->lock);
+		return ret;
 	case V4L2_CID_MPEG_VIDEO_HEADER_MODE:
+		if (ctr->prepend_spspps && ctrl->val == V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE)
+			return -EINVAL;
 		ctr->header_mode = ctrl->val;
 		mutex_lock(&inst->lock);
 		if (inst->streamon_out && inst->streamon_cap) {
@@ -505,6 +520,10 @@ int venc_ctrl_init(struct venus_inst *inst)
 		~((1 << V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE) |
 		(1 << V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME)),
 		V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME);
+
+	if (inst->core->res->has_prepend_spspps)
+		v4l2_ctrl_new_std(&inst->ctrl_handler, &venc_ctrl_ops,
+				  V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR, 0, 1, 1, 0);
 
 	v4l2_ctrl_new_std_menu(&inst->ctrl_handler, &venc_ctrl_ops,
 		V4L2_CID_MPEG_VIDEO_MULTI_SLICE_MODE,
