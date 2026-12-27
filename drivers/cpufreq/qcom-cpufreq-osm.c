@@ -446,7 +446,7 @@ static int qcom_osm_set_supported_hw(struct device *cpu_dev)
 				     speed_bin);
 
 	versions = BIT(speed_bin);
-	dev_dbg(dev, "speed bin %u, supported-hw mask %#x\n", speed_bin, versions);
+	dev_info(cpu_dev, "OSM speed bin %u\n", speed_bin);
 
 	ret = dev_pm_opp_set_supported_hw(cpu_dev, &versions, 1);
 	if (ret < 0)
@@ -551,6 +551,9 @@ static int qcom_osm_gen_params(struct device *cpu_dev,
 		uV = dev_pm_opp_get_voltage(opp);
 		dev_pm_opp_put(opp);
 
+		if (!i && rate != cpu_hw_rate)
+			return dev_err_probe(dev, -EINVAL, "Unexpected first OPP: %lu Hz\n", rate);
+
 		row->override_val = qcom_osm_pll(rate);
 		row->spare_val = qcom_osm_spare(index, rate);
 
@@ -632,8 +635,6 @@ static int qcom_osm_acd_write_xfer(void __iomem *acd_base, u8 reg, u32 val)
 
 /**
  * qcom_osm_acd_init() - Initialize ACD params in the OSM
- * @cpu_dev:   CPU device
- * @ddata:     Frequency domain data
  * @index:     Instance number (CPU cluster number)
  *
  * On some SoCs it is required to send the ACD configuration parameters
@@ -642,8 +643,7 @@ static int qcom_osm_acd_write_xfer(void __iomem *acd_base, u8 reg, u32 val)
  *
  * Returns: Zero for success, otherwise negative number on error.
  */
-static int qcom_osm_acd_init(struct device *cpu_dev,
-			     struct qcom_osm_data *ddata, int index)
+static int qcom_osm_acd_init(int index)
 {
 	struct platform_device *pdev = qcom_osm.pdev;
 	const struct qcom_osm_acd_cfg *acd = qcom_osm.soc_data->acd;
@@ -906,6 +906,12 @@ static int qcom_osm_read_lut(struct device *cpu_dev,
 		else
 			freq = cpu_hw_rate / 1000;
 
+		/* Never register a policy with a higher minimum than the boot row. */
+		if (!i && freq != cpu_hw_rate / HZ_PER_KHZ) {
+			kfree(table);
+			return -EIO;
+		}
+
 		/* The rows after the last frequency repeat it */
 		if (freq == prev_freq)
 			break;
@@ -918,6 +924,10 @@ static int qcom_osm_read_lut(struct device *cpu_dev,
 			dev_dbg(cpu_dev, "index=%d freq=%d\n", i, freq);
 		} else {
 			dev_warn(cpu_dev, "failed to update OPP for freq=%d\n", freq);
+			if (!i) {
+				kfree(table);
+				return -EIO;
+			}
 			table[i].frequency = CPUFREQ_ENTRY_INVALID;
 		}
 
@@ -1106,11 +1116,6 @@ static int qcom_osm_setup(struct device *cpu_dev,
 	val = PLL_OVERRIDE_DROOP_EN;
 	writel(val, drv_data->base + REG_PLL_OVERRIDE);
 
-	/* Initialize the Adaptive Clock Distribution */
-	ret = qcom_osm_acd_init(cpu_dev, drv_data, index);
-	if (ret)
-		return ret;
-
 	return 0;
 }
 
@@ -1270,10 +1275,6 @@ static int qcom_osm_probe(struct platform_device *pdev)
 	if (!bound)
 		return dev_err_probe(dev, -EPROBE_DEFER, "waiting for the CPRh\n");
 
-	ret = qcom_osm_clk_init(pdev);
-	if (ret)
-		return dev_err_probe(dev, ret, "Cannot set the OSM clock\n");
-
 	clk = clk_get(dev, "xo");
 	if (IS_ERR(clk))
 		return PTR_ERR(clk);
@@ -1341,6 +1342,11 @@ static int qcom_osm_probe(struct platform_device *pdev)
 		clk_data->hws[i] = &data->cpu_clk;
 	}
 
+	/* The RCG is shared. Check both enable bits before changing it. */
+	ret = qcom_osm_clk_init(pdev);
+	if (ret)
+		return dev_err_probe(dev, ret, "Cannot set the OSM clock\n");
+
 	for (i = 0; i < OSM_NUM_DOMAINS; i++) {
 		struct cpumask cpus;
 		int cpu_count;
@@ -1360,11 +1366,39 @@ static int qcom_osm_probe(struct platform_device *pdev)
 			return ret;
 	}
 
+	/* Select the alternate clock on both clusters before switching the muxes. */
+	for (i = 0; i < OSM_NUM_DOMAINS; i++) {
+		void __iomem *state = qcom_osm.data[i].base + REG_PERF_STATE;
+
+		writel(0, state);
+		if (readl(state))
+			return dev_err_probe(dev, -EIO, "OSM domain %d rejected row zero\n", i);
+	}
+
+	/* A failed transfer may already have switched a CPU to the ACD clock. */
+	for (i = 0; i < OSM_NUM_DOMAINS; i++) {
+		ret = qcom_osm_acd_init(i);
+		if (ret) {
+			dev_err(dev, "OSM domain %d ACD transfer failed: %d\n", i, ret);
+			return 0;
+		}
+	}
+
 	for (i = 0; i < OSM_NUM_DOMAINS; i++) {
 		writel(1, qcom_osm.data[i].base + REG_ENABLE);
 		readl(qcom_osm.data[i].base + REG_ENABLE);
 	}
 	udelay(OSM_BOOT_TIME_US);
+
+	for (i = 0; i < OSM_NUM_DOMAINS; i++) {
+		void __iomem *base = qcom_osm.data[i].base;
+
+		if (!(readl(base + REG_ENABLE) & BIT(0)) || readl(base + REG_PERF_STATE)) {
+			dev_err(dev, "OSM domain %d failed to start at row zero\n", i);
+			return 0;
+		}
+	}
+	dev_info(dev, "Both OSM domains enabled with row zero requested\n");
 
 	ret = devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get, clk_data);
 	if (ret < 0) {
