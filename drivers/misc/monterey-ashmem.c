@@ -8,6 +8,7 @@
 #include <linux/mm.h>
 #include <linux/mman.h>
 #include <linux/module.h>
+#include <linux/overflow.h>
 #include <linux/shmem_fs.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
@@ -107,8 +108,8 @@ static int monterey_ashmem_mmap_prepare(struct vm_area_desc *desc)
 	int ret;
 
 	guard(mutex)(&region->lock);
-	if (!region->size || desc->pgoff ||
-	    vma_desc_size(desc) > PAGE_ALIGN(region->size))
+	if (range_overflows(desc->pgoff, vma_desc_pages(desc),
+			    PAGE_ALIGN(region->size) >> PAGE_SHIFT))
 		return -EINVAL;
 	if (vma_desc_test(desc, VMA_EXEC_BIT) ||
 	    (!(region->prot & PROT_WRITE) && vma_desc_test(desc, VMA_WRITE_BIT)) ||
