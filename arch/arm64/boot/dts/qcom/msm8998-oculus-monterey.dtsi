@@ -91,6 +91,18 @@
 	reg = <0 0x8cc00000 0 0x3000000>;
 };
 
+&pm8998_adc {
+	/* Physical lens separation potentiometer, absolute reference. */
+	channel@17 {
+		reg = <ADC5_GPIO6>;
+		label = "ipd_sensor";
+		qcom,decimation = <1024>;
+		qcom,pre-scaling = <1 1>;
+		qcom,hw-settle-time = <200>;
+		qcom,avg-samples = <1>;
+	};
+};
+
 &pm8998_gpios {
 	volume_up_default: volume-up-default-state {
 		pins = "gpio6";
@@ -126,6 +138,7 @@
 		vdd_l1_l27-supply = <&vreg_s7a>;
 		vdd_l2_l8_l17-supply = <&vreg_s3a>;
 		vdd_l7_l12_l14_l15-supply = <&vreg_s5a>;
+		vdd_l18_l22-supply = <&vreg_bob>;
 		vdd_l20_l24-supply = <&vreg_bob>;
 		vdd_lvs1_lvs2-supply = <&vreg_s4a>;
 
@@ -164,6 +177,15 @@
 		vreg_l12a: l12 {
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
+		};
+
+		/* The lens potentiometer shares the audio codec supply. */
+		vreg_l18a: l18 {
+			regulator-min-microvolt = <3312000>;
+			regulator-max-microvolt = <3312000>;
+			regulator-allow-set-load;
+			regulator-boot-on;
+			regulator-always-on;
 		};
 
 		vreg_l24a: l24 {

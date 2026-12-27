@@ -85,7 +85,6 @@
 &rpm_requests {
 	regulators-0 {
 		vdd_l16_l28-supply = <&vreg_bob>;
-		vdd_l18_l22-supply = <&vreg_bob>;
 
 		vreg_l14a: l14 {
 			regulator-min-microvolt = <1880000>;
