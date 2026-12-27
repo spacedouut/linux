@@ -29,6 +29,13 @@
 			status = "disabled";
 		};
 
+		pmi8998_batt_info: battery@4100 {
+			compatible = "qcom,pmi8998-batt-info";
+			reg = <0x4100>;
+			#thermal-sensor-cells = <0>;
+			status = "disabled";
+		};
+
 		pmi8998_gpios: gpio@c000 {
 			compatible = "qcom,pmi8998-gpio", "qcom,spmi-gpio";
 			reg = <0xc000>;

@@ -80,6 +80,7 @@ struct q6asm_dai_data {
 	struct snd_soc_dai_driver *dais;
 	int num_dais;
 	long long int sid;
+	bool completed_periods;
 };
 
 static const struct snd_pcm_hardware q6asm_dai_hardware_capture = {
@@ -483,9 +484,14 @@ static snd_pcm_uframes_t q6asm_dai_pointer(struct snd_soc_component *component,
 
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	struct q6asm_dai_rtd *prtd = runtime->private_data;
+	struct q6asm_dai_data *pdata = snd_soc_component_get_drvdata(component);
 	snd_pcm_uframes_t ptr;
 
 	ptr = q6asm_get_hw_pointer(prtd->audio_client, substream->stream) * runtime->period_size;
+	/* MSM8998 reports complete periods. Holding back a frame stalls drain. */
+	if (pdata->completed_periods)
+		return ptr % runtime->buffer_size;
+
 	if (ptr)
 		return ptr - 1;
 
@@ -1309,6 +1315,7 @@ static int q6asm_dai_probe(struct platform_device *pdev)
 	if (!pdata)
 		return -ENOMEM;
 
+	pdata->completed_periods = of_machine_is_compatible("qcom,msm8998");
 	rc = of_parse_phandle_with_fixed_args(node, "iommus", 1, 0, &args);
 	if (rc < 0)
 		pdata->sid = -1;

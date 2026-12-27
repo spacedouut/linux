@@ -1654,7 +1654,8 @@ static int q6asm_probe(struct apr_device *adev)
 	if (!q6asm)
 		return -ENOMEM;
 
-	q6core_get_svc_api_info(adev->svc_id, &q6asm->ainfo);
+	if (q6core_get_svc_api_info(adev->svc_id, &q6asm->ainfo) == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
 
 	q6asm->dev = dev;
 	q6asm->adev = adev;

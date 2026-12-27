@@ -1913,7 +1913,9 @@ static int q6afe_probe(struct apr_device *adev)
 	if (!afe)
 		return -ENOMEM;
 
-	q6core_get_svc_api_info(adev->svc_id, &afe->ainfo);
+	if (q6core_get_svc_api_info(adev->svc_id, &afe->ainfo) == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
+
 	afe->apr = adev;
 	mutex_init(&afe->lock);
 	init_waitqueue_head(&afe->wait);

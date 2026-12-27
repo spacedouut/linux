@@ -9,6 +9,15 @@ config QCOM_TSENS
 	  Also able to set threshold temperature for both hot and cold and update
 	  when a threshold is reached.
 
+config QCOM_PMI8998_BATT_INFO
+	tristate "Qualcomm PMI8998 battery temperature"
+	depends on MFD_SPMI_PMIC && THERMAL_OF
+	help
+	  Read pack temperature from a firmware-initialized PMI8998 fuel
+	  gauge. This leaves charging and gauge configuration untouched.
+	  A device tree thermal zone is required. A missing battery or
+	  unavailable temperature sample is reported as a read error.
+
 config QCOM_SPMI_ADC_TM5
 	tristate "Qualcomm SPMI PMIC Thermal Monitor ADC5"
 	depends on OF && SPMI && IIO
