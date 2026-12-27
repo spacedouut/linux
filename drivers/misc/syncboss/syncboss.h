@@ -2,6 +2,7 @@
 #ifndef _SYNCBOSS_H
 #define _SYNCBOSS_H
 
+#include <linux/atomic.h>
 #include <linux/kernel.h>
 #include <linux/of.h>
 #include <linux/spi/spi.h>
@@ -13,9 +14,9 @@
 
 /* Device stats */
 struct syncboss_stats {
-	u32 num_bad_magic_numbers;
-	u32 num_bad_checksums;
-	u32 num_rejected_transactions;
+	atomic_t num_bad_magic_numbers;
+	atomic_t num_bad_checksums;
+	atomic_t num_rejected_transactions;
 
 	s32 last_awake_dur_ms;
 	s32 last_asleep_dur_ms;

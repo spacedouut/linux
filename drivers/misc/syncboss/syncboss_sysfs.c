@@ -344,9 +344,9 @@ static ssize_t stats_show(struct device *dev,
 		"last_awake_dur_ms:        : %d\n"
 		"last_asleep_dur_ms:       : %d\n"
 		"",
-		devdata->stats.num_bad_magic_numbers,
-		devdata->stats.num_bad_checksums,
-		devdata->stats.num_rejected_transactions,
+		atomic_read(&devdata->stats.num_bad_magic_numbers),
+		atomic_read(&devdata->stats.num_bad_checksums),
+		atomic_read(&devdata->stats.num_rejected_transactions),
 
 		devdata->stats.last_awake_dur_ms,
 		devdata->stats.last_asleep_dur_ms
@@ -368,12 +368,17 @@ static ssize_t stats_store(struct device *dev,
 		return -EINVAL;
 
 	status = mutex_lock_interruptible(&devdata->state_mutex);
-	if (status == 0) {
-		memset(&devdata->stats, 0, sizeof(devdata->stats));
-		status = count;
-	}
+	if (status)
+		return status;
+
+	/* The SPI worker updates these counters without state_mutex. */
+	atomic_set(&devdata->stats.num_bad_magic_numbers, 0);
+	atomic_set(&devdata->stats.num_bad_checksums, 0);
+	atomic_set(&devdata->stats.num_rejected_transactions, 0);
+	devdata->stats.last_awake_dur_ms = 0;
+	devdata->stats.last_asleep_dur_ms = 0;
 	mutex_unlock(&devdata->state_mutex);
-	return status;
+	return count;
 }
 
 static ssize_t spi_max_clk_rate_show(struct device *dev,

@@ -990,13 +990,13 @@ static bool spi_nrf_sanity_check_trans(struct syncboss_dev_data *devdata)
 			dev_err_ratelimited(&devdata->spi->dev,
 					    "Bad magic number detected: 0x%08x",
 					    trans->header.magic_num);
-		++devdata->stats.num_bad_magic_numbers;
+		atomic_inc(&devdata->stats.num_bad_magic_numbers);
 		return false;
 	}
 
 	if (calculate_checksum(trans, devdata->transaction_length) != 0) {
 		dev_err_ratelimited(&devdata->spi->dev, "Bad checksum detected");
-		++devdata->stats.num_bad_checksums;
+		atomic_inc(&devdata->stats.num_bad_checksums);
 		return false;
 	}
 
@@ -1022,7 +1022,7 @@ static int process_rx_data(struct syncboss_dev_data *devdata,
 		 */
 		if (!recent_reset_event(devdata))
 			dev_warn_ratelimited(&devdata->spi->dev, "SPI transaction rejected by SyncBoss");
-		devdata->stats.num_rejected_transactions++;
+		atomic_inc(&devdata->stats.num_rejected_transactions);
 		return -EIO;
 	}
 
