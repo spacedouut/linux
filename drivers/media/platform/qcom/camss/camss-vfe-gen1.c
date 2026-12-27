@@ -44,6 +44,13 @@ static int vfe_disable_output(struct vfe_line *line)
 
 	spin_lock_irqsave(&vfe->output_lock, flags);
 
+	/* With the ISPIF input idle no SOF or register latch will arrive. */
+	if (line->video_out.ispif_idle && line->id != VFE_LINE_PIX) {
+		for (i = 0; i < output->wm_num; i++)
+			vfe->ops_gen1->wm_enable(vfe, output->wm_idx[i], 0);
+		goto disconnect;
+	}
+
 	output->gen1.wait_sof = 1;
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
 
@@ -65,6 +72,7 @@ static int vfe_disable_output(struct vfe_line *line)
 
 	spin_lock_irqsave(&vfe->output_lock, flags);
 
+disconnect:
 	if (line->id != VFE_LINE_PIX) {
 		vfe->ops_gen1->wm_frame_based(vfe, output->wm_idx[0], 0);
 		vfe->ops_gen1->bus_disconnect_wm_from_rdi(vfe, output->wm_idx[0], line->id);

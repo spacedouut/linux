@@ -95,12 +95,20 @@ static void csid_configure_stream(struct csid_device *csid, u8 enable)
 						    input_format->code);
 
 			val = phy->lane_cnt - 1;
-			val |= phy->lane_assign << 4;
+			/* The v5 decoder requires a complete lane map. */
+			if (csid->camss->res->version == CAMSS_8998 &&
+			    phy->lane_cnt == 1 && !phy->lane_assign)
+				val |= 0x3210 << 4;
+			else
+				val |= phy->lane_assign << 4;
 
 			writel_relaxed(val, csid->base + CAMSS_CSID_CORE_CTRL_0);
 
 			val = phy->csiphy_id << 17;
-			val |= 0x9;
+			if (csid->camss->res->version == CAMSS_8998)
+				val |= GENMASK(3, 0);
+			else
+				val |= 0x9;
 
 			writel_relaxed(val, csid->base + CAMSS_CSID_CORE_CTRL_1);
 		}

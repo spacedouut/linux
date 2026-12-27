@@ -1370,6 +1370,13 @@ static struct clk_branch gcc_boot_rom_ahb_clk = {
 	},
 };
 
+static CLK_FIXED_FACTOR_HW(mmss_gpll0_div, "mmss_gpll0_div",
+			   &gpll0_out_main.clkr.hw, 2, 1, 0);
+
+static struct clk_hw *gcc_msm8998_hws[] = {
+	&mmss_gpll0_div.hw,
+};
+
 static struct clk_branch gcc_mmss_gpll0_div_clk = {
 	.halt_check = BRANCH_HALT_DELAY,
 	.clkr = {
@@ -1378,7 +1385,7 @@ static struct clk_branch gcc_mmss_gpll0_div_clk = {
 		.hw.init = &(struct clk_init_data){
 			.name = "gcc_mmss_gpll0_div_clk",
 			.parent_hws = (const struct clk_hw *[]) {
-				&gpll0_out_main.clkr.hw,
+				&mmss_gpll0_div.hw,
 			},
 			.num_parents = 1,
 			.ops = &clk_branch2_ops,
@@ -3333,6 +3340,8 @@ static const struct regmap_config gcc_msm8998_regmap_config = {
 
 static const struct qcom_cc_desc gcc_msm8998_desc = {
 	.config = &gcc_msm8998_regmap_config,
+	.clk_hws = gcc_msm8998_hws,
+	.num_clk_hws = ARRAY_SIZE(gcc_msm8998_hws),
 	.clks = gcc_msm8998_clocks,
 	.num_clks = ARRAY_SIZE(gcc_msm8998_clocks),
 	.resets = gcc_msm8998_resets,

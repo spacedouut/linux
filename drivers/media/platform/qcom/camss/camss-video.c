@@ -348,6 +348,103 @@ static int video_check_format(struct camss_video *video)
 	return 0;
 }
 
+/*
+ * Each MSM8998 RDI path has its own ISPIF line and CSID. Two paths can
+ * share one D-PHY. Serialize first and last use across vb2 queues.
+ */
+static int camss_8998_stage(struct camss *camss, struct v4l2_subdev *sd, bool on)
+{
+	struct csiphy_device *phy = NULL;
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < camss->res->csiphy_num; i++)
+		if (sd == &camss->csiphy[i].subdev)
+			phy = &camss->csiphy[i];
+
+	if (phy) {
+		if (on && phy->lanes_enable_count) {
+			phy->lanes_enable_count++;
+			return 0;
+		}
+		if (!on && --phy->lanes_enable_count)
+			return 0;
+	}
+
+	ret = v4l2_subdev_call(sd, video, s_stream, on);
+	if (ret == -ENOIOCTLCMD)
+		ret = 0;
+	if (phy && on && !ret)
+		phy->lanes_enable_count++;
+
+	return ret;
+}
+
+static int camss_8998_stream(struct camss_video *video, bool enable)
+{
+	struct v4l2_subdev *path[5]; /* VFE, ISPIF, CSID, PHY, sensor */
+	struct media_pad *pad = &video->pad;
+	struct camss *camss = video->camss;
+	unsigned int n = 0, i;
+	int ret = 0;
+
+	guard(mutex)(&camss->stream_lock);
+	while ((pad = media_pad_remote_pad_first(pad))) {
+		struct media_entity *entity = pad->entity;
+
+		if (!is_media_entity_v4l2_subdev(entity))
+			break;
+		if (n == ARRAY_SIZE(path))
+			return -ELOOP;
+		path[n++] = media_entity_to_v4l2_subdev(entity);
+
+		for (i = 0; i < entity->num_pads; i++) {
+			if (!(entity->pads[i].flags & MEDIA_PAD_FL_SINK))
+				continue;
+			if (entity->ops && entity->ops->has_pad_interdep &&
+			    !entity->ops->has_pad_interdep(entity, pad->index, i))
+				continue;
+			pad = &entity->pads[i];
+			break;
+		}
+		if (i == entity->num_pads)
+			break;
+	}
+
+	if (n < 3)
+		return -ENOLINK;
+
+	if (enable) {
+		for (i = 0; i < n; i++) {
+			ret = camss_8998_stage(camss, path[i], true);
+			if (ret)
+				break;
+		}
+		if (!ret)
+			return 0;
+
+		/* Unwind only stages which started successfully. */
+		n = i;
+	}
+
+	/*
+	 * A source stopped externally cannot provide another frame boundary.
+	 * Gate ISPIF first and wait for its idle status before dismantling RDI.
+	 */
+	if (n >= 2)
+		swap(path[0], path[1]);
+	for (i = 0; i < n; i++) {
+		int err = camss_8998_stage(camss, path[i], false);
+
+		if (!i && n >= 2)
+			video->ispif_idle = !err;
+		if (err)
+			dev_warn(camss->dev, "Failed to stop %s: %d\n", path[i]->name, err);
+	}
+	video->ispif_idle = false;
+	return ret;
+}
+
 static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	struct camss_video *video = vb2_get_drv_priv(q);
@@ -368,6 +465,13 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 		ret = video_check_format(video);
 		if (ret < 0)
 			goto error;
+	}
+
+	if (video->camss->res->version == CAMSS_8998) {
+		ret = camss_8998_stream(video, true);
+		if (ret)
+			goto error;
+		return 0;
 	}
 
 	entity = &vdev->entity;
@@ -452,6 +556,11 @@ static void video_stop_streaming(struct vb2_queue *q)
 	struct v4l2_subdev *subdev;
 	int ret, i;
 
+	if (video->camss->res->version == CAMSS_8998) {
+		camss_8998_stream(video, false);
+		goto done;
+	}
+
 	entity = &vdev->entity;
 	pad = &entity->pads[0];
 	while (1) {
@@ -516,6 +625,7 @@ static void video_stop_streaming(struct vb2_queue *q)
 			break;
 	}
 
+done:
 	video_device_pipeline_stop(vdev);
 
 	video->ops->flush_buffers(video, VB2_BUF_STATE_ERROR);
