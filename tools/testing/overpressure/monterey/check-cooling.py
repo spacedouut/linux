@@ -101,7 +101,9 @@ def check_maps(board, fan, battery):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--inactive", action="store_true", help="check a non-cooling tree")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--fan-only", action="store_true", help="check cooling without CPU clocks")
+    mode.add_argument("--inactive", action="store_true", help="check a non-cooling tree")
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
     args = parser.parse_args()
@@ -111,7 +113,8 @@ def main():
     for path in ("/soc@0/cpufreq@179c1000", "/soc@0/power-controller@179c8000",
                  "/soc@0/power-manager@17812000", "/soc@0/power-manager@17912000",
                  "/soc@0/spmi@800f000/pmic@2/battery@4100"):
-        expected = "disabled" if args.inactive else "okay"
+        disabled = args.inactive or (args.fan_only and not path.endswith("/battery@4100"))
+        expected = "disabled" if disabled else "okay"
         require(board.getprop(board.path_offset(path), "status").as_str() == expected, path)
     if args.inactive:
         require(board.path_offset("/pwm-fan", quiet=(libfdt.NOTFOUND,)) == -libfdt.NOTFOUND,

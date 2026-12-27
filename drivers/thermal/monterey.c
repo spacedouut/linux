@@ -3,10 +3,16 @@
 #define pr_fmt(fmt) "monterey-cooling: " fmt
 
 #include <linux/cpufreq.h>
+#include <linux/moduleparam.h>
 #include <linux/monterey-cooling.h>
 #include <linux/workqueue.h>
 
 #include "thermal_core.h"
+
+/* Keep initial OSM bring-up at row zero unless this boot opts into scaling. */
+static unsigned int monterey_max_khz = 300000;
+module_param(monterey_max_khz, uint, 0444);
+MODULE_PARM_DESC(monterey_max_khz, "Quest CPU test ceiling in kHz (default 300000)");
 
 /* The two policies share neither their clock nor their cap request. */
 static DEFINE_MUTEX(limits_lock);
@@ -127,13 +133,18 @@ static DECLARE_DELAYED_WORK(cooling_work, check_cooling);
 static void check_cooling(struct work_struct *work)
 {
 	struct cooling_sample sample = { .cool = true };
-	static const int max_khz[] = { 1900800, 2208000 };
+	static const unsigned int max_khz[] = { 1900800, 2208000 };
 	static bool running;
 	bool allow;
+	int ret;
 	unsigned int i;
 
-	sample.safe = !for_each_thermal_zone(check_zone, &sample) &&
-		      sample.seen == GENMASK(ARRAY_SIZE(zones) - 1, 0);
+	ret = for_each_thermal_zone(check_zone, &sample);
+	sample.safe = !ret && sample.seen == GENMASK(ARRAY_SIZE(zones) - 1, 0);
+	if (!sample.safe)
+		pr_warn_ratelimited("zone check failed: seen=%#lx err=%d\n", sample.seen, ret);
+	if (monterey_max_khz <= 300000)
+		sample.safe = false;
 	scoped_guard(mutex, &limits_lock) {
 		for (i = 0; i < ARRAY_SIZE(limits); i++)
 			sample.safe &= freq_qos_request_active(&limits[i]);
@@ -145,8 +156,10 @@ static void check_cooling(struct work_struct *work)
 		allow &= freq_qos_request_active(&limits[i]);
 
 	for (i = 0; i < ARRAY_SIZE(limits); i++) {
+		unsigned int cap = allow ? min(max_khz[i], monterey_max_khz) : 300000;
+
 		if (freq_qos_request_active(&limits[i]) &&
-		    freq_qos_update_request(&limits[i], allow ? max_khz[i] : 300000) < 0)
+		    freq_qos_update_request(&limits[i], cap) < 0)
 			pr_err_ratelimited("cannot update CPU%u limit\n", i * 4);
 	}
 
@@ -168,6 +181,8 @@ static int __init monterey_cooling_init(void)
 	osm = of_find_compatible_node(NULL, NULL, "qcom,msm8998-cpufreq-hw");
 	if (!of_device_is_available(osm))
 		return 0;
+
+	pr_info("requested ceiling %u kHz\n", monterey_max_khz);
 
 	/* Register before the OSM and before the fan can probe. */
 	ret = cpufreq_register_notifier(&monterey_nb, CPUFREQ_POLICY_NOTIFIER);

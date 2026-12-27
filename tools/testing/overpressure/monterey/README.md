@@ -290,6 +290,29 @@ for variant in pvt-b-sdc pvt-sdc; do
 done
 ```
 
+For stationary PVT Samsung (0x0e), check cooling first with the CPU
+clock controllers, CPRh and SAWs disabled. Use the same kernel for both
+stages and the matching RAM-only initramfs.
+
+```bash
+make qcom/msm8998-oculus-monterey-pvt-sdc-fan.dtb
+fan="$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-pvt-sdc-fan.dtb"
+"$tests/check-board.py" "$KBUILD_OUTPUT/vs1-pvt-sdc.dtb" "$fan"
+"$tests/check-cooling.py" --fan-only "$KBUILD_OUTPUT/vs1-pvt-sdc.dtb" "$fan"
+```
+
+Include `cooling-sample.sh` in the RAM initramfs. With proc and sysfs
+mounted, run `sh /cooling-sample.sh` once per second. Each tab-separated
+record contains uptime, field name and value. Require an end record,
+one pwmfan, all twelve distinct zones and the expected policies. Reject
+missing fields and ERR values. Compare successive fan IRQ counts and
+confirm real airflow independently.
+
+With this fan DTB expect no CPUFreq policies and full duty throughout.
+Verify the observations below before using the cooling DTB, which programs
+both CPU clusters even with the default ceiling. Check both policies at
+300000 kHz and full fan duty before requesting any higher limit.
+
 The checker compares the four-core rows for every speed bin with
 Meta's frequency and voltage corner tables. It also checks the CPU
 cooling maps, PMIC pin, PWM period, tachometer and L19 supply. It
@@ -298,10 +321,14 @@ cannot verify the actual fuse values, clock transitions or airflow.
 The fan uses Meta's running levels 120 and 255 and stays on when the
 display blanks. The high trips are 85 °C on all eight CPUs, both GPU
 sensors and memory, and 48 °C on the battery. The kernel requests full
-duty and caps both CPU policies at 300 MHz until five distinct good
-tachometer samples and valid cooling bindings permit scaling. The
-ceilings then rise to 1900800 and 2208000 kHz, subject to thermal and
-other policy limits. A missing sensor or stalled fan reinstates the cap.
+duty and caps both CPU policies at 300 MHz by default. For a separate
+boot, `thermal_sys.monterey_max_khz=364800` permits the first step on
+each cluster after five distinct good tachometer samples and valid
+cooling bindings. This also permits the fan to drop to 120. The setting
+is read-only at runtime. Each policy rounds down to a supported frequency,
+with upper bounds of 1900800 and 2208000 kHz respectively. A missing
+sensor or stalled fan reinstates the cap. Reported CPUFreq rates reflect
+requested LUT rows. They do not measure the actual clocks.
 
 On an authorized off-head bench, verify airflow first. Check the
 `pwmfan` hwmon device's `pwm1` and `fan1_input`, the twelve thermal
@@ -310,3 +337,20 @@ temperature with the same unit's 4.4 readings. The driver reads the
 existing battery gauge without starting the charger. Do not run the
 legacy fan override scripts. Stop on implausible feedback or unexpected
 heating. Test loss of cooling only in simulation.
+
+## Optional battery diagnostics on a cooling image
+
+Append `arch/arm64/configs/monterey-battery.config` to the cooling inputs
+before alldefconfig. Verify POWER_SUPPLY and QCOM_PMI8998_BATT_DIAGNOSTICS
+are built in and CHARGER_QCOM_SMB2 is off. Run the same DT checks above.
+Use only a supervised RAM test with storage disabled and no standby or
+charger services. A missing charger status can look like unplugged power.
+
+Read `/sys/class/power_supply/battery/{capacity,temp}` repeatedly. Compare
+with the same headset under comparable conditions on 4.4. Capacity is the
+hardware monotonic percentage without software full or empty overrides.
+Temperature is in tenths of a degree Celsius, rounded from the existing
+quarter-degree sample. Compare with `battery-thermal` in millidegrees
+(allow 50 m°C for rounding between simultaneous samples). The 4.4 gauge
+rounds to whole kelvins first. Check for errors, stale values and jumps.
+A successful read proves neither profile validity nor safe charging.
