@@ -11,6 +11,7 @@
 #include <linux/hwmon.h>
 #include <linux/interrupt.h>
 #include <linux/module.h>
+#include <linux/monterey-cooling.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
@@ -64,6 +65,13 @@ struct pwm_fan_ctx {
 	u64 pwm_duty_cycle_from_stopped;
 	u32 pwm_usec_from_stopped;
 	u8 pwm_shutdown;
+	bool guarded;
+	bool force_full;
+	bool pwm_failed;
+	bool stopped;
+	unsigned int good_samples;
+	unsigned long tach_stamp;
+	unsigned long last_check;
 };
 
 /* This handler assumes self resetting edge triggered interrupt. */
@@ -89,11 +97,16 @@ static void sample_timer(struct timer_list *t)
 
 			pulses = atomic_read(&tach->pulses);
 			atomic_sub(pulses, &tach->pulses);
-			tach->rpm = (unsigned int)(pulses * 1000 * 60) /
-				(ctx->pulses_per_revolution[i] * delta);
+			WRITE_ONCE(tach->rpm,
+				   div64_u64((u64)pulses * 60000,
+					     (u64)ctx->pulses_per_revolution[i] * delta));
 		}
 
 		ctx->sample_start = ktime_get();
+		if (ctx->guarded) {
+			/* Publish RPM before the watchdog observes this sample time. */
+			smp_store_release(&ctx->tach_stamp, jiffies);
+		}
 	}
 
 	mod_timer(&ctx->rpm_timer, jiffies + HZ);
@@ -354,7 +367,7 @@ static int pwm_fan_read(struct device *dev, enum hwmon_sensor_types type,
 		}
 		return -EOPNOTSUPP;
 	case hwmon_fan:
-		*val = ctx->tachs[channel].rpm;
+		*val = READ_ONCE(ctx->tachs[channel].rpm);
 		return 0;
 
 	default:
@@ -366,9 +379,11 @@ static umode_t pwm_fan_is_visible(const void *data,
 				  enum hwmon_sensor_types type,
 				  u32 attr, int channel)
 {
+	const struct pwm_fan_ctx *ctx = data;
+
 	switch (type) {
 	case hwmon_pwm:
-		return 0644;
+		return ctx->guarded ? 0444 : 0644;
 
 	case hwmon_fan:
 		return 0444;
@@ -420,11 +435,14 @@ pwm_fan_set_cur_state(struct thermal_cooling_device *cdev, unsigned long state)
 	if (!ctx || (state > ctx->pwm_fan_max_state))
 		return -EINVAL;
 
+	guard(mutex)(&ctx->lock);
 	if (state == ctx->pwm_fan_state)
 		return 0;
 
-	ret = set_pwm(ctx, ctx->pwm_fan_cooling_levels[state]);
+	ret = __set_pwm(ctx, ctx->force_full ? MAX_PWM : ctx->pwm_fan_cooling_levels[state]);
 	if (ret) {
+		if (ctx->guarded)
+			ctx->pwm_failed = true;
 		dev_err(&cdev->device, "Cannot set pwm!\n");
 		return ret;
 	}
@@ -439,6 +457,55 @@ static const struct thermal_cooling_device_ops pwm_fan_cooling_ops = {
 	.get_cur_state = pwm_fan_get_cur_state,
 	.set_cur_state = pwm_fan_set_cur_state,
 };
+
+#ifdef CONFIG_MONTEREY_THERMAL
+/* Called with the thermal list locked, never from the tachometer timer. */
+int monterey_fan_update(struct thermal_cooling_device *cdev, bool safe, bool cool)
+{
+	struct pwm_fan_ctx *ctx = cdev->devdata;
+	unsigned long stamp;
+	unsigned int rpm, pwm;
+	int ret;
+
+	if (cdev->ops != &pwm_fan_cooling_ops || !ctx->guarded)
+		return 0;
+
+	guard(mutex)(&ctx->lock);
+	if (ctx->stopped)
+		return -ENODEV;
+
+	/* Pair with sample_timer() to exclude an older RPM reading. */
+	stamp = smp_load_acquire(&ctx->tach_stamp);
+	rpm = ctx->tach_count == 1 ? READ_ONCE(ctx->tachs[0].rpm) : 0;
+	if (!safe || ctx->pwm_failed || rpm < 1000 || rpm > 8000 ||
+	    time_after(jiffies, stamp + 2 * HZ)) {
+		ctx->good_samples = 0;
+		ctx->force_full = true;
+	} else if (!cool) {
+		ctx->good_samples = 0;
+	} else if (ctx->force_full && stamp != ctx->last_check) {
+		if (++ctx->good_samples >= 5)
+			ctx->force_full = false;
+	}
+	ctx->last_check = stamp;
+
+	/* Keep the governor's request independent of the safety override. */
+	pwm = ctx->force_full ? MAX_PWM : ctx->pwm_fan_cooling_levels[ctx->pwm_fan_state];
+	if (ctx->pwm_failed || pwm != ctx->pwm_value) {
+		ret = __set_pwm(ctx, pwm);
+		if (ret) {
+			ctx->force_full = true;
+			ctx->good_samples = 0;
+			/* A failed fallback must be retried even if the cache says 255. */
+			ctx->pwm_failed = __set_pwm(ctx, MAX_PWM) != 0;
+			return ret;
+		}
+		ctx->pwm_failed = false;
+	}
+
+	return !ctx->force_full;
+}
+#endif
 
 static int pwm_fan_get_cooling_data(struct device *dev, struct pwm_fan_ctx *ctx)
 {
@@ -479,11 +546,21 @@ static int pwm_fan_get_cooling_data(struct device *dev, struct pwm_fan_ctx *ctx)
 	return 0;
 }
 
+static void pwm_fan_stop_timer(void *data)
+{
+	struct pwm_fan_ctx *ctx = data;
+
+	timer_shutdown_sync(&ctx->rpm_timer);
+}
+
 static void pwm_fan_cleanup(void *__ctx)
 {
 	struct pwm_fan_ctx *ctx = __ctx;
 
-	timer_delete_sync(&ctx->rpm_timer);
+	pwm_fan_stop_timer(ctx);
+	guard(mutex)(&ctx->lock);
+	ctx->stopped = true;
+	ctx->force_full = ctx->guarded;
 	if (ctx->pwm_shutdown) {
 		ctx->enable_mode = pwm_enable_reg_enable;
 		__set_pwm(ctx, ctx->pwm_shutdown);
@@ -554,6 +631,15 @@ static int pwm_fan_probe(struct platform_device *pdev)
 	ret = pwm_fan_get_cooling_data(dev, ctx);
 	if (ret)
 		return ret;
+
+	ctx->guarded = monterey_cooling_enabled();
+	ctx->force_full = ctx->guarded;
+	if (ctx->guarded)
+		ctx->pwm_shutdown = MAX_PWM;
+	if (ctx->guarded && (ctx->pwm_fan_max_state != 1 ||
+			     ctx->pwm_fan_cooling_levels[0] != 120 ||
+			     ctx->pwm_fan_cooling_levels[1] != MAX_PWM))
+		return -EINVAL;
 
 	/* use maximum cooling level if provided */
 	if (ctx->pwm_fan_cooling_levels)
@@ -648,6 +734,10 @@ static int pwm_fan_probe(struct platform_device *pdev)
 	}
 
 	if (ctx->tach_count > 0) {
+		/* Stop sampling before devres frees the tachometer arrays. */
+		ret = devm_add_action_or_reset(dev, pwm_fan_stop_timer, ctx);
+		if (ret)
+			return ret;
 		ctx->sample_start = ktime_get();
 		mod_timer(&ctx->rpm_timer, jiffies + HZ);
 
@@ -656,7 +746,7 @@ static int pwm_fan_probe(struct platform_device *pdev)
 
 	ret = device_property_read_u32(dev, "fan-shutdown-percent",
 				       &pwm_shutdown_percent);
-	if (!ret && pwm_shutdown_percent)
+	if (!ctx->guarded && !ret && pwm_shutdown_percent)
 		ctx->pwm_shutdown = (clamp(pwm_shutdown_percent, 0, 100) * 255) / 100;
 
 	ret = device_property_read_u32(dev, "fan-stop-to-start-percent",
@@ -711,6 +801,13 @@ static int pwm_fan_suspend(struct device *dev)
 {
 	struct pwm_fan_ctx *ctx = dev_get_drvdata(dev);
 
+	if (ctx->guarded) {
+		guard(mutex)(&ctx->lock);
+		ctx->force_full = true;
+		ctx->good_samples = 0;
+		return __set_pwm(ctx, MAX_PWM);
+	}
+
 	return pwm_fan_power_off(ctx, true);
 }
 
@@ -718,7 +815,7 @@ static int pwm_fan_resume(struct device *dev)
 {
 	struct pwm_fan_ctx *ctx = dev_get_drvdata(dev);
 
-	return set_pwm(ctx, ctx->pwm_value);
+	return set_pwm(ctx, ctx->guarded ? MAX_PWM : ctx->pwm_value);
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(pwm_fan_pm, pwm_fan_suspend, pwm_fan_resume);
