@@ -417,6 +417,14 @@ int ath10k_htt_setup(struct ath10k_htt *htt)
 	if (status)
 		return status;
 
+	/* The initial capability probe immediately powers WLAN down.
+	 * On MSM8998, arming RX for this unused session can trigger a
+	 * read at IOVA zero during WLFW_OFF. mac80211 starts the device
+	 * with the state already set to ON or RESTARTED.
+	 */
+	if (ar->bus_param.defer_rx_ring && ar->state == ATH10K_STATE_OFF)
+		return 0;
+
 	status = ath10k_htt_send_rx_ring_cfg(htt);
 	if (status) {
 		ath10k_warn(ar, "failed to setup rx ring: %d\n",

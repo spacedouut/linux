@@ -1404,6 +1404,7 @@ int ath10k_snoc_fw_indication(struct ath10k *ar, u64 type)
 
 		bus_params.dev_type = ATH10K_DEV_TYPE_LL;
 		bus_params.chip_id = ar_snoc->target_info.soc_version;
+		bus_params.defer_rx_ring = ar_snoc->msm8998;
 		ret = ath10k_core_register(ar, &bus_params);
 		if (ret) {
 			ath10k_err(ar, "Failed to register driver core: %d\n",
