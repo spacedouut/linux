@@ -11,7 +11,7 @@
 #include "msm_mmu.h"
 #include "msm_fence.h"
 #include "msm_gpu_trace.h"
-//#include "adreno/adreno_gpu.h"
+#include "adreno/adreno_gpu.h"
 
 #include <linux/string_helpers.h>
 #include <linux/devcoredump.h>
@@ -57,16 +57,34 @@ static int disable_pwrrail(struct msm_gpu *gpu)
 	return 0;
 }
 
+static int drop_opp_supply(struct msm_gpu *gpu)
+{
+	if (adreno_is_a540(to_adreno_gpu(gpu)) &&
+	    of_property_present(gpu->pdev->dev.of_node, "vdd-supply"))
+		return dev_pm_opp_set_rate(&gpu->pdev->dev, 0);
+
+	return 0;
+}
+
 static int enable_clk(struct msm_gpu *gpu)
 {
-	if (gpu->core_clk && gpu->fast_rate)
-		dev_pm_opp_set_rate(&gpu->pdev->dev, gpu->fast_rate);
+	int ret;
+
+	if (gpu->core_clk && gpu->fast_rate) {
+		ret = dev_pm_opp_set_rate(&gpu->pdev->dev, gpu->fast_rate);
+		if (ret)
+			return ret;
+	}
 
 	/* Set the RBBM timer rate to 19.2Mhz */
 	if (gpu->rbbmtimer_clk)
 		clk_set_rate(gpu->rbbmtimer_clk, 19200000);
 
-	return clk_bulk_prepare_enable(gpu->nr_clocks, gpu->grp_clks);
+	ret = clk_bulk_prepare_enable(gpu->nr_clocks, gpu->grp_clks);
+	if (ret)
+		drop_opp_supply(gpu);
+
+	return ret;
 }
 
 static int disable_clk(struct msm_gpu *gpu)
@@ -84,7 +102,8 @@ static int disable_clk(struct msm_gpu *gpu)
 	if (gpu->rbbmtimer_clk)
 		clk_set_rate(gpu->rbbmtimer_clk, 0);
 
-	return 0;
+	/* Drop the OPP core's GFX supply vote after parking the clock. */
+	return drop_opp_supply(gpu);
 }
 
 static int enable_axi(struct msm_gpu *gpu)
@@ -110,12 +129,17 @@ int msm_gpu_pm_resume(struct msm_gpu *gpu)
 		return ret;
 
 	ret = enable_clk(gpu);
-	if (ret)
+	if (ret) {
+		disable_pwrrail(gpu);
 		return ret;
+	}
 
 	ret = enable_axi(gpu);
-	if (ret)
+	if (ret) {
+		disable_clk(gpu);
+		disable_pwrrail(gpu);
 		return ret;
+	}
 
 	msm_devfreq_resume(gpu);
 

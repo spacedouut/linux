@@ -1272,6 +1272,15 @@ int adreno_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 
 	adreno_gpu_config.has_lpac = !!(config->info->quirks & ADRENO_QUIRK_LPAC);
 
+	/* Let the OPP core sequence the GFX rail around A540 clock changes. */
+	if (adreno_is_a540(adreno_gpu) && of_property_present(dev->of_node, "vdd-supply")) {
+		static const char * const supplies[] = { "vdd", NULL };
+
+		ret = devm_pm_opp_set_regulators(dev, supplies);
+		if (ret)
+			goto err_put_lpac_pdev;
+	}
+
 	ret = adreno_get_pwrlevels(dev, gpu);
 	if (ret)
 		goto err_put_lpac_pdev;
