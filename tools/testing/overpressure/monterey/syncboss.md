@@ -108,3 +108,39 @@ Check GPIO10 ownership before combining with display. Verify TE deltas
 against an active panel. With tracking stopped compare a five-second sbimu
 run to Nicolas' 4988 samples and zero timeouts. Check timestamp gaps, gravity,
 gyro bias and rejection counters. No hardware result is implied by a build.
+
+## Passive Touch stream check
+
+Build the [Touch check](syncboss-touch.c) with the exported kernel headers.
+Running it without arguments tests synthetic records only.
+
+```bash
+testdir=tools/testing/overpressure/monterey
+gcc -std=gnu11 -Wall -Werror -I"$KBUILD_OUTPUT/usr/include" \
+    "$testdir/syncboss-touch.c" -o "$KBUILD_OUTPUT/syncboss-touch"
+"$KBUILD_OUTPUT/syncboss-touch"
+```
+
+For a separately approved, off-head test on PVT B, cross-compile with
+`aarch64-linux-gnu-gcc -static` in place of `gcc`. Use the corrected stream
+filter and an already running native Monado session with its normal
+firmware checks and two known paired Quest 1 controllers. Keep the pairing
+page closed. Do not start another library client, change firmware policy,
+or run this during service startup, a restart or sleep. A stream handle
+can block the sensors HAL's exclusive startup check.
+
+Only `syncboss-touch --observe` opens a device. It opens a private
+read-only stream for five seconds, selects MCU types 0x8f and 0x93 on
+that descriptor and discards records queued before the filter took effect.
+It sends no commands. Wake each paired controller with a normal button.
+The program prints aggregate counts only. As described in Nicolas'
+`docs/controllers-native.md` sections 2–4 at the revision above, the
+LCON type and side follow the opaque ID. Other Pulsar data is counted
+separately. Changes can be zero if both hands were already connected.
+
+Exit 0 means both LCON sides were seen, 4 means insufficient evidence
+(including an idle radio or the old filter), 1 means an error and 2 means
+invalid arguments. Counts only verify transport. Check fresh per-hand
+presses, releases, motion and reconnection in the existing runtime
+separately. The program cannot establish pairing, firmware acceptance or
+a valid pose.
