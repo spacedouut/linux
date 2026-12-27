@@ -77,7 +77,8 @@ static int enable_clk(struct msm_gpu *gpu)
 		unsigned long rate = gpu->fast_rate;
 
 		/* Respect an existing thermal or userspace cap across runtime PM. */
-		if (to_adreno_gpu(gpu)->gfx_mem_acc) {
+		if (to_adreno_gpu(gpu)->gfx_mem_acc ||
+		    (IS_ENABLED(CONFIG_DRM_MSM_A540_KGSL) && adreno_is_a540(to_adreno_gpu(gpu)))) {
 			s32 max_khz = dev_pm_qos_read_value(dev, DEV_PM_QOS_MAX_FREQUENCY);
 
 			if (max_khz >= 0 && max_khz < DIV_ROUND_UP(rate, HZ_PER_KHZ)) {

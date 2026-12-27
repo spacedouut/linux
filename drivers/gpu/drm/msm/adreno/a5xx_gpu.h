@@ -39,6 +39,10 @@ struct a5xx_gpu {
 	phys_addr_t idle_ttbr0;
 	struct drm_gem_object *nop_bo;
 	u64 nop_iova;
+	/* A540 single-ring page table record, written with CP_CNTL.APRIV. */
+	struct drm_gem_object *pt_desc_bo;
+	u32 *pt_desc;
+	u64 pt_desc_iova;
 	u64 client_va_size;
 
 	struct msm_ringbuffer *cur_ring;

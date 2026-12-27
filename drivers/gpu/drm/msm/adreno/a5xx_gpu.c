@@ -252,6 +252,18 @@ static int a540_init_translation(struct msm_gpu *gpu)
 				 gpu->vm, &a5xx->nop_bo, &a5xx->nop_iova);
 	if (IS_ERR(nop))
 		return PTR_ERR(nop);
+
+	/*
+	 * Match the downstream pagetable_desc allocation. The switch runs
+	 * with APRIV set, but the normal ring fence write does not. Keep
+	 * their mappings separate on A540, which lacks automatic APRIV.
+	 */
+	a5xx->pt_desc = msm_gem_kernel_new(gpu->dev, PAGE_SIZE, MSM_BO_WC | MSM_BO_MAP_PRIV,
+					   gpu->vm, &a5xx->pt_desc_bo, &a5xx->pt_desc_iova);
+	if (IS_ERR(a5xx->pt_desc))
+		return PTR_ERR(a5xx->pt_desc);
+	msm_gem_object_set_name(a5xx->pt_desc_bo, "a540-pagetable");
+
 	nop[0] = PKT7(CP_NOP, 1);
 	nop[1] = 0;
 	wmb(); /* Publish the prefetch barrier before any ring can use it. */
@@ -269,7 +281,7 @@ static void a540_wait_idle(struct msm_ringbuffer *ring)
 static void a540_switch_pt(struct a5xx_gpu *a5xx, struct msm_ringbuffer *ring,
 			   phys_addr_t ttbr, u32 context)
 {
-	u64 desc = rbmemptr(ring, ttbr0);
+	u64 desc = a5xx->pt_desc_iova;
 
 	OUT_PKT7(ring, CP_SET_PROTECTED_MODE, 1);
 	OUT_RING(ring, 0);
@@ -874,15 +886,23 @@ static int a5xx_zap_shader_init(struct msm_gpu *gpu)
 static int a540_check_switch(struct msm_gpu *gpu, phys_addr_t ttbr, u32 context)
 {
 	struct adreno_smmu_priv *smmu = &gpu->adreno_smmu;
+	struct a5xx_gpu *a5xx = to_a5xx_gpu(to_adreno_gpu(gpu));
 	struct adreno_smmu_fault_info info = {};
 
-	a540_switch_pt(to_a5xx_gpu(to_adreno_gpu(gpu)), gpu->rb[0], ttbr, context);
+	/* Require a fresh descriptor write on every start, including resume. */
+	memset(a5xx->pt_desc, 0xff, 3 * sizeof(u32));
+	a540_switch_pt(a5xx, gpu->rb[0], ttbr, context);
 	a5xx_flush(gpu, gpu->rb[0], true);
 	if (!a5xx_idle(gpu, gpu->rb[0]))
 		return -ETIMEDOUT;
 
 	smmu->get_fault_info(smmu->cookie, &info);
 	if (info.contextbank || info.ttbr0 != ttbr || info.contextidr != context)
+		return -EIO;
+	dma_rmb();
+	if (READ_ONCE(a5xx->pt_desc[0]) != lower_32_bits(ttbr) ||
+	    READ_ONCE(a5xx->pt_desc[1]) != upper_32_bits(ttbr) ||
+	    READ_ONCE(a5xx->pt_desc[2]) != context)
 		return -EIO;
 	return 0;
 }
@@ -1248,6 +1268,7 @@ static void a5xx_destroy(struct msm_gpu *gpu)
 
 	a5xx_preempt_fini(gpu);
 	put_pid(a5xx_gpu->max_priority_tid);
+	msm_gem_kernel_put(a5xx_gpu->pt_desc_bo, gpu->vm);
 	msm_gem_kernel_put(a5xx_gpu->nop_bo, gpu->vm);
 	if (a5xx_gpu->probe_pt)
 		a5xx_gpu->probe_pt->funcs->destroy(a5xx_gpu->probe_pt);
