@@ -315,6 +315,7 @@ static int ath10k_install_key(struct ath10k_vif *arvif,
 
 	lockdep_assert_held(&ar->conf_mutex);
 
+	ar->install_key_result = 0;
 	reinit_completion(&ar->install_key_done);
 
 	if (arvif->nohwcrypt)
@@ -328,7 +329,7 @@ static int ath10k_install_key(struct ath10k_vif *arvif,
 	if (time_left == 0)
 		return -ETIMEDOUT;
 
-	return 0;
+	return ar->install_key_result;
 }
 
 static int ath10k_install_peer_wep_keys(struct ath10k_vif *arvif,
@@ -3185,6 +3186,13 @@ static void ath10k_bss_assoc(struct ieee80211_hw *hw,
 	}
 }
 
+/* WCN3990 firmware can crash if a station is brought down before STOP. */
+static bool ath10k_sta_down_after_stop(struct ath10k_vif *arvif)
+{
+	return arvif->ar->hw_rev == ATH10K_HW_WCN3990 &&
+	       arvif->vif->type == NL80211_IFTYPE_STATION;
+}
+
 static void ath10k_bss_disassoc(struct ieee80211_hw *hw,
 				struct ieee80211_vif *vif)
 {
@@ -3198,10 +3206,12 @@ static void ath10k_bss_disassoc(struct ieee80211_hw *hw,
 	ath10k_dbg(ar, ATH10K_DBG_MAC, "mac vdev %i disassoc bssid %pM\n",
 		   arvif->vdev_id, arvif->bssid);
 
-	ret = ath10k_wmi_vdev_down(ar, arvif->vdev_id);
-	if (ret)
-		ath10k_warn(ar, "failed to down vdev %i: %d\n",
-			    arvif->vdev_id, ret);
+	if (!ath10k_sta_down_after_stop(arvif) || !arvif->is_started) {
+		ret = ath10k_wmi_vdev_down(ar, arvif->vdev_id);
+		if (ret)
+			ath10k_warn(ar, "failed to down vdev %i: %d\n",
+				    arvif->vdev_id, ret);
+	}
 
 	arvif->def_wep_key_idx = -1;
 
@@ -9090,9 +9100,15 @@ ath10k_mac_op_unassign_vif_chanctx(struct ieee80211_hw *hw,
 	}
 
 	ret = ath10k_vdev_stop(arvif);
-	if (ret)
+	if (ret) {
 		ath10k_warn(ar, "failed to stop vdev %i: %d\n",
 			    arvif->vdev_id, ret);
+	} else if (ath10k_sta_down_after_stop(arvif)) {
+		ret = ath10k_wmi_vdev_down(ar, arvif->vdev_id);
+		if (ret)
+			ath10k_warn(ar, "failed to down vdev %i: %d\n",
+				    arvif->vdev_id, ret);
+	}
 
 	arvif->is_started = false;
 
