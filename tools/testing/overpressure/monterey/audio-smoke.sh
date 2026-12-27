@@ -21,12 +21,14 @@ set_control() {
 }
 play='PRI_MI2S_RX Audio Mixer MultiMedia1'
 capture='MultiMedia1 Mixer PRI_MI2S_TX'
-pid=
+player=
+recorder=
 cleanup() {
-	if [ -n "$pid" ]; then
+	for pid in "$player" "$recorder"; do
+		[ -n "$pid" ] || continue
 		kill "$pid" 2>/dev/null || :
 		wait "$pid" 2>/dev/null || :
-	fi
+	done
 	set_control 'Playback Route' Off || :
 	set_control 'Mic Capture Switch' off || :
 	set_control "$play" off || :
@@ -39,19 +41,62 @@ trap 'exit 1' HUP INT TERM
 set_control 'Playback Route' Off
 set_control 'Mic Capture Switch' off
 set_control "$play" on
-set -- -t raw -r 48000 -f S16_LE -c 2 --period-size=960 --buffer-size=3840
+playback() {
+	timeout 10 aplay --fatal-errors -D "hw:$card,0" -t raw -r 48000 -f S16_LE \
+		-c 2 --period-size=960 --buffer-size=3840 -d "$1" /dev/zero &
+	player=$!
+}
+record() {
+	timeout 10 arecord --fatal-errors -D "hw:$card,0" -t raw -r 48000 -f S16_LE \
+		-c 1 --period-size=960 --buffer-size=3840 -d "$1" - >/dev/null &
+	recorder=$!
+}
+position() {
+	awk '/^state:/ { run = ($2 == "RUNNING") }
+	     /^hw_ptr/ { ptr = $3 }
+	     END { if (!run || !ptr) exit 1; print ptr }' \
+		"/proc/asound/card$card/pcm0$1/sub0/status"
+}
+overlap() {
+	sleep 1
+	position p >/dev/null
+	position c >/dev/null
+}
+progress() {
+	before=$(position "$1")
+	sleep 0.2
+	after=$(position "$1")
+	echo "PCM 0$1 after peer close: $before -> $after"
+	[ "$after" -gt "$before" ]
+}
+
 if [ "$duplex" -eq 0 ]; then
-	timeout 7 aplay -D "hw:$card,0" "$@" -d 2 /dev/zero
+	playback 2
+	wait "$player"
+	player=
 	echo "Silent playback completed."
 	exit 0
 fi
 set_control "$capture" on
-timeout 14 arecord -D "hw:$card,0" "$@" -d 8 - >/dev/null &
-pid=$!
+
+# Start cold with capture. Draining playback must not starve its reads.
+record 5
 sleep 1
-timeout 9 aplay -D "hw:$card,0" "$@" -d 4 /dev/zero
-status=0
-wait "$pid" || status=$?
-pid=
-[ "$status" -eq 0 ] || exit "$status"
+playback 2
+overlap
+wait "$player"
+player=
+progress c
+wait "$recorder"
+recorder=
+
+playback 5
+sleep 1
+record 2
+overlap
+wait "$recorder"
+recorder=
+progress p
+wait "$player"
+player=
 echo "Silent duplex completed. Verify both amp enables stayed low on the scope."

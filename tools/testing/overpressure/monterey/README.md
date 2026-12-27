@@ -107,16 +107,18 @@ control and PCM devices directly so a small initramfs needs only the ALSA
 `/proc/asound/cardN/pcm0p/sub0/status` reports RUNNING with an advancing
 `hw_ptr`. At 48 kHz each 960-frame period takes 20 ms.
 
-For duplex, `audio-smoke.sh CARD_NUMBER` sends four seconds of silence and
-discards eight seconds of muted capture. Repeat after suspend and resume.
-This tests stream completion only. Audible output and microphone levels
-require separate qualification.
+For duplex, use `audio-smoke.sh CARD_NUMBER` first on a fresh boot without
+tracing. Use ALSA utilities with `--fatal-errors`, procfs and awk. The
+test starts five seconds of muted mono capture and overlaps two seconds
+of stereo silence, then repeats with playback first. It requires both
+streams to run together, the surviving hardware pointer to advance after
+the shorter stream closes and all four processes to exit successfully.
+Repeat across cold boots and after suspend and resume. No capture is saved.
 
-Both directions use MultiMedia1 on PCM 0, matching the 4.4 SteamOS
-profile. Set the playback mixer to PRI_MI2S_RX and the capture mixer to
-PRI_MI2S_TX. Each open uses an independent Q6ASM session at 48 kHz,
-stereo S16_LE. Verify both open orders and check the surviving stream
-after closing its peer. The codec mixer controls still differ from 4.4.
+Both directions use MultiMedia1 on PCM 0 at 48 kHz S16_LE with 960 frames
+per period and four periods, matching the SteamOS PipeWire nodes. Each
+open uses its own Q6ASM session. Primary MI2S stays stereo in both
+directions. This test cannot verify audible output or microphone levels.
 
 ## Optional Samsung display test
 
