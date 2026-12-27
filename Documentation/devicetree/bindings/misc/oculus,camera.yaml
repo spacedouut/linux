@@ -22,6 +22,25 @@ properties:
     description: Camera analog supply
   cam_vdig-supply:
     description: Camera digital supply
+  port:
+    $ref: /schemas/graph.yaml#/$defs/port-base
+    additionalProperties: false
+    properties:
+      endpoint:
+        $ref: /schemas/media/video-interfaces.yaml#
+        unevaluatedProperties: false
+        properties:
+          clock-lanes:
+            enum: [1, 3]
+          data-lanes:
+            items:
+              - enum: [0, 2]
+        required:
+          - clock-lanes
+          - data-lanes
+          - remote-endpoint
+    required:
+      - endpoint
   pwdn-gpios:
     description: Active-low camera power down signal monitored by the AP
     maxItems: 1
