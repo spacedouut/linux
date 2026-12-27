@@ -10,6 +10,7 @@ import re
 import struct
 
 WLAN = "ath10k/WCN3990/hw1.0/"
+PROX = {"PROX_PS_CAL_VERSION", "PROX_PS_CANC", "PROX_PS_THDL", "PROX_PS_THDH"}
 REQUIRED = {
     "CM710X.bin", "qcom/a530_pm4.fw", "qcom/a530_pfp.fw", "qcom/a540_gpmu.fw2",
     "qcom/monterey/mba.mbn", "qcom/monterey/wlanmdsp.mbn",
@@ -67,6 +68,23 @@ def check_image(path, base, size):
             f"{path.name}: outside reserved memory")
 
 
+def check_proximity(files):
+    # Mirror read_cal_int() and prox_cal_valid() in syncboss_spi.c.
+    if not PROX.intersection(files):
+        return
+    require(PROX.issubset(files), "incomplete proximity calibration")
+    values = {}
+    for name in PROX:
+        with files[name].open("rb") as src:
+            data = src.read(16)
+        require(len(data) < 16 and re.fullmatch(rb"\+?[0-9]+\n?", data),
+                "invalid proximity calibration format")
+        values[name] = int(data, 10)
+        require(values[name] <= 65535, "proximity value exceeds u16")
+    require(values["PROX_PS_CAL_VERSION"] <= 255, "proximity version exceeds u8")
+    require(values["PROX_PS_THDL"] < values["PROX_PS_THDH"], "invalid proximity thresholds")
+
+
 def check(root, manifest, wireless=None, early=False, venus=False):
     files = {}
     for path in root.rglob("*"):
@@ -74,6 +92,7 @@ def check(root, manifest, wireless=None, early=False, venus=False):
         if not path.is_dir():
             require(path.is_file() and path.stat().st_size, "empty or special firmware file")
             files[path.relative_to(root).as_posix()] = path
+    check_proximity(files)
     images = IMAGES.copy()
     if venus:
         images["qcom/monterey/venus.mdt"] = (0x8b400000, 0x500000)
@@ -133,5 +152,7 @@ if __name__ == "__main__":
         parser.error(str(exc))
     if args.early or args.wireless:
         print("Radio firmware deferred to the installed system, not verified here")
+    if not (args.firmware / "PROX_PS_CAL_VERSION").is_file():
+        print("No proximity calibration staged. Wear detection needs the unit's four PROX_PS files.")
     print(f"{count} staged files, split firmware and carveouts passed, "
           + ("SHA-256 verified" if args.manifest else "no digest manifest checked"))

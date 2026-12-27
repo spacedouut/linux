@@ -232,6 +232,9 @@ static ssize_t transaction_period_us_store(struct device *dev,
 		return -EINVAL;
 	}
 
+	if (temp_transaction_period_us > U32_MAX / NSEC_PER_USEC)
+		return -ERANGE;
+
 	status = mutex_lock_interruptible(&devdata->state_mutex);
 	if (status != 0) {
 		/* Failed to get the sem */
@@ -240,7 +243,8 @@ static ssize_t transaction_period_us_store(struct device *dev,
 		return status;
 	}
 
-	devdata->next_stream_settings.transaction_period_ns = temp_transaction_period_us * 1000;
+	devdata->next_stream_settings.transaction_period_ns =
+		temp_transaction_period_us * NSEC_PER_USEC;
 	status = count;
 
 	if (devdata->is_streaming) {
@@ -295,6 +299,9 @@ static ssize_t minimum_time_between_transactions_us_store(struct device *dev,
 		return -EINVAL;
 	}
 
+	if (temp_minimum_time_between_transactions_us > U32_MAX / NSEC_PER_USEC)
+		return -ERANGE;
+
 	status = mutex_lock_interruptible(&devdata->state_mutex);
 	if (status != 0) {
 		/* Failed to get the sem */
@@ -344,9 +351,9 @@ static ssize_t stats_show(struct device *dev,
 		"last_awake_dur_ms:        : %d\n"
 		"last_asleep_dur_ms:       : %d\n"
 		"",
-		devdata->stats.num_bad_magic_numbers,
-		devdata->stats.num_bad_checksums,
-		devdata->stats.num_rejected_transactions,
+		atomic_read(&devdata->stats.num_bad_magic_numbers),
+		atomic_read(&devdata->stats.num_bad_checksums),
+		atomic_read(&devdata->stats.num_rejected_transactions),
 
 		devdata->stats.last_awake_dur_ms,
 		devdata->stats.last_asleep_dur_ms
@@ -368,12 +375,17 @@ static ssize_t stats_store(struct device *dev,
 		return -EINVAL;
 
 	status = mutex_lock_interruptible(&devdata->state_mutex);
-	if (status == 0) {
-		memset(&devdata->stats, 0, sizeof(devdata->stats));
-		status = count;
-	}
+	if (status)
+		return status;
+
+	/* The SPI worker updates these counters without state_mutex. */
+	atomic_set(&devdata->stats.num_bad_magic_numbers, 0);
+	atomic_set(&devdata->stats.num_bad_checksums, 0);
+	atomic_set(&devdata->stats.num_rejected_transactions, 0);
+	devdata->stats.last_awake_dur_ms = 0;
+	devdata->stats.last_asleep_dur_ms = 0;
 	mutex_unlock(&devdata->state_mutex);
-	return status;
+	return count;
 }
 
 static ssize_t spi_max_clk_rate_show(struct device *dev,
@@ -462,7 +474,7 @@ static ssize_t poll_prio_show(struct device *dev,
 		return status;
 	}
 
-	retval = scnprintf(buf, PAGE_SIZE, "%d\n", devdata->poll_prio);
+	retval = scnprintf(buf, PAGE_SIZE, "%d\n", devdata->next_stream_settings.poll_prio);
 
 	mutex_unlock(&devdata->state_mutex);
 	return retval;
@@ -495,7 +507,7 @@ static ssize_t poll_prio_store(struct device *dev,
 		return status;
 	}
 
-	devdata->poll_prio = temp_priority;
+	devdata->next_stream_settings.poll_prio = temp_priority;
 
 	if (devdata->is_streaming) {
 		dev_info(dev,

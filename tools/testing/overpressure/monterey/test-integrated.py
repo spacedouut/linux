@@ -154,6 +154,28 @@ class Fixtures(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing"):
             check(root, None)
 
+    def test_proximity(self):
+        root = self.firmware()
+        check = fw["check"]
+        check(root, None)
+        self.put("fw/PROX_PS_CANC", b"+65535\n")
+        with self.assertRaisesRegex(ValueError, "incomplete proximity"):
+            check(root, None)
+        self.put("fw/PROX_PS_CAL_VERSION", b"255")
+        self.put("fw/PROX_PS_THDL", b"0")
+        self.put("fw/PROX_PS_THDH", b"000000000000001")
+        check(root, None)
+        for key, bad in (("CANC", b"65536"), ("CANC", b"1\0"), ("CANC", b"-1"),
+                         ("CANC", b"0" * 16), ("CANC", b"1\n\n"), ("CAL_VERSION", b"256"),
+                         ("THDL", b"1"), ("THDL", b"2")):
+            with self.subTest(key=key, bad=bad):
+                path = root / ("PROX_PS_" + key)
+                original = path.read_bytes()
+                path.write_bytes(bad)
+                with self.assertRaisesRegex(ValueError, "proximity"):
+                    check(root, None)
+                path.write_bytes(original)
+
     def test_venus_firmware(self):
         root = self.firmware()
         check = fw["check"]
