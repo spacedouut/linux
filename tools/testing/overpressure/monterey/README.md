@@ -184,7 +184,7 @@ cat "$cfg"/monterey{,-display,-wifi}.config | awk '!seen[$0]++' \
 make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/wifi.inputs" alldefconfig
 target=msm8998-oculus-monterey-pvt-b-sdc-display-wifi
 make -j4 Image.gz "qcom/$target.dtb"
-tools/testing/overpressure/monterey/check-board.py --display \
+tools/testing/overpressure/monterey/check-board.py --wifi \
     "$KBUILD_OUTPUT/vs1-pvt-b-sdc.dtb" \
     "$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/$target.dtb"
 ```
@@ -204,6 +204,8 @@ protection domain. Keep these inputs private and paired to the headset.
 The modem stays offline until userspace starts it. In a dedicated test
 initramfs, verify storage is absent and supply volatile remote storage,
 TFTP and DIAG over QRTR before starting the modem once. Keep automatic
-recovery disabled for the experiment. Check for IOMMU faults at startup
-and under load. A registered interface alone does not prove association
-or throughput. QEMU cannot exercise this radio.
+recovery disabled for the experiment. On PVT B, ANOC2 reported reads at
+IOVA zero on stream 0x1900 during firmware startup and WLAN power-down.
+Keep translation enabled and check for faults during traffic separately.
+Verify negotiated SAE, gateway traffic, reassociation with WPA2 and
+explicit disconnect and reconnect. QEMU cannot exercise this radio.
