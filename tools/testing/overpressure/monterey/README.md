@@ -428,6 +428,36 @@ existing battery gauge without starting the charger. Do not run the
 legacy fan override scripts. Stop on implausible feedback or unexpected
 heating. Test loss of cooling only in simulation.
 
+### Isolated PVT B CPU trials
+
+The integrated PVT B SDC (8/0x0c) RAM test also accepts a pair in
+`thermal_sys.monterey_max_khz`, in policy 0, policy 4 order. Leave the
+default at 300000. Each pair below is for a separate supervised boot.
+Use the timed isolated handoff only. Do not use on PVT (0x0e).
+
+| CPU0 kHz | CPU4 kHz |
+| --- | --- |
+| 364800 | 345600 |
+| 672000 | 652800 |
+| 1036800 | 1056000 |
+| 1478400 | 1574400 |
+
+The last pair is bounded by Quest1-SteamOS `bc10346afe36`,
+`device/q1-steamos-manager.py` Powersave. A scalar 1574400 would also
+permit 1555200 on CPU0. All rows exist in Meta `6929f734ce0e`,
+`arch/arm/boot/dts/qcom/msm8998-v2.dtsi` for every speed bin.
+The existing OSM driver determines the actual available rows on each unit.
+
+The paired test retains the normal cooling checks and tightens the
+tachometer minimum to 1500 RPM. It requires positive readings below
+55 °C on silicon and 36 °C on the pack, where Nicolas' `kernel/fan-curve.patch`
+starts increasing duty. These are conservative test limits. The normal
+fan governor and all thermal trips stay in place. Expect five distinct
+good tach samples before either ceiling can rise, including after a fault.
+On a failed check stop the trial even if the limits recover. Verify real
+airflow and the 300 MHz baseline separately before any increase. Never
+induce heat or a physical fault.
+
 ## Optional battery diagnostics on a cooling image
 
 Append `arch/arm64/configs/monterey-battery.config` to the cooling inputs
