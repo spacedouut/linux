@@ -181,6 +181,12 @@ struct cooling_sample {
 	bool ready;
 };
 
+/* Use the stricter limits at boot clocks and with paired CPU ceilings. */
+static bool use_bench_limits(void)
+{
+	return monterey_max_khz == 300000 || cpu4_max_khz;
+}
+
 /* Both the zone and its bindings are stable under the list and zone locks. */
 static int check_zone(struct thermal_zone_device *tz, void *data)
 {
@@ -230,14 +236,10 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 			}
 		}
 	}
-	/* Stop at the SteamOS fan ramp, independently of the hot trips. */
-	if (monterey_gpu_test() &&
-	    (temp <= 0 || temp >= (i == ARRAY_SIZE(zones) - 1 ? 36000 : 55000)))
-		return -ERANGE;
 	if (!active || (i < 8 && (!passive || !critical)))
 		return -ENODEV;
-	/* Stop a paired bench test at the start of the SteamOS fan ramp. */
-	if (cpu4_max_khz && (temp <= 0 || temp >= (battery ? 36000 : 55000)))
+	/* Request full cooling at the start of the SteamOS fan ramp. */
+	if (use_bench_limits() && (temp <= 0 || temp >= (battery ? 36000 : 55000)))
 		return -ERANGE;
 	if (temp > low)
 		sample->cool = false;
@@ -250,7 +252,7 @@ static int check_fan(struct thermal_cooling_device *cdev, void *data)
 	struct cooling_sample *sample = data;
 	int ret;
 
-	ret = monterey_fan_update(cdev, sample->safe, sample->cool, cpu4_max_khz != 0);
+	ret = monterey_fan_update(cdev, sample->safe, sample->cool, use_bench_limits());
 	if (ret > 0)
 		sample->ready = true;
 
@@ -273,7 +275,7 @@ static void check_cooling(struct work_struct *work)
 	sample.safe = !ret && sample.seen == GENMASK(ARRAY_SIZE(zones) - 1, 0);
 	if (!sample.safe)
 		pr_warn_ratelimited("zone check failed: seen=%#lx err=%d\n", sample.seen, ret);
-	if (monterey_max_khz <= 300000 && !monterey_gpu_test())
+	if (monterey_max_khz < 300000)
 		sample.safe = false;
 	scoped_guard(mutex, &limits_lock) {
 		for (i = 0; i < ARRAY_SIZE(limits); i++)
