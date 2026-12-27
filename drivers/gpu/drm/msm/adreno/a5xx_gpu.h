@@ -32,8 +32,10 @@ struct a5xx_gpu {
 
 	uint32_t lm_leakage;
 
-	/* The probe TTBR0 is empty. The idle TTBR0 belongs to memptrs_vm. */
-	struct msm_mmu *probe_pt;
+	/* Probe and idle TTBR0 reserve the same last page, backed separately. */
+	struct drm_gpuvm *probe_vm;
+	struct drm_gem_object *probe_bo;
+	struct msm_rbmemptrs *probe;
 	phys_addr_t probe_ttbr0;
 	phys_addr_t idle_ttbr0;
 	struct drm_gem_object *nop_bo;
