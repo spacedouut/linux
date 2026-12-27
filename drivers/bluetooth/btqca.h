@@ -91,7 +91,15 @@ enum qca_tlv_type {
 	ELF_TYPE_PATCH,
 };
 
+struct qca_uart_quirks {
+	int (*drain_patch)(struct hci_dev *hdev);
+	unsigned int patch_delay_ms;
+	unsigned int reset_delay_ms;
+	bool disable_sleep;
+};
+
 struct qca_fw_config {
+	const struct qca_uart_quirks *quirks;
 	u8 type;
 	char fwname[64];
 	uint8_t user_baud_rate;
@@ -165,7 +173,8 @@ enum qca_btsoc_type {
 int qca_set_bdaddr_rome(struct hci_dev *hdev, const bdaddr_t *bdaddr);
 int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 		   enum qca_btsoc_type soc_type, struct qca_btsoc_version ver,
-		   const char *firmware_name, const char *rampatch_name);
+		   const char *firmware_name, const char *rampatch_name,
+		   const struct qca_uart_quirks *quirks);
 int qca_read_soc_version(struct hci_dev *hdev, struct qca_btsoc_version *ver,
 			 enum qca_btsoc_type);
 int qca_set_bdaddr(struct hci_dev *hdev, const bdaddr_t *bdaddr);
@@ -181,7 +190,8 @@ static inline int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 				 enum qca_btsoc_type soc_type,
 				 struct qca_btsoc_version ver,
 				 const char *firmware_name,
-				 const char *rampatch_name)
+				 const char *rampatch_name,
+				 const struct qca_uart_quirks *quirks)
 {
 	return -EOPNOTSUPP;
 }
