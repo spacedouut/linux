@@ -93,6 +93,7 @@ struct ath10k_qmi {
 	struct qmi_handle qmi_hdl;
 	struct sockaddr_qrtr sq;
 	struct work_struct event_work;
+	struct delayed_work boot_timeout;
 	struct workqueue_struct *event_wq;
 	struct list_head event_list;
 	spinlock_t event_lock; /* spinlock for qmi event list */
@@ -104,6 +105,7 @@ struct ath10k_qmi {
 	char fw_build_id[MAX_BUILD_ID_LEN + 1];
 	u32 fw_version;
 	bool fw_ready;
+	bool boot_powered;
 	char fw_build_timestamp[MAX_TIMESTAMP_LEN + 1];
 	struct ath10k_qmi_cal_data cal_data[MAX_NUM_CAL_V01];
 	bool msa_fixed_perm;

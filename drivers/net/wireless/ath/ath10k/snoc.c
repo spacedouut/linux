@@ -134,7 +134,7 @@ static struct ath10k_shadow_reg_cfg target_shadow_reg_cfg_map[] = {
 		},
 };
 
-static struct ce_attr host_ce_config_wlan[] = {
+static const struct ce_attr host_ce_config_wlan[] = {
 	/* CE0: host->target HTC control streams */
 	{
 		.flags = CE_ATTR_FLAGS,
@@ -241,6 +241,23 @@ static struct ce_attr host_ce_config_wlan[] = {
 	},
 };
 
+static const struct ce_attr *ath10k_snoc_ce_attr(struct ath10k *ar, unsigned int id)
+{
+	/* On MSM8998 CE5 is the IPA uplink. The target owns the destination
+	 * ring and expects a source write index even without IPA offload.
+	 */
+	static const struct ce_attr msm8998_ce5 = {
+		.flags = CE_ATTR_FLAGS | CE_ATTR_DIS_INTR,
+		.src_nentries = 2048,
+		.src_sz_max = 512,
+	};
+
+	if (id == 5 && ath10k_snoc_priv(ar)->msm8998)
+		return &msm8998_ce5;
+
+	return &host_ce_config_wlan[id];
+}
+
 static struct ce_pipe_config target_ce_config_wlan[] = {
 	/* CE0: host->target HTC control and raw streams */
 	{
@@ -292,7 +309,7 @@ static struct ce_pipe_config target_ce_config_wlan[] = {
 		.reserved = __cpu_to_le32(0),
 	},
 
-	/* CE5: target->host HTT (HIF->HTT) */
+	/* CE5: IPA uC -> target */
 	{
 		.pipenum = __cpu_to_le32(5),
 		.pipedir = __cpu_to_le32(PIPEDIR_OUT),
@@ -767,7 +784,7 @@ static void ath10k_snoc_hif_send_complete_check(struct ath10k *ar, u8 pipe,
 	if (!force) {
 		resources = ath10k_snoc_hif_get_free_queue_number(ar, pipe);
 
-		if (resources > (host_ce_config_wlan[pipe].src_nentries >> 1))
+		if (resources > (ath10k_snoc_ce_attr(ar, pipe)->src_nentries >> 1))
 			return;
 	}
 	ath10k_ce_per_engine_service(ar, pipe);
@@ -957,7 +974,7 @@ static int ath10k_snoc_init_pipes(struct ath10k *ar)
 	int i, ret;
 
 	for (i = 0; i < CE_COUNT; i++) {
-		ret = ath10k_ce_init_pipe(ar, i, &host_ce_config_wlan[i]);
+		ret = ath10k_ce_init_pipe(ar, i, ath10k_snoc_ce_attr(ar, i));
 		if (ret) {
 			ath10k_err(ar, "failed to initialize copy engine pipe %d: %d\n",
 				   i, ret);
@@ -1018,7 +1035,7 @@ static int ath10k_snoc_wlan_enable(struct ath10k *ar,
 				       NULL);
 }
 
-static int ath10k_hw_power_on(struct ath10k *ar)
+int ath10k_snoc_power_on(struct ath10k *ar)
 {
 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
 	int ret;
@@ -1047,7 +1064,7 @@ pwrseq_off:
 	return ret;
 }
 
-static int ath10k_hw_power_off(struct ath10k *ar)
+int ath10k_snoc_power_off(struct ath10k *ar)
 {
 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
 	int ret_seq = 0;
@@ -1086,7 +1103,7 @@ static void ath10k_snoc_hif_power_down(struct ath10k *ar)
 
 	ath10k_snoc_wlan_disable(ar);
 	ath10k_ce_free_rri(ar);
-	ath10k_hw_power_off(ar);
+	ath10k_snoc_power_off(ar);
 }
 
 static int ath10k_snoc_hif_power_up(struct ath10k *ar,
@@ -1097,7 +1114,7 @@ static int ath10k_snoc_hif_power_up(struct ath10k *ar,
 	ath10k_dbg(ar, ATH10K_DBG_SNOC, "%s:WCN3990 driver state = %d\n",
 		   __func__, ar->state);
 
-	ret = ath10k_hw_power_on(ar);
+	ret = ath10k_snoc_power_on(ar);
 	if (ret) {
 		ath10k_err(ar, "failed to power on device: %d\n", ret);
 		return ret;
@@ -1126,7 +1143,7 @@ err_free_rri:
 	ath10k_snoc_wlan_disable(ar);
 
 err_hw_power_off:
-	ath10k_hw_power_off(ar);
+	ath10k_snoc_power_off(ar);
 
 	return ret;
 }
@@ -1357,6 +1374,8 @@ static void ath10k_snoc_quirks_init(struct ath10k *ar)
 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
 	struct device *dev = &ar_snoc->dev->dev;
 
+	ar_snoc->msm8998 = of_machine_is_compatible("qcom,msm8998");
+
 	/* ignore errors, keep NULL if there is no property */
 	of_property_read_string(dev->of_node, "firmware-name", &ar->board_name);
 
@@ -1410,6 +1429,7 @@ static int ath10k_snoc_setup_resource(struct ath10k *ar)
 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
 	struct ath10k_ce *ce = ath10k_ce_priv(ar);
 	struct ath10k_snoc_pipe *pipe;
+	const struct ce_attr *attr;
 	int i, ret;
 
 	timer_setup(&ar_snoc->rx_post_retry, ath10k_snoc_rx_replenish_retry, 0);
@@ -1420,14 +1440,15 @@ static int ath10k_snoc_setup_resource(struct ath10k *ar)
 		pipe->pipe_num = i;
 		pipe->hif_ce_state = ar;
 
-		ret = ath10k_ce_alloc_pipe(ar, i, &host_ce_config_wlan[i]);
+		attr = ath10k_snoc_ce_attr(ar, i);
+		ret = ath10k_ce_alloc_pipe(ar, i, attr);
 		if (ret) {
 			ath10k_err(ar, "failed to allocate copy engine pipe %d: %d\n",
 				   i, ret);
 			return ret;
 		}
 
-		pipe->buf_sz = host_ce_config_wlan[i].src_sz_max;
+		pipe->buf_sz = attr->src_sz_max;
 	}
 	ath10k_snoc_init_napi(ar);
 

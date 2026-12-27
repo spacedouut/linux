@@ -805,17 +805,57 @@ out:
 	return ret;
 }
 
+/* The ordered QMI workqueue owns the temporary boot vote. */
+static void ath10k_qmi_release_boot_power(struct ath10k_qmi *qmi)
+{
+	if (!qmi->boot_powered)
+		return;
+
+	cancel_delayed_work(&qmi->boot_timeout);
+	qmi->boot_powered = false;
+	if (ath10k_snoc_power_off(qmi->ar))
+		ath10k_warn(qmi->ar, "failed to release WLAN boot power\n");
+}
+
+static void ath10k_qmi_boot_timeout(struct work_struct *work)
+{
+	struct ath10k_qmi *qmi = container_of(to_delayed_work(work),
+					      struct ath10k_qmi, boot_timeout);
+
+	ath10k_warn(qmi->ar, "timed out waiting for WLAN firmware ready\n");
+	ath10k_qmi_release_boot_power(qmi);
+}
+
+static void ath10k_qmi_event_msa_ready(struct ath10k_qmi *qmi);
+
 static void ath10k_qmi_event_server_arrive(struct ath10k_qmi *qmi)
 {
 	struct ath10k *ar = qmi->ar;
 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
 	int ret;
 
+	/* MSM8998 calibrates before HIF power-up. Keep the rails and RF
+	 * clock voted until FW_READY, independently of the mission vote.
+	 */
+	if (ar_snoc->msm8998 && qmi->no_msa_ready_indicator &&
+	    !test_bit(ATH10K_SNOC_FLAG_REGISTERED, &ar_snoc->flags)) {
+		if (qmi->boot_powered)
+			return;
+
+		ret = ath10k_snoc_power_on(ar);
+		if (ret) {
+			ath10k_err(ar, "failed to power WLAN for calibration: %d\n", ret);
+			return;
+		}
+		qmi->boot_powered = true;
+	}
+
 	ret = ath10k_qmi_ind_register_send_sync_msg(qmi);
 	if (ret)
-		return;
+		goto err_power;
 
 	if (qmi->fw_ready) {
+		ath10k_qmi_release_boot_power(qmi);
 		ath10k_snoc_fw_indication(ar, ATH10K_QMI_EVENT_FW_READY_IND);
 		return;
 	}
@@ -827,12 +867,12 @@ static void ath10k_qmi_event_server_arrive(struct ath10k_qmi *qmi)
 	if (!test_bit(ATH10K_SNOC_FLAG_SKIP_HOST_CAP_QUIRK, &ar_snoc->flags)) {
 		ret = ath10k_qmi_host_cap_send_sync(qmi);
 		if (ret)
-			return;
+			goto err_power;
 	}
 
 	ret = ath10k_qmi_msa_mem_info_send_sync_msg(qmi);
 	if (ret)
-		return;
+		goto err_power;
 
 	/*
 	 * HACK: sleep for a while between receiving the msa info response
@@ -843,7 +883,7 @@ static void ath10k_qmi_event_server_arrive(struct ath10k_qmi *qmi)
 
 	ret = ath10k_qmi_setup_msa_permissions(qmi);
 	if (ret)
-		return;
+		goto err_power;
 
 	ret = ath10k_qmi_msa_ready_send_sync_msg(qmi);
 	if (ret)
@@ -853,10 +893,17 @@ static void ath10k_qmi_event_server_arrive(struct ath10k_qmi *qmi)
 	if (ret)
 		goto err_setup_msa;
 
+	if (qmi->no_msa_ready_indicator) {
+		ath10k_info(ar, "qmi not waiting for msa_ready indicator");
+		ath10k_qmi_event_msa_ready(qmi);
+	}
+
 	return;
 
 err_setup_msa:
 	ath10k_qmi_remove_msa_permission(qmi);
+err_power:
+	ath10k_qmi_release_boot_power(qmi);
 }
 
 static int ath10k_qmi_fetch_board_file(struct ath10k_qmi *qmi)
@@ -905,6 +952,7 @@ static void ath10k_qmi_event_server_exit(struct ath10k_qmi *qmi)
 	struct ath10k *ar = qmi->ar;
 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
 
+	ath10k_qmi_release_boot_power(qmi);
 	ath10k_qmi_remove_msa_permission(qmi);
 	ath10k_core_free_board_files(ar);
 	if (!test_bit(ATH10K_SNOC_FLAG_UNREGISTERING, &ar_snoc->flags) &&
@@ -928,15 +976,20 @@ static void ath10k_qmi_event_msa_ready(struct ath10k_qmi *qmi)
 		goto out;
 
 	ret = ath10k_qmi_send_cal_report_req(qmi);
+	if (!ret && qmi->boot_powered)
+		queue_delayed_work(qmi->event_wq, &qmi->boot_timeout,
+				   ATH10K_QMI_TIMEOUT * HZ);
 
 out:
-	return;
+	if (ret)
+		ath10k_qmi_release_boot_power(qmi);
 }
 
 static int ath10k_qmi_event_fw_ready_ind(struct ath10k_qmi *qmi)
 {
 	struct ath10k *ar = qmi->ar;
 
+	ath10k_qmi_release_boot_power(qmi);
 	ath10k_dbg(ar, ATH10K_DBG_QMI, "wifi fw ready event received\n");
 	ath10k_snoc_fw_indication(ar, ATH10K_QMI_EVENT_FW_READY_IND);
 
@@ -1047,10 +1100,6 @@ static void ath10k_qmi_driver_event_work(struct work_struct *work)
 		switch (event->type) {
 		case ATH10K_QMI_EVENT_SERVER_ARRIVE:
 			ath10k_qmi_event_server_arrive(qmi);
-			if (qmi->no_msa_ready_indicator) {
-				ath10k_info(ar, "qmi not waiting for msa_ready indicator");
-				ath10k_qmi_event_msa_ready(qmi);
-			}
 			break;
 		case ATH10K_QMI_EVENT_SERVER_EXIT:
 			ath10k_qmi_event_server_exit(qmi);
@@ -1111,6 +1160,7 @@ int ath10k_qmi_init(struct ath10k *ar, u32 msa_size)
 	INIT_LIST_HEAD(&qmi->event_list);
 	spin_lock_init(&qmi->event_lock);
 	INIT_WORK(&qmi->event_work, ath10k_qmi_driver_event_work);
+	INIT_DELAYED_WORK(&qmi->boot_timeout, ath10k_qmi_boot_timeout);
 
 	ret = qmi_add_lookup(&qmi->qmi_hdl, QMI_SERVICE_ID_WLFW,
 			     WLFW_SERVICE_VERS_V01, 0);
@@ -1139,6 +1189,8 @@ int ath10k_qmi_deinit(struct ath10k *ar)
 	qmi->state = ATH10K_QMI_STATE_DEINIT;
 	qmi_handle_release(&qmi->qmi_hdl);
 	cancel_work_sync(&qmi->event_work);
+	cancel_delayed_work_sync(&qmi->boot_timeout);
+	ath10k_qmi_release_boot_power(qmi);
 	destroy_workqueue(qmi->event_wq);
 	kfree(qmi);
 	ar_snoc->qmi = NULL;
