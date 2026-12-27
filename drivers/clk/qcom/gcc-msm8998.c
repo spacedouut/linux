@@ -2136,6 +2136,11 @@ static struct clk_branch gcc_gpu_bimc_gfx_clk = {
 	},
 };
 
+/*
+ * Firmware enables the BIMC source and SNOC DVM branches. Neither has a
+ * direct consumer in the MSM8998 DT. Keep their handoff state for the
+ * GPU SMMU and VBIF when the clock core disables unused branches.
+ */
 static struct clk_branch gcc_gpu_bimc_gfx_src_clk = {
 	.halt_reg = 0x7100c,
 	.halt_check = BRANCH_HALT,
@@ -2144,6 +2149,7 @@ static struct clk_branch gcc_gpu_bimc_gfx_src_clk = {
 		.enable_mask = BIT(0),
 		.hw.init = &(struct clk_init_data){
 			.name = "gcc_gpu_bimc_gfx_src_clk",
+			.flags = CLK_IGNORE_UNUSED,
 			.ops = &clk_branch2_ops,
 		},
 	},
@@ -2176,6 +2182,7 @@ static struct clk_branch gcc_gpu_snoc_dvm_gfx_clk = {
 		.enable_mask = BIT(0),
 		.hw.init = &(struct clk_init_data){
 			.name = "gcc_gpu_snoc_dvm_gfx_clk",
+			.flags = CLK_IGNORE_UNUSED,
 			.ops = &clk_branch2_ops,
 		},
 	},

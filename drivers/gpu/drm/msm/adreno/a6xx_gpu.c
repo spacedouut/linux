@@ -747,8 +747,16 @@ struct drm_gem_object *a7xx_gpu_shadow_bo(struct msm_gpu *gpu)
 void a7xx_reset_memstore(struct msm_gpu *gpu, uint32_t ctx_id)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
-	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
-	uint32_t *eoptimestamp = (void*)a6xx_gpu->memstore + KGSL_MEMSTORE_OFFSET(ctx_id, eoptimestamp);
+	struct a6xx_gpu *a6xx_gpu;
+	u32 *eoptimestamp;
+
+	/* Older GPUs use the same submitqueue code but have no KGSL memstore. */
+	if (adreno_gpu->info->family < ADRENO_6XX_GEN1)
+		return;
+
+	a6xx_gpu = to_a6xx_gpu(adreno_gpu);
+	eoptimestamp = (void *)a6xx_gpu->memstore +
+		       KGSL_MEMSTORE_OFFSET(ctx_id, eoptimestamp);
 	*eoptimestamp = 0;
 }
 
