@@ -12,6 +12,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/spi/spi.h>
 #include <linux/unaligned.h>
+#include <sound/pcm_params.h>
 #include <sound/soc.h>
 
 #include "cm7104.h"
@@ -51,6 +52,7 @@ struct cm7104 {
 	const struct firmware *fw;
 	struct mutex lock; /* DSP mailbox, power and route changes */
 	bool ready;
+	bool clear_pending;
 	u8 aif1_width;
 	u8 tx[CM_BURST + 6] __aligned(ARCH_DMA_MINALIGN);
 };
@@ -207,11 +209,14 @@ static int cm_configure_aif1(struct cm7104 *cm, bool wide)
 int cm7104_set_aif1_width(struct snd_soc_component *component, bool wide)
 {
 	struct cm7104 *cm = snd_soc_component_get_drvdata(component);
+	int ret;
 
 	guard(mutex)(&cm->lock);
 	if (!cm->ready)
 		return -EHOSTDOWN;
-	return cm_configure_aif1(cm, wide);
+	ret = cm_configure_aif1(cm, wide);
+	cm->clear_pending = !ret;
+	return ret;
 }
 EXPORT_SYMBOL_GPL(cm7104_set_aif1_width);
 
@@ -535,8 +540,34 @@ static int cm_link_control(struct device *dev, struct cm7104 *cm)
 	return cm->i2c ? 0 : -EPROBE_DEFER;
 }
 
+static int cm_hw_params(struct snd_pcm_substream *substream,
+			struct snd_pcm_hw_params *params, struct snd_soc_dai *dai)
+{
+	struct cm7104 *cm = snd_soc_component_get_drvdata(dai->component);
+	int ret;
+
+	guard(mutex)(&cm->lock);
+	if (!cm->ready)
+		return -EHOSTDOWN;
+	if (params_width(params) != cm->aif1_width)
+		return -EINVAL;
+
+	/* Clear once per shared clock start, never when a duplex peer joins. */
+	if (!cm->clear_pending)
+		return 0;
+	ret = cm_write(cm, CM_CLEAR, BIT(31));
+	if (!ret)
+		cm->clear_pending = false;
+	return ret;
+}
+
+static const struct snd_soc_dai_ops cm_dai_ops = {
+	.hw_params = cm_hw_params,
+};
+
 static struct snd_soc_dai_driver cm_dai = {
 	.name = "cm7104-aif1",
+	.ops = &cm_dai_ops,
 	.playback = {
 		.stream_name = "AIF1 Playback",
 		.channels_min = 2,
