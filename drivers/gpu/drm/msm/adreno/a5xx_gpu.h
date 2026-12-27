@@ -25,6 +25,11 @@ struct a5xx_gpu {
 	uint64_t gpmu_iova;
 	uint32_t gpmu_dwords;
 
+	/* Serialize GPMU startup, level changes and power collapse. */
+	struct mutex gpmu_lock;
+	bool gpmu_active;
+	bool gpmu_fault;
+
 	uint32_t lm_leakage;
 
 	/* Resume and idle always select an empty TTBR0. */

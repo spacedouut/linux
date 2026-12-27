@@ -1210,6 +1210,14 @@ static int a5xx_hw_init(struct msm_gpu *gpu)
 	return 0;
 }
 
+static void a5xx_gpmu_stop_updates(struct msm_gpu *gpu)
+{
+	struct a5xx_gpu *a5xx_gpu = to_a5xx_gpu(to_adreno_gpu(gpu));
+
+	guard(mutex)(&a5xx_gpu->gpmu_lock);
+	a5xx_gpu->gpmu_active = false;
+}
+
 static void a5xx_recover(struct msm_gpu *gpu)
 {
 	int i;
@@ -1224,6 +1232,7 @@ static void a5xx_recover(struct msm_gpu *gpu)
 	if (hang_debug)
 		a5xx_dump(gpu);
 
+	a5xx_gpmu_stop_updates(gpu);
 	gpu_write(gpu, REG_A5XX_RBBM_SW_RESET_CMD, 1);
 	gpu_read(gpu, REG_A5XX_RBBM_SW_RESET_CMD);
 	gpu_write(gpu, REG_A5XX_RBBM_SW_RESET_CMD, 0);
@@ -1612,6 +1621,8 @@ static int a5xx_pm_suspend(struct msm_gpu *gpu)
 	    adreno_is_a508(adreno_gpu) || adreno_is_a510(adreno_gpu))
 		mask = 0x7;
 
+	a5xx_gpmu_stop_updates(gpu);
+
 	/* Clear the VBIF pipe before shutting down */
 	gpu_write(gpu, REG_A5XX_VBIF_XIN_HALT_CTRL0, mask);
 	spin_until((gpu_read(gpu, REG_A5XX_VBIF_XIN_HALT_CTRL1) &
@@ -1945,6 +1956,7 @@ static struct msm_gpu *a5xx_gpu_init(struct drm_device *dev)
 
 	adreno_gpu->registers = a5xx_registers;
 
+	mutex_init(&a5xx_gpu->gpmu_lock);
 	a5xx_gpu->lm_leakage = 0x4E001A;
 
 	check_speed_bin(&pdev->dev);

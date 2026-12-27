@@ -975,9 +975,23 @@ void msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 
 	WARN_ON(!mutex_is_locked(&gpu->lock));
 
-	pm_runtime_get_sync(&gpu->pdev->dev);
+	if (a540_gpmu_enabled(gpu)) {
+		int ret = pm_runtime_resume_and_get(&gpu->pdev->dev);
 
-	msm_gpu_hw_init(gpu);
+		if (ret >= 0) {
+			ret = msm_gpu_hw_init(gpu);
+			if (ret)
+				pm_runtime_put(&gpu->pdev->dev);
+		}
+		if (ret < 0) {
+			dma_fence_set_error(submit->hw_fence, ret);
+			dma_fence_signal(submit->hw_fence);
+			return;
+		}
+	} else {
+		pm_runtime_get_sync(&gpu->pdev->dev);
+		msm_gpu_hw_init(gpu);
+	}
 
 	submit->seqno = submit->hw_fence->seqno;
 

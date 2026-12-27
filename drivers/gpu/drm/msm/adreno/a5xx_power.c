@@ -2,6 +2,7 @@
 /* Copyright (c) 2016 The Linux Foundation. All rights reserved.
  */
 
+#include <linux/module.h>
 #include <linux/pm_opp.h>
 #include "a5xx_gpu.h"
 
@@ -172,6 +173,144 @@ static void a530_lm_setup(struct msm_gpu *gpu)
 #define LM_DCVS_LIMIT 1
 #define LEVEL_CONFIG ~(0x303)
 
+static bool a540_gpmu;
+module_param(a540_gpmu, bool, 0444);
+MODULE_PARM_DESC(a540_gpmu, "Enable A540 GPMU throttling with calibrated full-range OPPs");
+
+bool a540_gpmu_enabled(struct msm_gpu *gpu)
+{
+	return a540_gpmu && adreno_is_a540(to_adreno_gpu(gpu));
+}
+
+/* Firmware level zero is the fastest. The parking clock has no level. */
+static const unsigned long a540_rates[] = {
+	710000097, 670000048, 596000097, 515000097, 414000000, 342000000, 257000024,
+};
+
+static int a540_level(unsigned long rate)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(a540_rates); i++)
+		if (a540_rates[i] == rate)
+			return i;
+
+	return -EINVAL;
+}
+
+static int a540_notify_level(struct msm_gpu *gpu, int level, bool pre)
+{
+	unsigned int i;
+
+	if (level < 0)
+		return level;
+
+	gpu_write(gpu, REG_A5XX_GPMU_GPMU_VOLTAGE, BIT(31) | (pre ? BIT(4) : 0) | level);
+	for (i = 0; i <= 100; i++)
+		if (!(gpu_read(gpu, REG_A5XX_GPMU_GPMU_VOLTAGE) & BIT(31)))
+			return 0;
+
+	return -ETIMEDOUT;
+}
+
+int a540_gpmu_set_rate(struct msm_gpu *gpu, unsigned long rate)
+{
+	struct a5xx_gpu *a5xx_gpu = to_a5xx_gpu(to_adreno_gpu(gpu));
+	struct device *dev = &gpu->pdev->dev;
+	unsigned long old, actual;
+	int pre, post, ret, level;
+
+	guard(mutex)(&a5xx_gpu->gpmu_lock);
+	if (!a5xx_gpu->gpmu_active)
+		return dev_pm_opp_set_rate(dev, rate);
+
+	level = a540_level(rate);
+	if (level < 0)
+		return level;
+
+	old = clk_get_rate(gpu->core_clk);
+	if (old == rate)
+		return 0;
+
+	/* Never block a cooling downshift on an unresponsive GPMU. */
+	if (a5xx_gpu->gpmu_fault && rate > old)
+		return -EIO;
+
+	pre = a540_notify_level(gpu, level, true);
+	if (pre) {
+		a5xx_gpu->gpmu_fault = true;
+		dev_err_ratelimited(dev, "GPMU pre-change failed: %d\n", pre);
+		if (rate > old)
+			return pre;
+	}
+
+	ret = dev_pm_opp_set_rate(dev, rate);
+	actual = clk_get_rate(gpu->core_clk);
+	post = a540_notify_level(gpu, a540_level(actual), false);
+	if (post || actual != rate || ret) {
+		a5xx_gpu->gpmu_fault = true;
+		dev_err_ratelimited(dev, "GPMU level change failed: OPP %d, post %d\n",
+				    ret, post);
+		return ret ?: post ?: -EIO;
+	}
+
+	return 0;
+}
+
+static int a540_gpmu_setup(struct msm_gpu *gpu)
+{
+	struct adreno_gpu *adreno = to_adreno_gpu(gpu);
+	struct device *dev = &gpu->pdev->dev;
+	u32 mv[ARRAY_SIZE(a540_rates)];
+	unsigned int i;
+	int level;
+
+	BUILD_BUG_ON(2 + 2 * ARRAY_SIZE(a540_rates) > AGC_LM_CONFIG);
+	if (!adreno->gfx_mem_acc || !to_a5xx_gpu(adreno)->gpmu_dwords ||
+	    dev_pm_opp_get_opp_count(dev) != ARRAY_SIZE(a540_rates))
+		return -EINVAL;
+
+	level = a540_level(clk_get_rate(gpu->core_clk));
+	if (level < 0)
+		return level;
+
+	/* Validate the entire per-device table before publishing the message. */
+	for (i = 0; i < ARRAY_SIZE(a540_rates); i++) {
+		struct dev_pm_opp *opp;
+		unsigned long uv;
+
+		opp = dev_pm_opp_find_freq_exact(dev, a540_rates[i], true);
+		if (IS_ERR(opp))
+			return PTR_ERR(opp);
+
+		uv = dev_pm_opp_get_voltage(opp);
+		dev_pm_opp_put(opp);
+		if (!uv || uv % 1000 || (i && uv / 1000 > mv[i - 1]))
+			return -EINVAL;
+		mv[i] = uv / 1000;
+	}
+
+	gpu_write(gpu, AGC_MSG_STATE, 0x80000001);
+	gpu_write(gpu, AGC_MSG_COMMAND, AGC_POWER_CONFIG_PRODUCTION_ID);
+	gpu_write(gpu, AGC_MSG_PAYLOAD(0), 5448);
+	gpu_write(gpu, AGC_MSG_PAYLOAD(1), ARRAY_SIZE(a540_rates));
+	for (i = 0; i < ARRAY_SIZE(a540_rates); i++) {
+		gpu_write(gpu, AGC_MSG_PAYLOAD(2 + 2 * i), mv[i]);
+		gpu_write(gpu, AGC_MSG_PAYLOAD(3 + 2 * i), a540_rates[i] / 1000000);
+	}
+
+	gpu_write(gpu, AGC_MSG_PAYLOAD(AGC_LM_CONFIG), AGC_LM_CONFIG_BCL_DISABLED |
+		  ((adreno_patchid(adreno) & 3) << AGC_LM_CONFIG_GPU_VERSION_SHIFT));
+	gpu_write(gpu, AGC_MSG_PAYLOAD(AGC_LEVEL_CONFIG), LEVEL_CONFIG);
+	gpu_write(gpu, AGC_MSG_PAYLOAD_SIZE, PAYLOAD_SIZE(AGC_LEVEL_CONFIG + 1));
+	gpu_write(gpu, AGC_INIT_MSG_MAGIC, AGC_INIT_MSG_VALUE);
+	gpu_write(gpu, REG_A5XX_GPMU_GPMU_VOLTAGE, BIT(31) | level);
+	gpu_write(gpu, REG_A5XX_GPMU_GPMU_PWR_THRESHOLD, BIT(31) | 6000);
+	gpu_write(gpu, REG_A5XX_GPMU_GPMU_VOLTAGE_INTR_EN_MASK, BIT(0));
+
+	return 0;
+}
+
 static void a540_lm_setup(struct msm_gpu *gpu)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
@@ -255,20 +394,26 @@ static int a5xx_gpmu_init(struct msm_gpu *gpu)
 	gpu_write(gpu, REG_A5XX_GPMU_CM3_SYSRESET, 0x0);
 
 	/*
-	 * Wait for the GPMU to respond. It isn't fatal if it doesn't, we just
-	 * won't have advanced power collapse.
+	 * Require a working GPMU when firmware throttling was requested.
+	 * Otherwise retain the legacy power collapse fallback.
 	 */
 	if (spin_usecs(gpu, 25, REG_A5XX_GPMU_GENERAL_0, 0xFFFFFFFF,
-		0xBABEFACE))
+		0xBABEFACE)) {
 		DRM_ERROR("%s: GPMU firmware initialization timed out\n",
 			gpu->name);
+		if (a540_gpmu_enabled(gpu))
+			return -ETIMEDOUT;
+	}
 
 	if (!adreno_is_a530(adreno_gpu)) {
 		u32 val = gpu_read(gpu, REG_A5XX_GPMU_GENERAL_1);
 
-		if (val)
+		if (val) {
 			DRM_ERROR("%s: GPMU firmware initialization failed: %d\n",
 				  gpu->name, val);
+			if (a540_gpmu_enabled(gpu))
+				return -EIO;
+		}
 	}
 
 	return 0;
@@ -300,6 +445,25 @@ int a5xx_power_init(struct msm_gpu *gpu)
 	/* Not all A5xx chips have a GPMU */
 	if (!(adreno_is_a530(adreno_gpu) || adreno_is_a540(adreno_gpu)))
 		return 0;
+
+	if (a540_gpmu_enabled(gpu)) {
+		struct a5xx_gpu *a5xx_gpu = to_a5xx_gpu(adreno_gpu);
+
+		guard(mutex)(&a5xx_gpu->gpmu_lock);
+		a5xx_gpu->gpmu_active = false;
+		ret = a540_gpmu_setup(gpu);
+		if (ret)
+			return ret;
+
+		a5xx_pc_init(gpu);
+		ret = a5xx_gpmu_init(gpu);
+		if (ret)
+			return ret;
+
+		a5xx_gpu->gpmu_fault = false;
+		a5xx_gpu->gpmu_active = true;
+		return 0;
+	}
 
 	/* Set up the limits management */
 	if (adreno_is_a530(adreno_gpu))
