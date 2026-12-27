@@ -99,8 +99,15 @@ both together, including unplug events.
 
 On an authorized off-head bench, keep `monterey.bench_output` at its
 default of false. Verify amplifier enables 51 and 54 remain low. With no
-audio server running, run `audio-smoke.sh CARD_NUMBER` as root with ALSA
-utilities and timeout installed. It sends four seconds of silence and
+audio server running, run `audio-smoke.sh --playback-only CARD_NUMBER`
+as root with ALSA utilities and timeout installed. This sends two seconds
+of silence to PCM 0 without opening capture. The test uses the hardware
+control and PCM devices directly so a small initramfs needs only the ALSA
+`ctl.hw` and `pcm.hw` definitions. During playback, check that
+`/proc/asound/cardN/pcm0p/sub0/status` reports RUNNING with an advancing
+`hw_ptr`. At 48 kHz each 960-frame period takes 20 ms.
+
+For duplex, `audio-smoke.sh CARD_NUMBER` sends four seconds of silence and
 discards eight seconds of muted capture. Repeat after suspend and resume.
 This tests stream completion only. Audible output and microphone levels
 require separate qualification.
