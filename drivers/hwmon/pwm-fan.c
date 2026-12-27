@@ -926,16 +926,29 @@ static void pwm_fan_shutdown(struct platform_device *pdev)
 	pwm_fan_cleanup(ctx);
 }
 
+static int monterey_fan_pm_full(struct pwm_fan_ctx *ctx)
+{
+	int ret;
+
+	guard(mutex)(&ctx->lock);
+	ctx->force_full = true;
+	ctx->good_samples = 0;
+	ret = __set_pwm(ctx, MAX_PWM);
+	/* Retry failed writes even if the cached duty was already full. */
+	ctx->pwm_failed = ret != 0;
+	/* Pair with sample_timer() and require feedback from after this request. */
+	ctx->last_check = smp_load_acquire(&ctx->tach_stamp);
+	monterey_poll_now();
+
+	return ret;
+}
+
 static int pwm_fan_suspend(struct device *dev)
 {
 	struct pwm_fan_ctx *ctx = dev_get_drvdata(dev);
 
-	if (ctx->guarded) {
-		guard(mutex)(&ctx->lock);
-		ctx->force_full = true;
-		ctx->good_samples = 0;
-		return __set_pwm(ctx, MAX_PWM);
-	}
+	if (ctx->guarded)
+		return monterey_fan_pm_full(ctx);
 
 	return pwm_fan_power_off(ctx, true);
 }
@@ -944,7 +957,10 @@ static int pwm_fan_resume(struct device *dev)
 {
 	struct pwm_fan_ctx *ctx = dev_get_drvdata(dev);
 
-	return set_pwm(ctx, ctx->guarded ? MAX_PWM : ctx->pwm_value);
+	if (ctx->guarded)
+		return monterey_fan_pm_full(ctx);
+
+	return set_pwm(ctx, ctx->pwm_value);
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(pwm_fan_pm, pwm_fan_suspend, pwm_fan_resume);
