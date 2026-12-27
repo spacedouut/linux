@@ -10,9 +10,49 @@
 #include "thermal_core.h"
 
 /* Keep initial OSM bring-up at row zero unless this boot opts into scaling. */
-static unsigned int monterey_max_khz = 300000;
-module_param(monterey_max_khz, uint, 0444);
-MODULE_PARM_DESC(monterey_max_khz, "Quest CPU test ceiling in kHz (default 300000)");
+static unsigned int monterey_max_khz __ro_after_init = 300000;
+static unsigned int cpu4_max_khz __ro_after_init;
+
+/*
+ * Keep a single boot argument. An older kernel rejects a pair as an
+ * invalid uint and stays at row zero. Never install half a pair.
+ */
+static int set_ceiling(const char *val, const struct kernel_param *kp)
+{
+	char buf[sizeof("1478400,1574400")], *second = buf, *first;
+	unsigned int cpu0, cpu4;
+
+	monterey_max_khz = 300000;
+	cpu4_max_khz = 0;
+	if (!strchr(val, ','))
+		return param_set_uint(val, kp);
+
+	if (strscpy(buf, val) < 0)
+		return -EINVAL;
+	first = strsep(&second, ",");
+	if (kstrtouint(first, 10, &cpu0) || kstrtouint(second, 10, &cpu4) ||
+	    cpu0 <= 300000 || cpu0 > 1478400 || cpu4 <= 300000 || cpu4 > 1574400)
+		return -EINVAL;
+
+	monterey_max_khz = cpu0;
+	cpu4_max_khz = cpu4;
+	return 0;
+}
+
+static int get_ceiling(char *buf, const struct kernel_param *kp)
+{
+	if (!cpu4_max_khz)
+		return param_get_uint(buf, kp);
+
+	return scnprintf(buf, PAGE_SIZE, "%u,%u\n", monterey_max_khz, cpu4_max_khz);
+}
+
+static const struct kernel_param_ops ceiling_ops = {
+	.set = set_ceiling,
+	.get = get_ceiling,
+};
+module_param_cb(monterey_max_khz, &ceiling_ops, &monterey_max_khz, 0444);
+MODULE_PARM_DESC(monterey_max_khz, "Quest CPU test ceiling in kHz, common or CPU0,CPU4");
 
 /* The two policies share neither their clock nor their cap request. */
 static DEFINE_MUTEX(limits_lock);
@@ -64,7 +104,7 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 {
 	struct cooling_sample *sample = data;
 	struct thermal_trip_desc *td;
-	bool active = false, passive = false, critical = false;
+	bool active = false, passive = false, critical = false, battery;
 	int temp, high, low;
 	unsigned int i;
 
@@ -83,8 +123,9 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 	    __thermal_zone_get_temp(tz, &temp) || temp < -40000 || temp > 125000)
 		return -ENODATA;
 
-	high = i == ARRAY_SIZE(zones) - 1 ? 48000 : 85000;
-	low = high == 48000 ? 46000 : 84000;
+	battery = i == ARRAY_SIZE(zones) - 1;
+	high = battery ? 48000 : 85000;
+	low = battery ? 46000 : 84000;
 	for_each_trip_desc(tz, td) {
 		const struct thermal_trip *trip = &td->trip;
 		struct thermal_instance *instance;
@@ -109,6 +150,9 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 	}
 	if (!active || (i < 8 && (!passive || !critical)))
 		return -ENODEV;
+	/* Stop a paired bench test at the start of the SteamOS fan ramp. */
+	if (cpu4_max_khz && (temp <= 0 || temp >= (battery ? 36000 : 55000)))
+		return -ERANGE;
 	if (temp > low)
 		sample->cool = false;
 
@@ -120,7 +164,7 @@ static int check_fan(struct thermal_cooling_device *cdev, void *data)
 	struct cooling_sample *sample = data;
 	int ret;
 
-	ret = monterey_fan_update(cdev, sample->safe, sample->cool);
+	ret = monterey_fan_update(cdev, sample->safe, sample->cool, cpu4_max_khz != 0);
 	if (ret > 0)
 		sample->ready = true;
 
@@ -156,7 +200,8 @@ static void check_cooling(struct work_struct *work)
 		allow &= freq_qos_request_active(&limits[i]);
 
 	for (i = 0; i < ARRAY_SIZE(limits); i++) {
-		unsigned int cap = allow ? min(max_khz[i], monterey_max_khz) : 300000;
+		unsigned int requested = i && cpu4_max_khz ? cpu4_max_khz : monterey_max_khz;
+		unsigned int cap = allow ? min(max_khz[i], requested) : 300000;
 
 		if (freq_qos_request_active(&limits[i]) &&
 		    freq_qos_update_request(&limits[i], cap) < 0)
@@ -173,6 +218,7 @@ static void check_cooling(struct work_struct *work)
 static int __init monterey_cooling_init(void)
 {
 	struct device_node *osm __free(device_node) = NULL;
+	u32 id[2];
 	int ret;
 
 	if (!monterey_cooling_enabled())
@@ -182,7 +228,16 @@ static int __init monterey_cooling_init(void)
 	if (!of_device_is_available(osm))
 		return 0;
 
-	pr_info("requested ceiling %u kHz\n", monterey_max_khz);
+	if (cpu4_max_khz &&
+	    (!of_machine_is_compatible("oculus,monterey-pvt-b-sdc") ||
+	     of_property_read_variable_u32_array(of_root, "qcom,board-id", id, 2, 2) != 2 ||
+	     id[0] != 8 || id[1] != 0x0c)) {
+		pr_warn("paired ceilings require PVT B SDC, keeping row zero\n");
+		monterey_max_khz = 300000;
+		cpu4_max_khz = 0;
+	}
+	pr_info("requested ceilings %u/%u kHz\n", monterey_max_khz,
+		cpu4_max_khz ?: monterey_max_khz);
 
 	/* Register before the OSM and before the fan can probe. */
 	ret = cpufreq_register_notifier(&monterey_nb, CPUFREQ_POLICY_NOTIFIER);

@@ -460,7 +460,8 @@ static const struct thermal_cooling_device_ops pwm_fan_cooling_ops = {
 
 #ifdef CONFIG_MONTEREY_THERMAL
 /* Called with the thermal list locked, never from the tachometer timer. */
-int monterey_fan_update(struct thermal_cooling_device *cdev, bool safe, bool cool)
+int monterey_fan_update(struct thermal_cooling_device *cdev, bool safe, bool cool,
+			bool bench)
 {
 	struct pwm_fan_ctx *ctx = cdev->devdata;
 	unsigned long stamp;
@@ -477,7 +478,7 @@ int monterey_fan_update(struct thermal_cooling_device *cdev, bool safe, bool coo
 	/* Pair with sample_timer() to exclude an older RPM reading. */
 	stamp = smp_load_acquire(&ctx->tach_stamp);
 	rpm = ctx->tach_count == 1 ? READ_ONCE(ctx->tachs[0].rpm) : 0;
-	if (!safe || ctx->pwm_failed || rpm < 1000 || rpm > 8000 ||
+	if (!safe || ctx->pwm_failed || rpm < (bench ? 1500 : 1000) || rpm > 8000 ||
 	    time_after(jiffies, stamp + 2 * HZ)) {
 		ctx->good_samples = 0;
 		ctx->force_full = true;
