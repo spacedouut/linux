@@ -64,6 +64,15 @@ config TYPEC_ANX7411
 	  If you choose to build this driver as a dynamically linked module, the
 	  module will be called anx7411.ko.
 
+config TYPEC_QCOM_PMI8998
+	tristate "Qualcomm PMI8998 Type-C orientation detection"
+	depends on MFD_SPMI_PMIC
+	help
+	  Read CC orientation from the PMI8998 USBIN block and route
+	  SuperSpeed lanes on firmware-configured sink ports. This does
+	  not change the charger configuration or negotiate roles.
+	  Select this for PMI8998 boards with a reversible USB connector.
+
 config TYPEC_RT1719
 	tristate "Richtek RT1719 Sink Only Type-C controller driver"
 	depends on USB_ROLE_SWITCH || !USB_ROLE_SWITCH
