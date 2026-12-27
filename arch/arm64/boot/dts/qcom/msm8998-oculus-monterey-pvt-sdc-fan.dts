@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "msm8998-oculus-monterey-pvt-sdc-cooling.dts"
+
+/* Verify full-duty airflow and pack readings before CPU clock bring-up. */
+&apc_cprh {
+	status = "disabled";
+};
+
+&cpufreq_hw {
+	status = "disabled";
+};
+
+&saw_gold {
+	status = "disabled";
+};
+
+&saw_silver {
+	status = "disabled";
+};
