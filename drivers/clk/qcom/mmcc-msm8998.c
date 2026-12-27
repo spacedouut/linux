@@ -1271,6 +1271,13 @@ static struct clk_branch video_subcore1_clk = {
 	},
 };
 
+/*
+ * Keep the MNOC AHB vote through the MDSS and VMEM halt checks.
+ * Firmware can leave either branch enabled without a CCF user, so
+ * request the parent even during unused clock cleanup.
+ */
+static struct clk_branch mnoc_ahb_clk;
+
 static struct clk_branch mdss_ahb_clk = {
 	.halt_reg = 0x2308,
 	.hwcg_reg = 0x2308,
@@ -1280,10 +1287,10 @@ static struct clk_branch mdss_ahb_clk = {
 		.enable_mask = BIT(0),
 		.hw.init = &(struct clk_init_data){
 			.name = "mdss_ahb_clk",
-			.parent_hws = (const struct clk_hw *[]){ &ahb_clk_src.clkr.hw },
+			.parent_hws = (const struct clk_hw *[]){ &mnoc_ahb_clk.clkr.hw },
 			.num_parents = 1,
 			.ops = &clk_branch2_ops,
-			.flags = CLK_SET_RATE_PARENT,
+			.flags = CLK_SET_RATE_PARENT | CLK_OPS_PARENT_ENABLE,
 		},
 	},
 };
@@ -2549,10 +2556,10 @@ static struct clk_branch vmem_ahb_clk = {
 		.enable_mask = BIT(0),
 		.hw.init = &(struct clk_init_data){
 			.name = "vmem_ahb_clk",
-			.parent_hws = (const struct clk_hw *[]){ &ahb_clk_src.clkr.hw },
+			.parent_hws = (const struct clk_hw *[]){ &mnoc_ahb_clk.clkr.hw },
 			.num_parents = 1,
 			.ops = &clk_branch2_ops,
-			.flags = CLK_SET_RATE_PARENT,
+			.flags = CLK_SET_RATE_PARENT | CLK_OPS_PARENT_ENABLE,
 		},
 	},
 };
