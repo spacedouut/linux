@@ -115,12 +115,58 @@ def check_lmh(meta, board, enabled):
                     f"LMh {name} trip")
 
 
+def check_usb3(board):
+    wrapper = board.path_offset("/soc@0/usb@a8f8800")
+    core = board.subnode_offset(wrapper, "usb@a800000")
+    hs = board.path_offset("/soc@0/phy@c012000")
+    ss = board.path_offset("/soc@0/phy@c010000")
+    cc = board.path_offset("/soc@0/spmi@800f000/pmic@2/typec@1300")
+    connector = board.subnode_offset(cc, "connector")
+    for node in (cc, wrapper, hs, ss):
+        require(board.getprop(node, "status").as_str() == "okay", board.get_name(node))
+    require(board.getprop(wrapper, "qcom,select-utmi-as-pipe-clk",
+                          quiet=(libfdt.NOTFOUND,)) == -libfdt.NOTFOUND, "PIPE clock")
+    require(board.getprop(core, "dr_mode").as_str() == "peripheral" and
+            board.getprop(core, "maximum-speed").as_str() == "super-speed" and
+            board.getprop(core, "phy-names").as_stringlist() == ["usb2-phy", "usb3-phy"] and
+            cells(board, core, "phys") == [board.get_phandle(hs), board.get_phandle(ss)] and
+            board.getprop(core, "snps,dis-u1-entry-quirk") == b"" and
+            board.getprop(core, "snps,dis-u2-entry-quirk") == b"", "DWC3 peripheral")
+    require(cells(board, cc, "interrupts") == [2, 0x13, 7, 1] and
+            board.getprop(connector, "power-role").as_str() == "sink" and
+            board.getprop(connector, "data-role").as_str() == "device" and
+            board.getprop(ss, "orientation-switch") == b"", "Type-C sink")
+
+    def endpoint(node, index):
+        ports = board.subnode_offset(node, "ports")
+        return board.subnode_offset(board.subnode_offset(ports, f"port@{index}"), "endpoint")
+
+    for left, right in [(endpoint(connector, 0), endpoint(core, 0)),
+                        (endpoint(connector, 1), endpoint(ss, 0)),
+                        (endpoint(ss, 1), endpoint(core, 1))]:
+        require(cells(board, left, "remote-endpoint") == [board.get_phandle(right)] and
+                cells(board, right, "remote-endpoint") == [board.get_phandle(left)],
+                "Type-C graph")
+
+    for node, supply, rail, uv in [(hs, "vdd", "l1", 880000), (hs, "vdda12", "l2", 1200000),
+                                   (hs, "vdda-pll", "l12", 1800000),
+                                   (hs, "vdda-phy-dpdm", "l24", 3088000),
+                                   (ss, "vdda-phy", "l1", 880000),
+                                   (ss, "vdda-pll", "l2", 1200000)]:
+        reg = board.node_offset_by_phandle(cells(board, node, supply + "-supply")[0])
+        require(board.get_name(reg) == rail and
+                board.getprop(reg, "regulator-allow-set-load") == b"" and
+                all(cells(board, reg, f"regulator-{key}-microvolt") == [uv]
+                    for key in ("min", "max")), f"{board.get_name(node)} {supply}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--fan-only", action="store_true", help="check cooling without CPU clocks")
     mode.add_argument("--inactive", action="store_true", help="check a non-cooling tree")
     mode.add_argument("--lmh", action="store_true", help="require both LMh clusters enabled")
+    parser.add_argument("--usb3", action="store_true", help="check sink, PHY rails and routing")
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
     args = parser.parse_args()
@@ -133,6 +179,8 @@ def main():
         disabled = args.inactive or (args.fan_only and not path.endswith("/battery@4100"))
         expected = "disabled" if disabled else "okay"
         require(board.getprop(board.path_offset(path), "status").as_str() == expected, path)
+    if args.usb3:
+        check_usb3(board)
     check_lmh(meta, board, args.lmh)
     if args.inactive:
         require(board.path_offset("/pwm-fan", quiet=(libfdt.NOTFOUND,)) == -libfdt.NOTFOUND,
