@@ -6,6 +6,8 @@
  * Copyright (c) 2014,2017 The Linux Foundation. All rights reserved.
  */
 
+#include <linux/monterey-cooling.h>
+
 #include "adreno_gpu.h"
 
 bool hang_debug = false;
@@ -251,6 +253,20 @@ static int adreno_bind(struct device *dev, struct device *master, void *data)
 	if (ret)
 		return ret;
 
+	/* Install the low vote before the first open can power the GPU. */
+	if (adreno_is_a540(to_adreno_gpu(gpu)) && gpu->fast_rate > 257000024 &&
+	    of_machine_is_compatible("oculus,monterey-pvt-b-sdc")) {
+		if (!gpu->cooling || !to_adreno_gpu(gpu)->gfx_mem_acc || !a540_gpmu_enabled(gpu))
+			ret = -EINVAL;
+		else
+			ret = monterey_gpu_bind(dev);
+		if (ret) {
+			gpu->funcs->destroy(gpu);
+			priv->gpu_pdev = NULL;
+			return dev_err_probe(dev, ret, "A540 cooling unavailable\n");
+		}
+	}
+
 	return 0;
 }
 
@@ -263,6 +279,7 @@ static void adreno_unbind(struct device *dev, struct device *master,
 
 	if (pm_runtime_enabled(dev))
 		WARN_ON_ONCE(adreno_system_suspend(dev));
+	monterey_gpu_unbind(dev);
 	gpu->funcs->destroy(gpu);
 
 	priv->gpu_pdev = NULL;
@@ -392,6 +409,8 @@ static int adreno_system_suspend(struct device *dev)
 	}
 
 	ret = pm_runtime_force_suspend(dev);
+	if (!ret)
+		monterey_gpu_suspend(dev);
 out:
 	if (ret)
 		resume_scheduler(gpu);

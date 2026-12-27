@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Keep CPU policy ceilings conservative until the Quest cooling path works. */
+/* Keep CPU and GPU ceilings conservative until the Quest cooling path works. */
 #define pr_fmt(fmt) "monterey-cooling: " fmt
 
 #include <linux/cpufreq.h>
 #include <linux/moduleparam.h>
 #include <linux/monterey-cooling.h>
+#include <linux/pm_opp.h>
+#include <linux/pm_qos.h>
+#include <linux/units.h>
 #include <linux/workqueue.h>
 
 #include "thermal_core.h"
@@ -57,6 +60,85 @@ MODULE_PARM_DESC(monterey_max_khz, "Quest CPU test ceiling in kHz, common or CPU
 /* The two policies share neither their clock nor their cap request. */
 static DEFINE_MUTEX(limits_lock);
 static struct freq_qos_request limits[2];
+
+#ifdef CONFIG_DRM_MSM_A540_KGSL
+/* A separate device vote keeps native devfreq and KGSL below the test cap. */
+static unsigned int monterey_gpu_max_mhz __ro_after_init = 257;
+module_param(monterey_gpu_max_mhz, uint, 0444);
+MODULE_PARM_DESC(monterey_gpu_max_mhz, "Quest GPU test ceiling in MHz (default 257)");
+
+#define GPU_MIN_KHZ DIV_ROUND_UP(257000024, HZ_PER_KHZ)
+static struct dev_pm_qos_request gpu_limit;
+static unsigned int gpu_max_khz;
+
+bool monterey_gpu_test(void)
+{
+	return monterey_gpu_max_mhz > 257 && monterey_max_khz == 300000;
+}
+
+int monterey_gpu_bind(struct device *dev)
+{
+	u32 id[2];
+	unsigned long rate;
+	struct dev_pm_opp *opp;
+	int ret;
+
+	if (monterey_max_khz != 300000 ||
+	    monterey_gpu_max_mhz < 257 || monterey_gpu_max_mhz > 710 ||
+	    of_property_read_variable_u32_array(of_root, "qcom,board-id", id, 2, 2) != 2 ||
+	    id[0] != 8 || id[1] != 0x0c)
+		return -EINVAL;
+
+	if (dev_pm_opp_get_opp_count(dev) != 7)
+		return -EINVAL;
+	opp = dev_pm_opp_find_freq_exact(dev, 257000024, true);
+	if (IS_ERR(opp))
+		return PTR_ERR(opp);
+	dev_pm_opp_put(opp);
+
+	rate = monterey_gpu_max_mhz * HZ_PER_MHZ;
+	opp = dev_pm_opp_find_freq_ceil(dev, &rate);
+	if (IS_ERR(opp))
+		return PTR_ERR(opp);
+	dev_pm_opp_put(opp);
+	if (rate - monterey_gpu_max_mhz * HZ_PER_MHZ >= HZ_PER_KHZ)
+		return -EINVAL;
+
+	guard(mutex)(&limits_lock);
+	if (dev_pm_qos_request_active(&gpu_limit))
+		return -EBUSY;
+
+	ret = dev_pm_qos_add_request(dev, &gpu_limit, DEV_PM_QOS_MAX_FREQUENCY,
+				     GPU_MIN_KHZ);
+	if (ret < 0)
+		return ret;
+
+	gpu_max_khz = DIV_ROUND_UP(rate, HZ_PER_KHZ);
+	return 0;
+}
+
+void monterey_gpu_unbind(struct device *dev)
+{
+	guard(mutex)(&limits_lock);
+	if (gpu_limit.dev == dev)
+		dev_pm_qos_remove_request(&gpu_limit);
+}
+
+static void update_gpu_limit(bool allow)
+{
+	if (dev_pm_qos_request_active(&gpu_limit) &&
+	    dev_pm_qos_update_request(&gpu_limit, allow ? gpu_max_khz : GPU_MIN_KHZ) < 0)
+		pr_err_ratelimited("cannot update GPU limit\n");
+}
+
+void monterey_gpu_suspend(struct device *dev)
+{
+	/* The freezable monitor must qualify the fan again after system sleep. */
+	guard(mutex)(&limits_lock);
+	if (gpu_limit.dev == dev)
+		update_gpu_limit(false);
+}
+#endif
 
 static int monterey_policy(struct notifier_block *nb, unsigned long event, void *data)
 {
@@ -148,6 +230,10 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 			}
 		}
 	}
+	/* Stop at the SteamOS fan ramp, independently of the hot trips. */
+	if (monterey_gpu_test() &&
+	    (temp <= 0 || temp >= (i == ARRAY_SIZE(zones) - 1 ? 36000 : 55000)))
+		return -ERANGE;
 	if (!active || (i < 8 && (!passive || !critical)))
 		return -ENODEV;
 	/* Stop a paired bench test at the start of the SteamOS fan ramp. */
@@ -187,7 +273,7 @@ static void check_cooling(struct work_struct *work)
 	sample.safe = !ret && sample.seen == GENMASK(ARRAY_SIZE(zones) - 1, 0);
 	if (!sample.safe)
 		pr_warn_ratelimited("zone check failed: seen=%#lx err=%d\n", sample.seen, ret);
-	if (monterey_max_khz <= 300000)
+	if (monterey_max_khz <= 300000 && !monterey_gpu_test())
 		sample.safe = false;
 	scoped_guard(mutex, &limits_lock) {
 		for (i = 0; i < ARRAY_SIZE(limits); i++)
@@ -198,6 +284,10 @@ static void check_cooling(struct work_struct *work)
 	guard(mutex)(&limits_lock);
 	for (i = 0; i < ARRAY_SIZE(limits); i++)
 		allow &= freq_qos_request_active(&limits[i]);
+#ifdef CONFIG_DRM_MSM_A540_KGSL
+	update_gpu_limit(allow && sample.safe && sample.cool);
+#endif
+	allow &= monterey_max_khz > 300000;
 
 	for (i = 0; i < ARRAY_SIZE(limits); i++) {
 		unsigned int requested = i && cpu4_max_khz ? cpu4_max_khz : monterey_max_khz;
