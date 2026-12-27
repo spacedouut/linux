@@ -192,8 +192,8 @@ static irqreturn_t monterey_irq(int irq, void *data)
 {
 	struct monterey *m = data;
 
-	/* Invalidate an in-flight unmute before the thread can take the lock. */
-	atomic_inc(&m->pending_edges);
+	/* Bouncing contacts can coalesce multiple edges into one thread wake. */
+	atomic_or(BIT(irq == m->irq[1]), &m->pending_edges);
 	return IRQ_WAKE_THREAD;
 }
 
@@ -203,7 +203,7 @@ static irqreturn_t monterey_edge(int irq, void *data)
 
 	guard(mutex)(&m->lock);
 	monterey_rescan(m);
-	atomic_dec(&m->pending_edges);
+	atomic_andnot(BIT(irq == m->irq[1]), &m->pending_edges);
 	if (m->playing && cm7104_set_output(m->codec, CM7104_OFF))
 		monterey_clear_route(m);
 	return IRQ_HANDLED;
@@ -319,12 +319,14 @@ static int monterey_link_init(struct snd_soc_pcm_runtime *rtd)
 			ret = irq;
 			goto fail;
 		}
+		m->irq[i] = irq;
 		ret = request_threaded_irq(irq, monterey_irq, monterey_edge,
 					   IRQF_ONESHOT | IRQF_TRIGGER_RISING |
 					   IRQF_TRIGGER_FALLING, "monterey-jack", m);
-		if (ret)
+		if (ret) {
+			m->irq[i] = 0;
 			goto fail;
-		m->irq[i] = irq;
+		}
 	}
 	ret = monterey_resume(rtd->card);
 	if (!ret)
