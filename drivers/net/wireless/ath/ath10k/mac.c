@@ -315,6 +315,7 @@ static int ath10k_install_key(struct ath10k_vif *arvif,
 
 	lockdep_assert_held(&ar->conf_mutex);
 
+	ar->install_key_result = 0;
 	reinit_completion(&ar->install_key_done);
 
 	if (arvif->nohwcrypt)
@@ -328,7 +329,7 @@ static int ath10k_install_key(struct ath10k_vif *arvif,
 	if (time_left == 0)
 		return -ETIMEDOUT;
 
-	return 0;
+	return ar->install_key_result;
 }
 
 static int ath10k_install_peer_wep_keys(struct ath10k_vif *arvif,
