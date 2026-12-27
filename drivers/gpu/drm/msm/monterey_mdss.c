@@ -129,14 +129,14 @@ static const struct dma_fence_ops mdss_fence_ops = {
 	.get_timeline_name = mdss_name,
 };
 
-static struct dma_fence *mdss_fence_create(int pending)
+static struct dma_fence *mdss_fence_create(void)
 {
 	struct mdss_fence *f = kzalloc_obj(*f);
 
 	if (!f)
 		return NULL;
 	spin_lock_init(&f->lock);
-	atomic_set(&f->pending, pending);
+	atomic_set(&f->pending, 2);
 	dma_fence_init(&f->base, &mdss_fence_ops, &f->lock, dma_fence_context_alloc(1), 1);
 	return &f->base;
 }
@@ -388,17 +388,23 @@ out:
 }
 
 static int mdss_flip(struct mdss_display *d, struct mdss_commit __user *arg,
-		     struct mdss_layer *layers, struct dma_fence *release,
-		     struct dma_fence *retire)
+		     struct mdss_layer *layers, struct dma_fence *release)
 {
 	int ret;
 
-	if (!release || !retire)
+	if (!release)
 		return -ENOMEM;
 	FD_PREPARE(rel, O_CLOEXEC, mdss_sync_file(release));
 	if (rel.err)
 		return rel.err;
-	FD_PREPARE(done, O_CLOEXEC, mdss_sync_file(retire));
+
+	/*
+	 * Video MDSS targets both fds at timeline + pending commits + 2.
+	 * This flip accounts for only the first tick. Give each fd its
+	 * own sync_file on the same fence so both wait for replacement
+	 * or disable of both eyes, even across native KMS takeover.
+	 */
+	FD_PREPARE(done, O_CLOEXEC, mdss_sync_file(release));
 	if (done.err)
 		return done.err;
 
@@ -416,8 +422,6 @@ static int mdss_flip(struct mdss_display *d, struct mdss_commit __user *arg,
 		return ret;
 	}
 
-	/* Blocking MSM atomic commit has waited for the flip. */
-	dma_fence_signal(retire);
 	fd_publish(rel);
 	fd_publish(done);
 	return 0;
@@ -426,7 +430,7 @@ static int mdss_flip(struct mdss_display *d, struct mdss_commit __user *arg,
 static int mdss_commit(struct mdss_display *d, struct mdss_commit __user *arg)
 {
 	struct mdss_layer layers[2], __user *user;
-	struct dma_fence *release, *retire;
+	struct dma_fence *release;
 	struct mdss_commit c;
 	int i, ret;
 
@@ -448,11 +452,9 @@ static int mdss_commit(struct mdss_display *d, struct mdss_commit __user *arg)
 			return ret;
 	}
 
-	release = mdss_fence_create(2);
-	retire = mdss_fence_create(1);
-	ret = mdss_flip(d, arg, layers, release, retire);
+	release = mdss_fence_create();
+	ret = mdss_flip(d, arg, layers, release);
 	dma_fence_put(release);
-	dma_fence_put(retire);
 	return ret;
 }
 
