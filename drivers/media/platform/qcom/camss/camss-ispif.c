@@ -126,6 +126,7 @@ static const u32 ispif_formats_8x16[] = {
 };
 
 static const u32 ispif_formats_8x96[] = {
+	MEDIA_BUS_FMT_Y8_1X8,
 	MEDIA_BUS_FMT_UYVY8_1X16,
 	MEDIA_BUS_FMT_VYUY8_1X16,
 	MEDIA_BUS_FMT_YUYV8_1X16,
@@ -831,6 +832,7 @@ static int ispif_set_stream(struct v4l2_subdev *sd, int enable)
 		ispif_config_irq(ispif, intf, vfe, 1);
 		if (camss->res->version == CAMSS_8x96 ||
 		    camss->res->version == CAMSS_8x53 ||
+		    camss->res->version == CAMSS_8998 ||
 		    camss->res->version == CAMSS_660)
 			ispif_config_pack(ispif,
 					  line->fmt[MSM_ISPIF_PAD_SINK].code,
@@ -839,8 +841,10 @@ static int ispif_set_stream(struct v4l2_subdev *sd, int enable)
 				   intf, vfe, vc);
 	} else {
 		mutex_lock(&ispif->config_lock);
-		ispif_set_intf_cmd(ispif, CMD_DISABLE_FRAME_BOUNDARY,
-				   intf, vfe, vc);
+		if (camss->res->version == CAMSS_8998)
+			ispif_set_intf_cmd(ispif, CMD_DISABLE_IMMEDIATELY, intf, vfe, vc);
+		else
+			ispif_set_intf_cmd(ispif, CMD_DISABLE_FRAME_BOUNDARY, intf, vfe, vc);
 		mutex_unlock(&ispif->config_lock);
 
 		ret = ispif_wait_for_stop(ispif, intf, vfe);
@@ -850,6 +854,7 @@ static int ispif_set_stream(struct v4l2_subdev *sd, int enable)
 		mutex_lock(&ispif->config_lock);
 		if (camss->res->version == CAMSS_8x96 ||
 		    camss->res->version == CAMSS_8x53 ||
+		    camss->res->version == CAMSS_8998 ||
 		    camss->res->version == CAMSS_660)
 			ispif_config_pack(ispif,
 					  line->fmt[MSM_ISPIF_PAD_SINK].code,
@@ -1116,6 +1121,7 @@ int msm_ispif_subdev_init(struct camss *camss,
 		ispif->line_num = 3;
 	else if (camss->res->version == CAMSS_8x96 ||
 		 camss->res->version == CAMSS_8x53 ||
+		 camss->res->version == CAMSS_8998 ||
 		 camss->res->version == CAMSS_660)
 		ispif->line_num = 4;
 	else
@@ -1137,6 +1143,7 @@ int msm_ispif_subdev_init(struct camss *camss,
 					ARRAY_SIZE(ispif_formats_8x16);
 		} else if (camss->res->version == CAMSS_8x96 ||
 			   camss->res->version == CAMSS_8x53 ||
+			   camss->res->version == CAMSS_8998 ||
 			   camss->res->version == CAMSS_660) {
 			ispif->line[i].formats = ispif_formats_8x96;
 			ispif->line[i].nformats =
@@ -1171,6 +1178,7 @@ int msm_ispif_subdev_init(struct camss *camss,
 			       IRQF_TRIGGER_RISING, ispif->irq_name, ispif);
 	else if (camss->res->version == CAMSS_8x96 ||
 		 camss->res->version == CAMSS_8x53 ||
+		 camss->res->version == CAMSS_8998 ||
 		 camss->res->version == CAMSS_660)
 		ret = devm_request_irq(dev, ispif->irq, ispif_isr_8x96,
 			       IRQF_TRIGGER_RISING, ispif->irq_name, ispif);

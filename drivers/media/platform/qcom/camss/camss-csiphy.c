@@ -45,6 +45,7 @@ static const struct csiphy_format_info formats_8x16[] = {
 };
 
 static const struct csiphy_format_info formats_8x96[] = {
+	{ MEDIA_BUS_FMT_Y8_1X8, 8 },
 	{ MEDIA_BUS_FMT_UYVY8_1X16, 8 },
 	{ MEDIA_BUS_FMT_VYUY8_1X16, 8 },
 	{ MEDIA_BUS_FMT_YUYV8_1X16, 8 },
