@@ -12,6 +12,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/spi/spi.h>
 #include <linux/unaligned.h>
+#include <sound/pcm_params.h>
 #include <sound/soc.h>
 
 #include "cm7104.h"
@@ -30,12 +31,18 @@
 #define CM_TDM1			CM_REG(0x3b)
 #define CM_TDM2			CM_REG(0x40)
 #define CM_POWER		CM_REG(0x61)
+#define CM_PWR_I2S1		BIT(15)
+#define CM_PWR_I2S2		BIT(14)
+#define CM_PWR_DAC2		BIT(11)
 #define CM_DSP_START		CM_REG(0x65)
 #define CM_DSP_STATUS		CM_REG(0x66)
 #define CM_I2S1			CM_REG(0x70)
 #define CM_I2S2			CM_REG(0x71)
 #define CM_ASRC3		CM_REG(0x85)
 #define CM_ASRC5		CM_REG(0x87)
+#define CM_AIF1_INPUT		0x4042
+#define CM_AIF1_ASRC3		0x1011
+#define CM_AIF1_ASRC5		0x2100
 #define CM_CLEAR		0x5ffc0000
 #define CM_VERSION		0x5ffc001c
 #define CM_EQ			0x5ffc0020
@@ -51,6 +58,7 @@ struct cm7104 {
 	const struct firmware *fw;
 	struct mutex lock; /* DSP mailbox, power and route changes */
 	bool ready;
+	bool clear_pending;
 	u8 aif1_width;
 	u8 tx[CM_BURST + 6] __aligned(ARCH_DMA_MINALIGN);
 };
@@ -207,11 +215,14 @@ static int cm_configure_aif1(struct cm7104 *cm, bool wide)
 int cm7104_set_aif1_width(struct snd_soc_component *component, bool wide)
 {
 	struct cm7104 *cm = snd_soc_component_get_drvdata(component);
+	int ret;
 
 	guard(mutex)(&cm->lock);
 	if (!cm->ready)
 		return -EHOSTDOWN;
-	return cm_configure_aif1(cm, wide);
+	ret = cm_configure_aif1(cm, wide);
+	cm->clear_pending = !ret;
+	return ret;
 }
 EXPORT_SYMBOL_GPL(cm7104_set_aif1_width);
 
@@ -240,7 +251,11 @@ static int cm_check_headphones(struct cm7104 *cm)
 		{ CM_DSP_MIX, 0x0088, 0 },
 		{ CM_DAC_MIX, 0x2020, 0 },
 		{ CM_SPK_GAIN, 0x8080, 0x8080 },
-		{ CM_POWER, BIT(14), 0 },
+		{ CM_POWER, CM_PWR_I2S1 | CM_PWR_I2S2 | CM_PWR_DAC2,
+		  CM_PWR_I2S1 | CM_PWR_DAC2 },
+		{ CM_INPUT_MIX, 0xc0c3, CM_AIF1_INPUT },
+		{ CM_ASRC3, 0xffff, CM_AIF1_ASRC3 },
+		{ CM_ASRC5, 0xffff, CM_AIF1_ASRC5 },
 		{ }
 	};
 	unsigned int i;
@@ -279,7 +294,7 @@ static int cm_output(struct cm7104 *cm, enum cm7104_output output)
 	ret = cm_update(cm, CM_SPK_GAIN, 0x8080, speaker ? 0 : 0x8080);
 	if (ret)
 		return ret;
-	ret = cm_update(cm, CM_POWER, BIT(14), speaker ? BIT(14) : 0);
+	ret = cm_update(cm, CM_POWER, CM_PWR_I2S2, speaker ? CM_PWR_I2S2 : 0);
 	if (ret)
 		return ret;
 	ret = cm_update(cm, CM_LINE_OUT, 0xa000, hp ? 0 : 0xa000);
@@ -342,8 +357,9 @@ static int cm_boot(struct cm7104 *cm)
 		/* The internal amplifier interface is always 24-bit. */
 		{ CM_I2S2, 0x000c, 8 }, { CM_TDM2, 0x0300, 0x0300 },
 		/* Select AIF1 playback while the DSP and DAC mixers are muted. */
-		{ CM_INPUT_MIX, 0xc0c3, 0x4042 },
-		{ CM_ASRC3, 0xffff, 0x1011 }, { CM_ASRC5, 0xffff, 0x2100 },
+		{ CM_INPUT_MIX, 0xc0c3, CM_AIF1_INPUT },
+		{ CM_ASRC3, 0xffff, CM_AIF1_ASRC3 },
+		{ CM_ASRC5, 0xffff, CM_AIF1_ASRC5 },
 		/* Start at minimum gain with capture and both outputs muted. */
 		{ CM_SPK_GAIN, 0xfefe, 0x8080 }, { CM_HP_GAIN, 0xfefe, 0 },
 		{ CM_MIC_GAIN, 0xfefe, 0x8080 },
@@ -535,8 +551,34 @@ static int cm_link_control(struct device *dev, struct cm7104 *cm)
 	return cm->i2c ? 0 : -EPROBE_DEFER;
 }
 
+static int cm_hw_params(struct snd_pcm_substream *substream,
+			struct snd_pcm_hw_params *params, struct snd_soc_dai *dai)
+{
+	struct cm7104 *cm = snd_soc_component_get_drvdata(dai->component);
+	int ret;
+
+	guard(mutex)(&cm->lock);
+	if (!cm->ready)
+		return -EHOSTDOWN;
+	if (params_width(params) != cm->aif1_width)
+		return -EINVAL;
+
+	/* Clear once per shared clock start, never when a duplex peer joins. */
+	if (!cm->clear_pending)
+		return 0;
+	ret = cm_write(cm, CM_CLEAR, BIT(31));
+	if (!ret)
+		cm->clear_pending = false;
+	return ret;
+}
+
+static const struct snd_soc_dai_ops cm_dai_ops = {
+	.hw_params = cm_hw_params,
+};
+
 static struct snd_soc_dai_driver cm_dai = {
 	.name = "cm7104-aif1",
+	.ops = &cm_dai_ops,
 	.playback = {
 		.stream_name = "AIF1 Playback",
 		.channels_min = 2,
