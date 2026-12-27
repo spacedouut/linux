@@ -393,11 +393,18 @@ static const struct qusb2_phy_cfg sm6115_phy_cfg = {
 	.autoresume_en	 = BIT(3),
 };
 
-static const char * const qusb2_phy_vreg_names[] = {
-	"vdd", "vdda-pll", "vdda-phy-dpdm",
+static const struct regulator_bulk_data qusb2_vregs[] = {
+	{ .supply = "vdd" },
+	{ .supply = "vdda-pll" },
+	{ .supply = "vdda-phy-dpdm" },
 };
 
-#define QUSB2_NUM_VREGS		ARRAY_SIZE(qusb2_phy_vreg_names)
+static const struct regulator_bulk_data msm8998_vregs[] = {
+	{ .supply = "vdd" },
+	{ .supply = "vdda12", .init_load_uA = 23000 },
+	{ .supply = "vdda-pll", .init_load_uA = 30000 },
+	{ .supply = "vdda-phy-dpdm", .init_load_uA = 30000 },
+};
 
 /* struct override_param - structure holding qusb2 v2 phy overriding param
  * set override true if the  device tree property exists and read and assign
@@ -438,6 +445,7 @@ struct override_params {
  * @iface_clk: phy interface clock
  * @phy_reset: phy reset control
  * @vregs: regulator supplies bulk data
+ * @num_vregs: number of supplies wired to the PHY
  *
  * @tcsr: TCSR syscon register map
  * @cell: nvmem cell containing phy tuning value
@@ -457,7 +465,8 @@ struct qusb2_phy {
 	struct clk *ref_clk;
 	struct clk *iface_clk;
 	struct reset_control *phy_reset;
-	struct regulator_bulk_data vregs[QUSB2_NUM_VREGS];
+	struct regulator_bulk_data vregs[ARRAY_SIZE(msm8998_vregs)];
+	unsigned int num_vregs;
 
 	struct regmap *tcsr;
 	struct nvmem_cell *cell;
@@ -746,6 +755,26 @@ disable_iface_clk:
 	return ret;
 }
 
+static int qusb2_phy_enable_supplies(struct qusb2_phy *qphy)
+{
+	unsigned int i;
+	int ret;
+
+	if (qphy->num_vregs == ARRAY_SIZE(qusb2_vregs))
+		return regulator_bulk_enable(qphy->num_vregs, qphy->vregs);
+
+	/* MSM8998 brings up VDD, VDDA12, PLL and DP/DM in that order. */
+	for (i = 0; i < qphy->num_vregs; i++) {
+		ret = regulator_enable(qphy->vregs[i].consumer);
+		if (ret) {
+			regulator_bulk_disable(i, qphy->vregs);
+			return ret;
+		}
+	}
+
+	return 0;
+}
+
 static int qusb2_phy_init(struct phy *phy)
 {
 	struct qusb2_phy *qphy = phy_get_drvdata(phy);
@@ -757,7 +786,7 @@ static int qusb2_phy_init(struct phy *phy)
 	dev_vdbg(&phy->dev, "%s(): Initializing QUSB2 phy\n", __func__);
 
 	/* turn on regulator supplies */
-	ret = regulator_bulk_enable(ARRAY_SIZE(qphy->vregs), qphy->vregs);
+	ret = qusb2_phy_enable_supplies(qphy);
 	if (ret)
 		return ret;
 
@@ -892,7 +921,7 @@ disable_ahb_clk:
 disable_iface_clk:
 	clk_disable_unprepare(qphy->iface_clk);
 poweroff_phy:
-	regulator_bulk_disable(ARRAY_SIZE(qphy->vregs), qphy->vregs);
+	regulator_bulk_disable(qphy->num_vregs, qphy->vregs);
 
 	return ret;
 }
@@ -913,7 +942,7 @@ static int qusb2_phy_exit(struct phy *phy)
 	clk_disable_unprepare(qphy->cfg_ahb_clk);
 	clk_disable_unprepare(qphy->iface_clk);
 
-	regulator_bulk_disable(ARRAY_SIZE(qphy->vregs), qphy->vregs);
+	regulator_bulk_disable(qphy->num_vregs, qphy->vregs);
 
 	qphy->phy_initialized = false;
 
@@ -990,8 +1019,7 @@ static int qusb2_phy_probe(struct platform_device *pdev)
 	struct qusb2_phy *qphy;
 	struct phy_provider *phy_provider;
 	struct phy *generic_phy;
-	int ret, i;
-	int num;
+	int ret;
 	u32 value;
 	struct override_params *or;
 
@@ -1024,17 +1052,20 @@ static int qusb2_phy_probe(struct platform_device *pdev)
 		return PTR_ERR(qphy->phy_reset);
 	}
 
-	num = ARRAY_SIZE(qphy->vregs);
-	for (i = 0; i < num; i++)
-		qphy->vregs[i].supply = qusb2_phy_vreg_names[i];
+	qphy->cfg = of_device_get_match_data(dev);
+	if (qphy->cfg == &msm8998_phy_cfg &&
+	    of_property_present(dev->of_node, "vdda12-supply")) {
+		memcpy(qphy->vregs, msm8998_vregs, sizeof(msm8998_vregs));
+		qphy->num_vregs = ARRAY_SIZE(msm8998_vregs);
+	} else {
+		memcpy(qphy->vregs, qusb2_vregs, sizeof(qusb2_vregs));
+		qphy->num_vregs = ARRAY_SIZE(qusb2_vregs);
+	}
 
-	ret = devm_regulator_bulk_get(dev, num, qphy->vregs);
+	ret = devm_regulator_bulk_get(dev, qphy->num_vregs, qphy->vregs);
 	if (ret)
 		return dev_err_probe(dev, ret,
 				     "failed to get regulator supplies\n");
-
-	/* Get the specific init parameters of QMP phy */
-	qphy->cfg = of_device_get_match_data(dev);
 
 	qphy->tcsr = syscon_regmap_lookup_by_phandle(dev->of_node,
 							"qcom,tcsr-syscon");
