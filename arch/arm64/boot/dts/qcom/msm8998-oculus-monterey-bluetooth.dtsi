@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "msm8998-oculus-monterey-wcn3990.dtsi"
+
+/ {
+	aliases {
+		serial1 = &blsp1_uart3;
+	};
+};
+
+&blsp1_uart3 {
+	status = "okay";
+
+	bluetooth {
+		compatible = "qcom,wcn3990-bt";
+		clocks = <&rpmcc RPM_SMD_RF_CLK2_PIN>;
+		max-speed = <3000000>;
+		vddio-supply = <&vreg_s4a>;
+		vddxo-supply = <&vreg_l7a>;
+		vddrf-supply = <&vreg_l17a>;
+		vddch0-supply = <&vreg_l25a>;
+	};
+};
+
+/* Meta's Bluetooth vote is the upper end of the WLAN range. */
+&vreg_l25a {
+	regulator-min-microvolt = <3312000>;
+};

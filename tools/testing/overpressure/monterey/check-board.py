@@ -143,7 +143,51 @@ def check_panel_resets(board, parser, display):
         parser.error("headless boot must assert both active-low panel resets")
 
 
-def check_wifi(board, parser, expected):
+def check_bluetooth(board, parser, expected):
+    uart = board.path_offset("/soc@0/serial@c171000")
+    if enabled(board, uart) != expected:
+        parser.error("BLSP1 UART3 must be enabled only for Bluetooth")
+    if not expected:
+        return
+
+    bt = board.subnode_offset(uart, "bluetooth")
+    bam = board.path_offset("/soc@0/dma-controller@c144000")
+    dma = board.get_phandle(bam)
+    pins = board.path_offset("/soc@0/pinctrl@3400000/blsp1-uart3-on-state")
+    if (board.getprop(board.path_offset("/aliases"), "serial1").as_str() != "/soc@0/serial@c171000"
+            or board.getprop(uart, "pinctrl-0").as_uint32() != board.get_phandle(pins)):
+        parser.error("wrong Bluetooth serial alias or pin control")
+    for index, line in enumerate(("tx", "rx", "cts", "rfr"), 45):
+        pin = board.subnode_offset(pins, line + "-pins")
+        if (board.getprop(pin, "pins").as_str() != f"gpio{index}"
+                or board.getprop(pin, "function").as_str() != "blsp_uart3_a"
+                or board.getprop(pin, "drive-strength").as_uint32() != 2
+                or board.getprop(pin, "bias-disable", quiet=(libfdt.NOTFOUND,)) != b""):
+            parser.error(f"wrong Bluetooth {line} pin")
+
+    wifi = board.path_offset("/soc@0/wifi@18800000")
+    if (not enabled(board, bt) or not enabled(board, bam)
+            or board.getprop(bt, "compatible").as_str() != "qcom,wcn3990-bt"
+            or board.getprop(bt, "max-speed").as_uint32() != 3000000
+            or board.getprop(bt, "clocks") != board.getprop(wifi, "clocks")
+            or board.getprop(uart, "dmas").as_uint32_list() != [dma, 4, dma, 5]):
+        parser.error("wrong WCN3990 UART, DMA or RF clock")
+
+    for supply, rail, voltage in (
+        ("vddio", "s4", 1800000),
+        ("vddxo", "l7", 1800000),
+        ("vddrf", "l17", 1304000),
+        ("vddch0", "l25", 3312000),
+    ):
+        node = board.path_offset(f"/remoteproc/glink-edge/rpm-requests/regulators-0/{rail}")
+        if (not enabled(board, node)
+                or board.getprop(bt, supply + "-supply").as_uint32() != board.get_phandle(node)
+                or board.getprop(node, "regulator-min-microvolt").as_uint32() != voltage
+                or board.getprop(node, "regulator-max-microvolt").as_uint32() != voltage):
+            parser.error(f"wrong Bluetooth regulator or limits for {supply}")
+
+
+def check_wifi(board, parser, expected, bluetooth):
     modem = board.path_offset("/soc@0/remoteproc@4080000")
     wifi = board.path_offset("/soc@0/wifi@18800000")
     if any(enabled(board, node) != expected for node in (modem, wifi)):
@@ -162,7 +206,7 @@ def check_wifi(board, parser, expected):
         ("vdd-0.8-cx-mx", "l5", 800000, 800000),
         ("vdd-1.8-xo", "l7", 1800000, 1800000),
         ("vdd-1.3-rfa", "l17", 1304000, 1304000),
-        ("vdd-3.3-ch0", "l25", 3104000, 3312000),
+        ("vdd-3.3-ch0", "l25", 3312000 if bluetooth else 3104000, 3312000),
     ):
         node = board.path_offset(f"/remoteproc/glink-edge/rpm-requests/regulators-0/{rail}")
         if (not enabled(board, node)
@@ -179,6 +223,8 @@ def main():
     variant.add_argument("--ufs", action="store_true", help="expect the PVT B storage variant")
     variant.add_argument("--display", action="store_true", help="expect the PVT B display variant")
     variant.add_argument("--wifi", action="store_true", help="expect PVT B display and Wi-Fi")
+    variant.add_argument("--bluetooth", action="store_true", help="expect headless Bluetooth")
+    variant.add_argument("--wifi-bluetooth", action="store_true", help="expect both radios headless")
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
     args = parser.parse_args()
@@ -221,7 +267,9 @@ def main():
     display = args.display or args.wifi
     if (args.ufs or display) and board.getprop(0, "qcom,board-id").as_uint32_list() != [8, 0x0c]:
         parser.error("optional tests require PVT B")
-    check_wifi(board, parser, args.wifi)
+    bluetooth = args.bluetooth or args.wifi_bluetooth
+    check_bluetooth(board, parser, bluetooth)
+    check_wifi(board, parser, args.wifi or args.wifi_bluetooth, bluetooth)
     check_panel_resets(board, parser, display)
     if display:
         check_display(board, parser)
