@@ -5,6 +5,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
 #include <linux/thermal.h>
@@ -510,10 +511,24 @@ static int pmi8998_register_pack(struct device *dev, struct regmap *map, bool v1
 	ret = devm_delayed_work_autocancel(dev, &pack->poll, pmi8998_poll);
 	if (ret)
 		return ret;
+	dev_set_drvdata(dev, &pack->poll);
 	queue_delayed_work(system_freezable_power_efficient_wq, &pack->poll, 0);
 	return 0;
 }
 #endif
+
+static int pmi8998_pack_resume(struct device *dev)
+{
+	struct delayed_work *poll = dev_get_drvdata(dev);
+
+	/* Recheck firmware-managed inputs on thaw, even after a short sleep. */
+	if (poll)
+		mod_delayed_work(system_freezable_power_efficient_wq, poll, 0);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(pmi8998_pack_pm_ops, NULL, pmi8998_pack_resume);
 
 static int pmi8998_pack_probe(struct platform_device *pdev)
 {
@@ -574,6 +589,7 @@ static struct platform_driver pmi8998_pack_driver = {
 	.driver = {
 		.name = "pmi8998-batt-info",
 		.of_match_table = pmi8998_pack_match,
+		.pm = pm_sleep_ptr(&pmi8998_pack_pm_ops),
 	},
 };
 module_platform_driver(pmi8998_pack_driver);
