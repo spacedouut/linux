@@ -6,6 +6,23 @@ export PATH=/bin
 /bin/busybox --install -s /bin
 mkdir /data /newroot /firmware /run
 mount -t tmpfs none /run
+# Exercise udhcpd's interface bind even without a physical USB host.
+ifconfig lo 127.0.0.1 up
+cat >/run/udhcpd.conf <<EOF
+interface lo
+start 127.0.0.2
+end 127.0.0.2
+max_leases 1
+pidfile /run/udhcpd.pid
+lease_file /run/udhcpd.leases
+EOF
+touch /run/udhcpd.leases
+udhcpd -f /run/udhcpd.conf &
+server=$!
+sleep 1
+kill -0 "$server"
+kill "$server"
+wait "$server" || :
 if test -f /data.img; then
 	losetup /dev/loop0 /data.img
 	ud=/dev/loop0
