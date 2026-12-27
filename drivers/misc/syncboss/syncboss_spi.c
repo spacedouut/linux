@@ -785,7 +785,7 @@ static ssize_t queue_tx_packet(struct syncboss_dev_data *devdata, const void *bu
 	u8 packet_type;
 
 	if (!count || count > MAX_TRANSACTION_DATA_LENGTH ||
-	    count + sizeof(struct transaction_header) > devdata->transaction_length) {
+	    count + sizeof(struct transaction_header) > devdata->active.transaction_length) {
 		dev_err(&devdata->spi->dev, "write is larger than max transaction length!\n");
 		return -EINVAL;
 	}
@@ -797,7 +797,7 @@ static ssize_t queue_tx_packet(struct syncboss_dev_data *devdata, const void *bu
 	mutex_lock(&devdata->msg_queue_lock);
 	if (!list_empty(&devdata->msg_queue_list)) {
 		smsg = list_last_entry(&devdata->msg_queue_list, struct syncboss_msg, list);
-		if (smsg->transaction_bytes + count <= devdata->transaction_length) {
+		if (smsg->transaction_bytes + count <= devdata->active.transaction_length) {
 			dest = smsg->tx.data.raw_data + smsg->transaction_bytes
 					- sizeof(struct transaction_header);
 			if (copy_buffer(dest, buf, count, from_user)) {
@@ -852,9 +852,9 @@ static ssize_t queue_tx_packet(struct syncboss_dev_data *devdata, const void *bu
 	spi_xfer = &smsg->spi_xfer;
 	spi_xfer->tx_buf = &smsg->tx;
 	spi_xfer->rx_buf = devdata->rx_elem->buf;
-	spi_xfer->len = devdata->transaction_length;
+	spi_xfer->len = devdata->active.transaction_length;
 	spi_xfer->bits_per_word = 8;
-	spi_xfer->speed_hz = devdata->spi_max_clk_rate;
+	spi_xfer->speed_hz = devdata->active.spi_max_clk_rate;
 
 	spi_message_init(&smsg->spi_msg);
 	spi_message_add_tail(spi_xfer, &smsg->spi_msg);
@@ -994,7 +994,7 @@ static bool spi_nrf_sanity_check_trans(struct syncboss_dev_data *devdata)
 		return false;
 	}
 
-	if (calculate_checksum(trans, devdata->transaction_length) != 0) {
+	if (calculate_checksum(trans, devdata->active.transaction_length) != 0) {
 		dev_err_ratelimited(&devdata->spi->dev, "Bad checksum detected");
 		atomic_inc(&devdata->stats.num_bad_checksums);
 		return false;
@@ -1030,7 +1030,7 @@ static int process_rx_data(struct syncboss_dev_data *devdata,
 	 * Bail if there's no data in the packet (other than the magic
 	 * number and checksum)
 	 */
-	if (devdata->transaction_length == sizeof(trans->header) || !trans->data.type)
+	if (devdata->active.transaction_length == sizeof(trans->header) || !trans->data.type)
 		return 0;
 
 	/*
@@ -1041,20 +1041,20 @@ static int process_rx_data(struct syncboss_dev_data *devdata,
 	print_hex_dump_bytes("syncboss received: ",
 			     DUMP_PREFIX_OFFSET,
 			     rx_elem->buf,
-			     devdata->transaction_length);
+			     devdata->active.transaction_length);
 #endif
 
 	rx_elem->rx_ctr = ++devdata->transaction_ctr;
 	rx_elem->transaction_start_time_ns = prev_transaction_start_time_ns;
 	rx_elem->transaction_end_time_ns = prev_transaction_end_time_ns;
-	rx_elem->transaction_length = devdata->transaction_length;
+	rx_elem->transaction_length = devdata->active.transaction_length;
 
 	/*
 	 * Iterate over the packets and distribute them to either the
 	 * stream or control fifos
 	 */
 	current_packet = &trans->data.syncboss_data;
-	trans_end = (uint8_t *)trans + devdata->transaction_length;
+	trans_end = (uint8_t *)trans + devdata->active.transaction_length;
 	while (trans_end - (const u8 *)current_packet >= sizeof(*current_packet) &&
 	       current_packet->type != 0) {
 		/*
@@ -1158,10 +1158,10 @@ static int syncboss_spi_transfer_thread(void *ptr)
 	u64 prev_transaction_end_time_ns = 0;
 	u32 spi_max_clk_rate = 0;
 	u16 transaction_length = 0;
-	int transaction_period_ns = 0;
-	int min_time_between_transactions_ns = 0;
+	u32 transaction_period_ns = 0;
+	u32 min_time_between_transactions_ns = 0;
 	struct sched_param sched_settings = {
-		.sched_priority = devdata->poll_prio
+		.sched_priority = devdata->active.poll_prio
 	};
 
 	status = sched_setscheduler(devdata->worker, SCHED_FIFO, &sched_settings);
@@ -1169,21 +1169,21 @@ static int syncboss_spi_transfer_thread(void *ptr)
 		dev_warn(&spi->dev, "Failed to set SCHED_FIFO. (%d)", status);
 	}
 
-	spi_max_clk_rate = devdata->spi_max_clk_rate;
-	transaction_length = devdata->transaction_length;
-	transaction_period_ns = devdata->next_stream_settings.transaction_period_ns;
+	spi_max_clk_rate = devdata->active.spi_max_clk_rate;
+	transaction_length = devdata->active.transaction_length;
+	transaction_period_ns = devdata->active.transaction_period_ns;
 	min_time_between_transactions_ns =
-		devdata->next_stream_settings.min_time_between_transactions_ns;
+		devdata->active.min_time_between_transactions_ns;
 
 	dev_info(&spi->dev, "Entering SPI transfer loop");
 	dev_info(&spi->dev, "  Max Clk Rate            : %d Hz",
 		 spi_max_clk_rate);
 	dev_info(&spi->dev, "  Trans. Len              : %d",
 		 transaction_length);
-	dev_info(&spi->dev, "  Trans. Period           : %d us",
-		 transaction_period_ns / 1000);
-	dev_info(&spi->dev, "  Min time between trans. : %d us",
-		 min_time_between_transactions_ns / 1000);
+	dev_info(&spi->dev, "  Trans. Period           : %ld us",
+		 transaction_period_ns / NSEC_PER_USEC);
+	dev_info(&spi->dev, "  Min time between trans. : %ld us",
+		 min_time_between_transactions_ns / NSEC_PER_USEC);
 
 	while (!kthread_should_stop()) {
 		if (smsg == NULL) {
@@ -1305,7 +1305,7 @@ static void push_prox_cal_and_enable_wake(struct syncboss_dev_data *devdata,
 	if (enable) {
 		/* The calibration packet must fit before we send its version. */
 		if (sizeof(struct transaction_header) + sizeof(message_buf) >
-		    devdata->transaction_length) {
+		    devdata->active.transaction_length) {
 			dev_warn(&devdata->spi->dev, "Transaction too short for proximity calibration\n");
 			return;
 		}
@@ -1406,12 +1406,12 @@ static int create_default_smsg_locked(struct syncboss_dev_data *devdata)
 
 	default_smsg->tx.header.magic_num = SPI_DATA_MAGIC_NUM;
 	default_smsg->tx.header.checksum = calculate_checksum(&default_smsg->tx,
-						devdata->transaction_length);
+						devdata->active.transaction_length);
 
 	spi_xfer = &default_smsg->spi_xfer;
 	spi_xfer->tx_buf = &default_smsg->tx;
 	spi_xfer->rx_buf = devdata->rx_elem->buf;
-	spi_xfer->len = devdata->transaction_length;
+	spi_xfer->len = devdata->active.transaction_length;
 	spi_xfer->bits_per_word = 8;
 	spi_message_init(&default_smsg->spi_msg);
 	spi_message_add_tail(spi_xfer, &default_smsg->spi_msg);
@@ -1455,9 +1455,9 @@ static int send_dummy_smsg(struct syncboss_dev_data *devdata)
 
 	spi_xfer = &dummy_smsg->spi_xfer;
 	spi_xfer->tx_buf = &dummy_smsg->tx;
-	spi_xfer->len = devdata->transaction_length;
+	spi_xfer->len = devdata->active.transaction_length;
 	spi_xfer->bits_per_word = 8;
-	spi_xfer->speed_hz = devdata->spi_max_clk_rate;
+	spi_xfer->speed_hz = devdata->active.spi_max_clk_rate;
 	spi_message_init(&dummy_smsg->spi_msg);
 	spi_message_add_tail(spi_xfer, &dummy_smsg->spi_msg);
 	dummy_smsg->spi_msg.spi = devdata->spi;
@@ -1522,6 +1522,13 @@ static int start_streaming_locked(struct syncboss_dev_data *devdata)
 		return 0;
 	}
 
+	if (devdata->next_stream_settings.transaction_length <
+	    sizeof(struct transaction_header) + sizeof(struct syncboss_data)) {
+		dev_err(&devdata->spi->dev, "Transaction too short for a shutdown command");
+		return -EINVAL;
+	}
+	devdata->active = devdata->next_stream_settings;
+
 	if (devdata->hall_sensor) {
 		status = regulator_enable(devdata->hall_sensor);
 		if (status < 0) {
@@ -1576,16 +1583,6 @@ static int start_streaming_locked(struct syncboss_dev_data *devdata)
 	if (status)
 		goto disable_mag;
 
-	if (devdata->next_stream_settings.transaction_length <
-	    sizeof(struct transaction_header) + sizeof(struct syncboss_data)) {
-		dev_err(&devdata->spi->dev,
-				"Transaction too short for a shutdown command");
-		status = -EINVAL;
-		goto disable_mag;
-	}
-
-	devdata->transaction_length = devdata->next_stream_settings.transaction_length;
-	devdata->spi_max_clk_rate = devdata->next_stream_settings.spi_max_clk_rate;
 	status = create_default_smsg_locked(devdata);
 	if (status)
 		goto disable_mag;
@@ -1863,7 +1860,7 @@ static int init_syncboss_dev_data(struct syncboss_dev_data *devdata,
 		SYNCBOSS_DEFAULT_MIN_TIME_BETWEEN_TRANSACTIONS_NS;
 	devdata->next_stream_settings.spi_max_clk_rate = SYNCBOSS_DEFAULT_SPI_MAX_CLK_RATE;
 	devdata->transaction_ctr = 0;
-	devdata->poll_prio = SYNCBOSS_DEFAULT_POLL_PRIO;
+	devdata->next_stream_settings.poll_prio = SYNCBOSS_DEFAULT_POLL_PRIO;
 
 	devdata->prox_canc = INVALID_PROX_CAL_VALUE;
 	devdata->prox_thdl = INVALID_PROX_CAL_VALUE;

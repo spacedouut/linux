@@ -44,6 +44,9 @@ struct syncboss_stream_settings {
 
 	/* The rate to run the spi clock at (in Hz) */
 	u32 spi_max_clk_rate;
+
+	/* Real-Time priority to use for spi polling thread */
+	int poll_prio;
 };
 
 /* Device state */
@@ -105,11 +108,8 @@ struct syncboss_dev_data {
 	/* Settings to use for next streaming session */
 	struct syncboss_stream_settings next_stream_settings;
 
-	/* Length of the SPI transactions. Not to be updated while streaming is active. */
-	u16 transaction_length;
-
-	/* The rate to run the spi clock at (in Hz). Not to be updated while streaming is active. */
-	u32 spi_max_clk_rate;
+	/* Published before wake_up_process(), immutable until kthread_stop(). */
+	struct syncboss_stream_settings active;
 
 	/*
 	 * For long work items we don't want to monopolize the system shared workqueue with.
@@ -197,9 +197,6 @@ struct syncboss_dev_data {
 
 	/* Various statistics */
 	struct syncboss_stats stats;
-
-	/* Real-Time priority to use for spi polling thread */
-	int poll_prio;
 
 	/* The next sequence number available for a control call */
 	int next_avail_seq_num;

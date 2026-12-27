@@ -232,6 +232,9 @@ static ssize_t transaction_period_us_store(struct device *dev,
 		return -EINVAL;
 	}
 
+	if (temp_transaction_period_us > U32_MAX / NSEC_PER_USEC)
+		return -ERANGE;
+
 	status = mutex_lock_interruptible(&devdata->state_mutex);
 	if (status != 0) {
 		/* Failed to get the sem */
@@ -240,7 +243,8 @@ static ssize_t transaction_period_us_store(struct device *dev,
 		return status;
 	}
 
-	devdata->next_stream_settings.transaction_period_ns = temp_transaction_period_us * 1000;
+	devdata->next_stream_settings.transaction_period_ns =
+		temp_transaction_period_us * NSEC_PER_USEC;
 	status = count;
 
 	if (devdata->is_streaming) {
@@ -294,6 +298,9 @@ static ssize_t minimum_time_between_transactions_us_store(struct device *dev,
 		dev_err(dev, "Failed to parse integer out of %s", buf);
 		return -EINVAL;
 	}
+
+	if (temp_minimum_time_between_transactions_us > U32_MAX / NSEC_PER_USEC)
+		return -ERANGE;
 
 	status = mutex_lock_interruptible(&devdata->state_mutex);
 	if (status != 0) {
@@ -467,7 +474,7 @@ static ssize_t poll_prio_show(struct device *dev,
 		return status;
 	}
 
-	retval = scnprintf(buf, PAGE_SIZE, "%d\n", devdata->poll_prio);
+	retval = scnprintf(buf, PAGE_SIZE, "%d\n", devdata->next_stream_settings.poll_prio);
 
 	mutex_unlock(&devdata->state_mutex);
 	return retval;
@@ -500,7 +507,7 @@ static ssize_t poll_prio_store(struct device *dev,
 		return status;
 	}
 
-	devdata->poll_prio = temp_priority;
+	devdata->next_stream_settings.poll_prio = temp_priority;
 
 	if (devdata->is_streaming) {
 		dev_info(dev,
