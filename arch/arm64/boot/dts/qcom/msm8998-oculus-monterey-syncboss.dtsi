@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/* Only for firmware that grants the AP access to BLSP12. */
+/ {
+	aliases {
+		spi12 = &blsp2_spi6;
+	};
+
+	camera-power-0 {
+		compatible = "oculus,camera";
+		cell-index = <0>;
+		cam_vio-supply = <&vreg_s4a>;
+		cam_vana-supply = <&vreg_l22a>;
+		cam_vdig-supply = <&vreg_l14a>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&syncboss_cam0>;
+		pwdn-gpios = <&tlmm 137 GPIO_ACTIVE_LOW>;
+		clocks = <&mmcc MCLK0_CLK_SRC>, <&mmcc CAMSS_MCLK0_CLK>;
+		clock-names = "cam_src_clk", "cam_clk";
+	};
+
+	camera-power-1 {
+		compatible = "oculus,camera";
+		cell-index = <1>;
+		cam_vio-supply = <&vreg_s4a>;
+		cam_vana-supply = <&vreg_l22a>;
+		cam_vdig-supply = <&vreg_l14a>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&syncboss_cam1>;
+		pwdn-gpios = <&tlmm 138 GPIO_ACTIVE_LOW>;
+		clocks = <&mmcc MCLK1_CLK_SRC>, <&mmcc CAMSS_MCLK1_CLK>;
+		clock-names = "cam_src_clk", "cam_clk";
+	};
+
+	camera-power-2 {
+		compatible = "oculus,camera";
+		cell-index = <2>;
+		cam_vio-supply = <&vreg_s4a>;
+		cam_vana-supply = <&vreg_l22a>;
+		cam_vdig-supply = <&vreg_l14a>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&syncboss_cam2>;
+		pwdn-gpios = <&tlmm 139 GPIO_ACTIVE_LOW>;
+		clocks = <&mmcc MCLK2_CLK_SRC>, <&mmcc CAMSS_MCLK2_CLK>;
+		clock-names = "cam_src_clk", "cam_clk";
+	};
+
+	camera-power-3 {
+		compatible = "oculus,camera";
+		cell-index = <3>;
+		cam_vio-supply = <&vreg_s4a>;
+		cam_vana-supply = <&vreg_l22a>;
+		cam_vdig-supply = <&vreg_l14a>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&syncboss_cam3>;
+		pwdn-gpios = <&tlmm 140 GPIO_ACTIVE_LOW>;
+		clocks = <&mmcc MCLK3_CLK_SRC>, <&mmcc CAMSS_MCLK3_CLK>;
+		clock-names = "cam_src_clk", "cam_clk";
+	};
+};
+
+&blsp2_spi6 {
+	status = "okay";
+
+	syncboss@0 {
+		compatible = "oculus,syncboss";
+		reg = <0>;
+		spi-max-frequency = <8000000>;
+		spi-cpol;
+		spi-cpha;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&syncboss_reset_default &syncboss_wakeup>;
+
+		reset-gpios = <&tlmm 126 GPIO_ACTIVE_LOW>;
+		timesync-gpios = <&tlmm 10 GPIO_ACTIVE_HIGH>;
+		wakeup-gpios = <&tlmm 119 GPIO_ACTIVE_HIGH>;
+		oculus,imu-core-supply = <&vreg_l28a>;
+		oculus,mag-core-supply = <&vreg_l28a>;
+		oculus,syncboss-has-prox;
+	};
+};
+
+&rpm_requests {
+	regulators-0 {
+		vdd_l16_l28-supply = <&vreg_bob>;
+		vdd_l18_l22-supply = <&vreg_bob>;
+
+		vreg_l14a: l14 {
+			regulator-min-microvolt = <1880000>;
+			regulator-max-microvolt = <1880000>;
+			regulator-allow-set-load;
+		};
+
+		vreg_l22a: l22 {
+			regulator-min-microvolt = <2864000>;
+			regulator-max-microvolt = <2864000>;
+			regulator-allow-set-load;
+		};
+
+		vreg_l28a: l28 {
+			regulator-min-microvolt = <1808000>;
+			regulator-max-microvolt = <1808000>;
+			regulator-always-on;
+		};
+	};
+};
+
+&tlmm {
+	syncboss_reset_default: syncboss-reset-default-state {
+		pins = "gpio126";
+		function = "gpio";
+		drive-strength = <6>;
+		output-low;
+	};
+
+	syncboss_wakeup: syncboss-wakeup-state {
+		pins = "gpio119";
+		function = "gpio";
+		bias-pull-down;
+		input-enable;
+	};
+
+	syncboss_cam0: syncboss-cam0-state {
+		mclk-pins {
+			pins = "gpio13";
+			function = "cam_mclk";
+			drive-strength = <6>;
+			bias-disable;
+		};
+
+		pwdn-pins {
+			pins = "gpio137";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+			input-enable;
+		};
+	};
+
+	syncboss_cam1: syncboss-cam1-state {
+		mclk-pins {
+			pins = "gpio14";
+			function = "cam_mclk";
+			drive-strength = <6>;
+			bias-disable;
+		};
+
+		pwdn-pins {
+			pins = "gpio138";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+			input-enable;
+		};
+	};
+
+	syncboss_cam2: syncboss-cam2-state {
+		mclk-pins {
+			pins = "gpio15";
+			function = "cam_mclk";
+			drive-strength = <6>;
+			bias-disable;
+		};
+
+		pwdn-pins {
+			pins = "gpio139";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+			input-enable;
+		};
+	};
+
+	syncboss_cam3: syncboss-cam3-state {
+		mclk-pins {
+			pins = "gpio16";
+			function = "cam_mclk";
+			drive-strength = <6>;
+			bias-disable;
+		};
+
+		pwdn-pins {
+			pins = "gpio140";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+			input-enable;
+		};
+	};
+};
