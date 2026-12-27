@@ -208,6 +208,31 @@ discovery, the installed OS and headset peripherals still need separate tests.
 For a separate RAM test with delayed Qualcomm host discovery, see the
 [staged UFS probe](ufs-probe.md).
 
+### ARM64 instruction compatibility and standby
+
+Steam and SteamVR use instructions that Kryo 280 does not implement. The
+SteamOS fragment selects the EL0 LSE and LDAPR emulator, ported from
+`Quest1-SteamOS` at `bc10346afe36` (`kernel/lse_emul.c` and
+`kernel/lse-fast-undef.patch`). The hardware capability bits stay unchanged.
+The same fragment enables RTC alarms, wake locks and the freezer used by
+`device/holo-frame-mode.sh`. Both PMIC key devices report `qpnp_pon` so
+the session discovers them by name.
+
+For a QEMU-only build, append `CONFIG_RTC_DRV_PL031=y` to
+`steamos.inputs` before running the configuration and build above. Use a
+cross compiler with static ARM64 libc and pthread support for this test.
+
+```bash
+"$testdir/qemu.sh" --runtime "$KBUILD_OUTPUT" "$MONTEREY_BUSYBOX" \
+    "$QUEST1_STEAMOS/initrd/rootsel.sh"
+```
+
+The virtual Cortex-A72 must trap the instructions. The test checks the
+kernel emulation counter, contended atomics, register pairs, fault signals
+and an unrelated undefined instruction. It then exercises device suspend
+callbacks and wakes from suspend-to-idle using the virtual RTC. This does
+not verify PM8998 wake, SyncBoss proximity, power collapse or battery drain.
+
 ### QEMU UFS discovery
 
 For a virtual controller test, add the following three test-only settings
