@@ -63,6 +63,45 @@ only enables L24, so use the operating voltage throughout. Hold L2 at
 1.2 V during bring-up because the 7.2 PHY lacks the downstream VDDA12
 vote. Revisit that extra power draw when adding suspend support.
 
+## Optional Samsung audio test
+
+The audio trees for PVT and PVT B enable LPASS and the CM7104, keeping
+display takeover and UFS disabled. Select only the tree matching the
+headset. Use the reference DTBs above for the board checks.
+
+```bash
+cat arch/arm64/configs/monterey{,-audio}.config > "$KBUILD_OUTPUT/audio.inputs"
+make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/audio.inputs" alldefconfig
+make -j4 Image.gz qcom/msm8998-oculus-monterey-pvt-{b-sdc,sdc}{,-audio}.dtb
+for variant in pvt-b-sdc pvt-sdc; do
+    ref="$KBUILD_OUTPUT/vs1-$variant.dtb"
+    prefix="$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-$variant"
+    tools/testing/overpressure/monterey/check-board.py "$ref" "$prefix.dtb"
+    tools/testing/overpressure/monterey/check-board.py --audio "$ref" "$prefix-audio.dtb"
+done
+```
+
+The built-in drivers need the headset's own `adsp.mdt`, matching split
+segments and `CM710X.bin` under `/lib/firmware/` at probe time. Keep the
+initramfs private. Check ADSP startup, the codec ID and firmware version,
+the Quest 1 card in `/proc/asound/cards` and the absence of LPASS faults.
+Both jack inputs feed one Headphone Jack control. Verify each socket and
+both together, including unplug events.
+
+On an authorized off-head bench, keep `monterey.bench_output` at its
+default of false. Verify amplifier enables 51 and 54 remain low. With no
+audio server running, run `audio-smoke.sh CARD_NUMBER` as root with ALSA
+utilities and timeout installed. It sends four seconds of silence and
+discards eight seconds of muted capture. Repeat after suspend and resume.
+This tests stream completion only. Audible output and microphone levels
+require separate qualification.
+
+The 7.2 driver uses 48 kHz stereo S16_LE on primary MI2S, with playback on
+PCM 0 and capture on PCM 1. Separate Q6ASM sessions keep the completion
+callbacks independent. The 4.4 SteamOS profile expects one duplex PCM and
+different mixer controls. Leave its automatic routing and EQ policy off
+for these tests.
+
 ## Optional PVT B Samsung display test
 
 Use only the explicit display DTB below with the display configuration. It

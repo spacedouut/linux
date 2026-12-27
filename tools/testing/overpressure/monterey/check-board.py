@@ -30,6 +30,47 @@ def reservations(tree, *, require_nomap=False):
         node = tree.next_subnode(node, quiet=missing)
 
 
+def check_audio(board, parser, expected):
+    adsp = board.path_offset("/soc@0/remoteproc@17300000")
+    apr = board.path_offset("/soc@0/remoteproc@17300000/glink-edge/apr")
+    if any(enabled(board, node) != expected for node in (adsp, apr)):
+        parser.error("ADSP and APR must be enabled only on the audio variant")
+    if not expected:
+        return
+
+    tlmm = board.path_offset("/soc@0/pinctrl@3400000")
+    pins = board.get_phandle(tlmm)
+    amps = board.subnode_offset(tlmm, "amps-off-state")
+    if (board.get_phandle(amps) not in board.getprop(tlmm, "pinctrl-0").as_uint32_list()
+            or board.getprop(amps, "pins").as_stringlist() != ["gpio51", "gpio54"]
+            or board.getprop(amps, "output-low") != b""
+            or board.getprop(amps, "bias-pull-down") != b""):
+        parser.error("both amplifiers must start disabled")
+
+    card = board.path_offset("/sound")
+    spi = board.path_offset("/soc@0/spi@c179000/audio-codec@0")
+    ctl = board.path_offset("/soc@0/i2c@c1b6000/audio-codec@2c")
+    smmu = board.path_offset("/soc@0/iommu@5100000")
+    if not all(enabled(board, n) for n in (card, spi, ctl, smmu,
+                                            board.parent_offset(spi), board.parent_offset(ctl))):
+        parser.error("incomplete CM7104 audio path")
+    afe = board.subnode_offset(board.subnode_offset(apr, "service@4"), "dais")
+    asm = board.subnode_offset(board.subnode_offset(apr, "service@7"), "dais")
+    for node, prop, values in (
+        (card, "speaker-gpios", [pins, 54, 0]),
+        (card, "headphone-gpios", [pins, 51, 0]),
+        (card, "hp-det-gpios", [pins, 43, 1, pins, 44, 1]),
+        (spi, "reset-gpios", [pins, 64, 1]),
+        (spi, "enable-gpios", [pins, 53, 0]),
+        (spi, "cmedia,control", [board.get_phandle(ctl)]),
+        (asm, "iommus", [board.get_phandle(smmu), 1]),
+        (board.subnode_offset(afe, "dai@10"), "qcom,sd-lines", [1]),
+        (board.subnode_offset(afe, "dai@11"), "qcom,sd-lines", [0]),
+    ):
+        if board.getprop(node, prop).as_uint32_list() != values:
+            parser.error(f"wrong {prop} on {board.get_name(node)}")
+
+
 def check_display(board, parser):
     mdss = board.path_offset("/soc@0/display-subsystem@c900000")
     hosts = [board.subnode_offset(mdss, f"dsi@{addr}") for addr in ("c994000", "c996000")]
@@ -81,6 +122,7 @@ def check_display(board, parser):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     variant = parser.add_mutually_exclusive_group()
+    variant.add_argument("--audio", action="store_true", help="expect the CM7104 audio variant")
     variant.add_argument("--ufs", action="store_true", help="expect the PVT B storage variant")
     variant.add_argument("--display", action="store_true", help="expect the PVT B display variant")
     parser.add_argument("reference", type=Path)
@@ -108,6 +150,7 @@ def main():
         if covered != end - start:
             parser.error(f"incomplete coverage of [{start:#x}, {end:#x})")
 
+    check_audio(board, parser, args.audio)
     wrapper = board.path_offset("/soc@0/usb@a8f8800")
     core = board.subnode_offset(wrapper, "usb@a800000")
     phy = board.path_offset("/soc@0/phy@c012000")
