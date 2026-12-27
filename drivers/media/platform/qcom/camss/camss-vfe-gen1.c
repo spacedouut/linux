@@ -7,6 +7,8 @@
  * Copyright (C) 2020 Linaro Ltd.
  */
 
+#include <linux/interrupt.h>
+
 #include "camss.h"
 #include "camss-vfe.h"
 #include "camss-vfe-gen1.h"
@@ -110,6 +112,18 @@ int vfe_gen1_disable(struct vfe_line *line)
 	struct vfe_device *vfe = to_vfe(line);
 
 	vfe_disable_output(line);
+
+	if (vfe->camss->res->version == CAMSS_8998) {
+		unsigned long flags;
+
+		/* A completion may still be returning its buffer to vb2. */
+		synchronize_irq(vfe->irq);
+
+		/* No further latch IRQ is guaranteed after ISPIF stop. */
+		spin_lock_irqsave(&vfe->output_lock, flags);
+		vfe->res->hw_ops->reg_update_clear(vfe, line->id);
+		spin_unlock_irqrestore(&vfe->output_lock, flags);
+	}
 
 	vfe_put_output(line);
 
