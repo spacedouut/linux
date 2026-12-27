@@ -24,6 +24,7 @@ static const char * const lightman_supplies[] = {
 
 struct lightman {
 	struct drm_panel panel;
+	struct backlight_device *bl;
 	struct mipi_dsi_device *dsi[2];
 	struct drm_dsc_config dsc;
 	struct gpio_descs *reset;
@@ -70,29 +71,53 @@ static const u8 lightman_pps[] = {
 	0x2b, 0x34, 0x2b, 0x74, 0x3b, 0x74, 0x6b, 0xf4,
 };
 
+/* Only drive 1 has off-face evidence. Limit both native and legacy requests. */
+#define LIGHTMAN_DRIVE_MAX 1
+
+static int lightman_write_level(struct lightman *lm, u8 level)
+{
+	u8 cmd[] = { MIPI_DCS_SET_DISPLAY_BRIGHTNESS, level };
+	int i, ret, err = 0;
+
+	/* A failed first transfer must not suppress zero on the other link. */
+	for (i = 0; i < ARRAY_SIZE(lm->dsi); i++) {
+		struct mipi_dsi_device *dsi = lm->dsi[i];
+
+		dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+		ret = mipi_dsi_dcs_write_buffer_chatty(dsi, cmd, sizeof(cmd));
+		dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+		if (ret && !err)
+			err = ret;
+		if (ret && level)
+			break;
+	}
+	usleep_range(1000, 2000);
+	if (!err)
+		lm->brightness = level;
+	return err;
+}
+
 static int lightman_update_status(struct backlight_device *bl)
 {
 	struct lightman *lm = bl_get_data(bl);
-	struct mipi_dsi_multi_context ctx = {};
-	struct mipi_dsi_device **dsi = lm->dsi;
-	u8 cmd[] = { MIPI_DCS_SET_DISPLAY_BRIGHTNESS, backlight_get_brightness(bl) };
+	int level = min(backlight_get_brightness(bl), LIGHTMAN_DRIVE_MAX);
+	int ret;
 
 	guard(mutex)(&lm->lock);
-	if (!lm->awake)
-		return cmd[1] ? -EBUSY : 0;
+	/* The core caches the request even if update_status fails. */
+	if (!lm->awake || backlight_is_blank(bl)) {
+		bl->props.brightness = 0;
+		if (!lm->awake)
+			return level ? -EBUSY : 0;
+	}
 
-	/* Lightman takes one parameter byte, unlike the 16-bit DCS helper. */
-	dsi[0]->mode_flags |= MIPI_DSI_MODE_LPM;
-	dsi[1]->mode_flags |= MIPI_DSI_MODE_LPM;
-	mipi_dsi_dual_dcs_write_buffer_multi(&ctx, dsi[0], dsi[1], cmd, sizeof(cmd));
-	dsi[0]->mode_flags &= ~MIPI_DSI_MODE_LPM;
-	dsi[1]->mode_flags &= ~MIPI_DSI_MODE_LPM;
-	if (ctx.accum_err)
-		return ctx.accum_err;
-
-	usleep_range(1000, 2000);
-	lm->brightness = cmd[1];
-	return 0;
+	ret = lightman_write_level(lm, level);
+	if (ret && level) {
+		bl->props.brightness = 0;
+		/* One eye may have accepted the command. Preserve the error. */
+		lightman_write_level(lm, 0);
+	}
+	return ret;
 }
 
 static int lightman_get_brightness(struct backlight_device *bl)
@@ -303,7 +328,9 @@ static int lightman_disable(struct drm_panel *panel)
 	struct lightman *lm = container_of(panel, struct lightman, panel);
 
 	/* Send HS display-off and sleep-in while video timing still runs. */
+	guard(mutex)(&lm->bl->ops_lock);
 	guard(mutex)(&lm->lock);
+	lm->bl->props.brightness = 0;
 	if (lm->awake)
 		lightman_sleep(lm);
 
@@ -314,7 +341,9 @@ static int lightman_unprepare(struct drm_panel *panel)
 {
 	struct lightman *lm = container_of(panel, struct lightman, panel);
 
+	guard(mutex)(&lm->bl->ops_lock);
 	guard(mutex)(&lm->lock);
+	lm->bl->props.brightness = 0;
 	if (lm->awake)
 		lightman_sleep(lm);
 	lightman_power_off(lm);
@@ -392,6 +421,7 @@ static int lightman_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(bl))
 		return dev_err_probe(dev, PTR_ERR(bl), "Failed to register backlight\n");
 
+	lm->bl = bl;
 	lm->dsi[0] = dsi;
 	lm->dsi[1] = devm_mipi_dsi_device_register_full(dev, host, &info);
 	if (IS_ERR(lm->dsi[1]))

@@ -107,32 +107,64 @@ control and PCM devices directly so a small initramfs needs only the ALSA
 `/proc/asound/cardN/pcm0p/sub0/status` reports RUNNING with an advancing
 `hw_ptr`. At 48 kHz each 960-frame period takes 20 ms.
 
-For duplex, `audio-smoke.sh CARD_NUMBER` sends four seconds of silence and
-discards eight seconds of muted capture. Repeat after suspend and resume.
-This tests stream completion only. Audible output and microphone levels
-require separate qualification.
+For duplex, use `audio-smoke.sh CARD_NUMBER` first on a fresh boot without
+tracing. Use ALSA utilities with `--fatal-errors`, procfs and awk. The
+test starts five seconds of muted mono capture and overlaps two seconds
+of stereo silence, then repeats with playback first. It requires both
+streams to run together, the surviving hardware pointer to advance after
+the shorter stream closes and all four processes to exit successfully.
+Repeat across cold boots and after suspend and resume. No capture is saved.
 
-The 7.2 driver uses 48 kHz stereo S16_LE on primary MI2S, with playback on
-PCM 0 and capture on PCM 1. Separate Q6ASM sessions keep the completion
-callbacks independent. The 4.4 SteamOS profile expects one duplex PCM and
-different mixer controls. Leave its automatic routing and EQ policy off
-for these tests.
+Both directions use MultiMedia1 on PCM 0 at 48 kHz S16_LE with 960 frames
+per period and four periods, matching the SteamOS PipeWire nodes. Each
+open uses its own Q6ASM session. Primary MI2S stays stereo in both
+directions. This test cannot verify audible output or microphone levels.
 
-## Optional PVT B Samsung display test
+### SteamOS mixer checks
 
-Use only the explicit display DTB below with the display configuration. It
-shares the PVT B bootloader IDs with the RAM and UFS targets. Never package
-them together. This variant leaves storage disabled. Run these host checks
+The Quest 1 card still identifies as Monterey. Use `amixer -D hw:0`
+with the actual card number. Do not run the stock 4.4 startup sequence.
+The 7.2 card boots its own ADSP and has no legacy EQ or gain controls.
+
+Use `audio-smoke.sh --steamos-mi2s CARD_NUMBER` separately on an idle,
+output-locked boot with the default S16_LE format. It checks both output
+lockouts and muted switches, changes the shared format, repeats duplex,
+rejects a live format change and restores S16_LE.
+
+For a manual test, set both `PRIM_MI2S_RX Format` and `PRIM_MI2S_TX Format`
+to `S24_3LE` and both matching `Channels` controls to `Two` to test the
+SteamOS bus settings. The format controls refer to a single clock. A
+change while open must fail with EBUSY. Check both directions again
+with the silent test. Expect 3.072 MHz on GPIO65, 48 kHz on GPIO66
+and 24 data bits in each 32-bit slot. The Q6 back end calls this
+S24_LE. The PCM 0 client still sends S16_LE. Restore the default
+`S16_LE` while idle and verify 1.536 MHz.
+
+Use `Speaker Switch` or `Headphone Switch` with paired values only.
+Both represent manual requests. A disable cancels Auto or the matching
+request. Both enables must fail on a locked boot. `Mic Switch` mirrors
+`Mic Capture Switch` and remains off for these tests. Check that a
+mixed pair fails without changing the route. Test each jack using
+`iface=CARD,name=Headphone Jack`. Leave automatic routing, software
+gain, EQ and any microphone enable to the session.
+
+## Optional Samsung display test
+
+Use `pvt-b-sdc` for 8/0x0c or `pvt-sdc` for 8/0x0e. Both inherit the same
+display wiring from Meta's `vs1-dvt.dtsi` in the 4.4 source linked above.
+Package only the matching display DTB. Other targets share its bootloader
+IDs. Both display variants leave storage disabled. Run these host checks
 before considering a separate, supervised RAM test.
 
 ```bash
 cat arch/arm64/configs/monterey{,-display}.config > "$KBUILD_OUTPUT/display.config"
 make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/display.config" alldefconfig
-dtb=msm8998-oculus-monterey-pvt-b-sdc-display.dtb
+variant=pvt-sdc # or pvt-b-sdc
+dtb=msm8998-oculus-monterey-$variant-display.dtb
 make -j4 Image.gz "qcom/$dtb"
 make -j4 CHECK_DTBS=y "qcom/$dtb"
 tools/testing/overpressure/monterey/check-board.py --display \
-    "$KBUILD_OUTPUT/vs1-pvt-b-sdc.dtb" "$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/$dtb"
+    "$KBUILD_OUTPUT/vs1-$variant.dtb" "$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/$dtb"
 tools/testing/overpressure/monterey/qemu.sh "$KBUILD_OUTPUT" "$MONTEREY_BUSYBOX"
 ```
 

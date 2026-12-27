@@ -324,6 +324,14 @@ static int mdss_present(struct mdss_display *d, struct drm_framebuffer **fb,
 		drm_master_internal_release(dev);
 		return fb ? -EPIPE : 0;
 	}
+	/* A native master can leave the same mode running at nonzero drive. */
+	if (unblank) {
+		ret = backlight_device_set_brightness(d->bl, 0);
+		if (ret) {
+			drm_master_internal_release(dev);
+			return ret;
+		}
+	}
 	if (!fb)
 		mdss_revoke(d);
 

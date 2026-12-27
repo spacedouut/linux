@@ -62,7 +62,10 @@ def check_audio(board, parser, expected):
         parser.error("incomplete CM7104 audio path")
     afe = board.subnode_offset(board.subnode_offset(apr, "service@4"), "dais")
     asm = board.subnode_offset(board.subnode_offset(apr, "service@7"), "dais")
+    frontend = board.path_offset("/sound/multimedia-dai-link/cpu")
     for node, prop, values in (
+        (frontend, "sound-dai", [board.get_phandle(asm), 0]),
+        (board.subnode_offset(asm, "dai@0"), "direction", [0]),
         (card, "speaker-gpios", [pins, 54, 0]),
         (card, "headphone-gpios", [pins, 51, 0]),
         (card, "hp-det-gpios", [pins, 43, 1, pins, 44, 1]),
@@ -221,7 +224,7 @@ def main():
     variant = parser.add_mutually_exclusive_group()
     variant.add_argument("--audio", action="store_true", help="expect the CM7104 audio variant")
     variant.add_argument("--ufs", action="store_true", help="expect the PVT B storage variant")
-    variant.add_argument("--display", action="store_true", help="expect the PVT B display variant")
+    variant.add_argument("--display", action="store_true", help="expect a Samsung display variant")
     variant.add_argument("--wifi", action="store_true", help="expect PVT B display and Wi-Fi")
     variant.add_argument("--bluetooth", action="store_true", help="expect headless Bluetooth")
     variant.add_argument("--wifi-bluetooth", action="store_true", help="expect both radios headless")
@@ -265,8 +268,17 @@ def main():
     ufs = board.path_offset("/soc@0/ufshc@1da4000")
     ufsphy = board.path_offset("/soc@0/phy@1da7000")
     display = args.display or args.wifi
-    if (args.ufs or display) and board.getprop(0, "qcom,board-id").as_uint32_list() != [8, 0x0c]:
+    board_id = board.getprop(0, "qcom,board-id").as_uint32_list()
+    if (args.ufs or args.wifi) and board_id != [8, 0x0c]:
         parser.error("optional tests require PVT B")
+    if display:
+        variants = {
+            (8, 0x0c): "oculus,monterey-pvt-b-sdc",
+            (8, 0x0e): "oculus,monterey-pvt-sdc",
+        }
+        compatible = board.getprop(0, "compatible").as_stringlist()[0]
+        if compatible != variants.get(tuple(board_id)):
+            parser.error("wrong Samsung display variant")
     bluetooth = args.bluetooth or args.wifi_bluetooth
     check_bluetooth(board, parser, bluetooth)
     check_wifi(board, parser, args.wifi or args.wifi_bluetooth, bluetooth)

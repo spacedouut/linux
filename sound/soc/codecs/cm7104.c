@@ -24,6 +24,7 @@
 #define CM_DSP_MIX		CM_REG(0x1b)
 #define CM_SPK_GAIN		CM_REG(0x1c)
 #define CM_MIC_GAIN		CM_REG(0x1f)
+#define CM_INPUT_MIX		CM_REG(0x29)
 #define CM_DAC_MIX		CM_REG(0x2a)
 #define CM_HP_MIX		CM_REG(0x2b)
 #define CM_TDM1			CM_REG(0x3b)
@@ -33,6 +34,8 @@
 #define CM_DSP_STATUS		CM_REG(0x66)
 #define CM_I2S1			CM_REG(0x70)
 #define CM_I2S2			CM_REG(0x71)
+#define CM_ASRC3		CM_REG(0x85)
+#define CM_ASRC5		CM_REG(0x87)
 #define CM_CLEAR		0x5ffc0000
 #define CM_VERSION		0x5ffc001c
 #define CM_EQ			0x5ffc0020
@@ -48,6 +51,7 @@ struct cm7104 {
 	const struct firmware *fw;
 	struct mutex lock; /* DSP mailbox, power and route changes */
 	bool ready;
+	u8 aif1_width;
 	u8 tx[CM_BURST + 6] __aligned(ARCH_DMA_MINALIGN);
 };
 
@@ -180,6 +184,37 @@ static int cm_download(struct cm7104 *cm, u32 addr, const u8 *data, u32 size)
 	return 0;
 }
 
+/* Reset invalidates the programmed width, even if the request is unchanged. */
+static int cm_configure_aif1(struct cm7104 *cm, bool wide)
+{
+	u8 width = wide ? 24 : 16;
+	int ret;
+
+	if (cm->ready && cm->aif1_width == width)
+		return 0;
+
+	cm->aif1_width = 0;
+	ret = cm_update(cm, CM_I2S1, 0x000c, wide ? 0x0008 : 0);
+	if (ret)
+		return ret;
+	ret = cm_update(cm, CM_TDM1, 0x0300, wide ? 0x0300 : 0);
+	if (!ret)
+		cm->aif1_width = width;
+	return ret;
+}
+
+/* Program the codec before the board starts the shared bit clock. */
+int cm7104_set_aif1_width(struct snd_soc_component *component, bool wide)
+{
+	struct cm7104 *cm = snd_soc_component_get_drvdata(component);
+
+	guard(mutex)(&cm->lock);
+	if (!cm->ready)
+		return -EHOSTDOWN;
+	return cm_configure_aif1(cm, wide);
+}
+EXPORT_SYMBOL_GPL(cm7104_set_aif1_width);
+
 /* Check both channels before releasing either the mixers or the mic. */
 static int cm_check_gain(struct cm7104 *cm, u32 addr, u16 expected)
 {
@@ -190,6 +225,36 @@ static int cm_check_gain(struct cm7104 *cm, u32 addr, u16 expected)
 	if (ret)
 		return ret;
 	return (value & 0xfefe) == expected ? 0 : -EIO;
+}
+
+/* Verify both direct DAC2 paths, both line drivers and mixer releases. */
+static int cm_check_headphones(struct cm7104 *cm)
+{
+	static const struct {
+		u32 addr;
+		u16 mask;
+		u16 value;
+	} checks[] = {
+		{ CM_HP_MIX, 0xaaaa, 0x8a8a },
+		{ CM_LINE_OUT, 0xa000, 0 },
+		{ CM_DSP_MIX, 0x0088, 0 },
+		{ CM_DAC_MIX, 0x2020, 0 },
+		{ CM_SPK_GAIN, 0x8080, 0x8080 },
+		{ CM_POWER, BIT(14), 0 },
+		{ }
+	};
+	unsigned int i;
+	u32 value;
+	int ret;
+
+	for (i = 0; checks[i].addr; i++) {
+		ret = cm_read(cm, checks[i].addr, &value);
+		if (ret)
+			return ret;
+		if ((value & checks[i].mask) != checks[i].value)
+			return -EIO;
+	}
+	return 0;
 }
 
 static int cm_mix(struct cm7104 *cm, bool mute)
@@ -220,13 +285,17 @@ static int cm_output(struct cm7104 *cm, enum cm7104_output output)
 	ret = cm_update(cm, CM_LINE_OUT, 0xa000, hp ? 0 : 0xa000);
 	if (ret)
 		return ret;
-	ret = cm_update(cm, CM_HP_MIX, 0x2020, hp ? 0 : 0x2020);
+	/* Mute crossfeeds and DAC1 without changing any attenuation bits. */
+	ret = cm_update(cm, CM_HP_MIX, 0xaaaa, hp ? 0x8a8a : 0xaaaa);
 	if (ret || output == CM7104_OFF)
 		return ret;
 	ret = cm_check_gain(cm, speaker ? CM_SPK_GAIN : CM_HP_GAIN, 0);
 	if (ret)
 		return ret;
-	return cm_mix(cm, false);
+	ret = cm_mix(cm, false);
+	if (ret || !hp)
+		return ret;
+	return cm_check_headphones(cm);
 }
 
 int cm7104_set_output(struct snd_soc_component *component, enum cm7104_output output)
@@ -270,9 +339,11 @@ static int cm_boot(struct cm7104 *cm)
 		u32 addr;
 		u16 mask, value;
 	} setup[] = {
-		/* 16-bit primary MI2S, 24-bit internal amplifier interface. */
-		{ CM_I2S1, 0x000c, 0 }, { CM_TDM1, 0x0300, 0 },
+		/* The internal amplifier interface is always 24-bit. */
 		{ CM_I2S2, 0x000c, 8 }, { CM_TDM2, 0x0300, 0x0300 },
+		/* Select AIF1 playback while the DSP and DAC mixers are muted. */
+		{ CM_INPUT_MIX, 0xc0c3, 0x4042 },
+		{ CM_ASRC3, 0xffff, 0x1011 }, { CM_ASRC5, 0xffff, 0x2100 },
 		/* Start at minimum gain with capture and both outputs muted. */
 		{ CM_SPK_GAIN, 0xfefe, 0x8080 }, { CM_HP_GAIN, 0xfefe, 0 },
 		{ CM_MIC_GAIN, 0xfefe, 0x8080 },
@@ -341,6 +412,9 @@ static int cm_boot(struct cm7104 *cm)
 		return -ETIMEDOUT;
 	dev_info(&cm->spi->dev, "CM7104 DSP firmware %#x\n", value);
 
+	ret = cm_configure_aif1(cm, cm->aif1_width == 24);
+	if (ret)
+		return ret;
 	for (i = 0; i < ARRAY_SIZE(setup); i++) {
 		ret = cm_update(cm, setup[i].addr, setup[i].mask, setup[i].value);
 		if (ret)
@@ -468,14 +542,14 @@ static struct snd_soc_dai_driver cm_dai = {
 		.channels_min = 2,
 		.channels_max = 2,
 		.rates = SNDRV_PCM_RATE_48000,
-		.formats = SNDRV_PCM_FMTBIT_S16_LE,
+		.formats = SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE,
 	},
 	.capture = {
 		.stream_name = "AIF1 Capture",
 		.channels_min = 2,
 		.channels_max = 2,
 		.rates = SNDRV_PCM_RATE_48000,
-		.formats = SNDRV_PCM_FMTBIT_S16_LE,
+		.formats = SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE,
 	},
 };
 

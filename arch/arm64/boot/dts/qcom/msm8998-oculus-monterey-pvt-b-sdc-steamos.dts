@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "msm8998-oculus-monterey-pvt-b-sdc-ufs.dts"
+#include "msm8998-oculus-monterey-display.dtsi"
+#include "msm8998-oculus-monterey-audio.dtsi"
+#include "msm8998-oculus-monterey-cooling.dtsi"
+#include "msm8998-oculus-monterey-syncboss.dtsi"
+#include "msm8998-oculus-monterey-wifi.dtsi"
+#include "msm8998-oculus-monterey-bluetooth.dtsi"
+#include "msm8998-adreno-smmu.dtsi"
+#include "pm8005.dtsi"
+
+/ {
+	model = "Oculus Quest PVT B (Samsung, SteamOS)";
+};
+
+/*
+ * The tested unit uses a fixed PM8005 S1 vote at the lowest A540 rate.
+ * Supply the matching regulator constraints and OPP voltage privately.
+ */
+&pm8005_regulators {
+	vdd_s1-supply = <&vph_pwr>;
+
+	s1 {
+		regulator-name = "vdd-gfx";
+		regulator-enable-ramp-delay = <500>;
+		regulator-always-on;
+	};
+};
+
+&gpu_opp_table {
+	/delete-node/ opp-710000097;
+	/delete-node/ opp-670000048;
+	/delete-node/ opp-596000097;
+	/delete-node/ opp-515000097;
+	/delete-node/ opp-414000000;
+	/delete-node/ opp-342000000;
+
+	opp-257000000 {
+		opp-level = <RPM_SMD_LEVEL_SVS>;
+	};
+};
+
+/include/ "monterey-a-gfx.dtsi"
+
+&adreno_gpu {
+	status = "okay";
+
+	zap-shader {
+		memory-region = <&{/reserved-memory/memory@8ca00000}>;
+		firmware-name = "qcom/monterey/a540_zap.mdt";
+	};
+};

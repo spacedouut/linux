@@ -10,6 +10,7 @@ enum cm7104_output {
 	CM7104_HEADPHONE,
 };
 
+int cm7104_set_aif1_width(struct snd_soc_component *component, bool wide);
 void cm7104_power_off(struct snd_soc_component *component);
 int cm7104_set_output(struct snd_soc_component *component, enum cm7104_output output);
 int cm7104_set_capture(struct snd_soc_component *component, bool enable);
