@@ -801,6 +801,8 @@ static ssize_t queue_tx_packet(struct syncboss_dev_data *devdata, const void *bu
 			dest = smsg->tx.data.raw_data + smsg->transaction_bytes
 					- sizeof(struct transaction_header);
 			if (copy_buffer(dest, buf, count, from_user)) {
+				/* The worker sends the entire padded transaction. */
+				memset(dest, 0, count);
 				dev_err(&devdata->spi->dev, "copy_buffer to existing smsg failed!\n");
 				mutex_unlock(&devdata->msg_queue_lock);
 				return -EINVAL;

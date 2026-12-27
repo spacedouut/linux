@@ -314,9 +314,10 @@ void devm_miscfifo_unregister(struct device *dev, struct miscfifo *mf)
 void *miscfifo_fop_xchg_context(struct file *file, void *context)
 {
 	struct miscfifo_client *client = file->private_data;
-	void *old = client->context;
+	void *old;
 
 	mutex_lock(&client->context_lock);
+	old = client->context;
 	client->context = context;
 	mutex_unlock(&client->context_lock);
 
