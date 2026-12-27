@@ -40,6 +40,11 @@ struct msm_gem_submit *submit_create(struct drm_device *dev,
 	uint64_t sz;
 	int ret;
 
+	if (gpu->init_client_vm &&
+	    (gpu->nr_rings != 1 || queue->ring_nr || !queue->ctx->a540_ttbr0 ||
+	     !queue->ctx->vm || queue->ctx->vm == gpu->vm || !capable(CAP_SYS_RAWIO)))
+		return ERR_PTR(-EPERM);
+
 	sz = struct_size(submit, bos, nr_bos) +
 			((u64)nr_cmds * sizeof(submit->cmd[0]));
 
@@ -651,7 +656,7 @@ int msm_ioctl_gem_submit(struct drm_device *dev, void *data,
 		return UERR(EINVAL, dev, "invalid flags");
 
 	if (args->flags & MSM_SUBMIT_SUDO) {
-		if (!IS_ENABLED(CONFIG_DRM_MSM_GPU_SUDO) ||
+		if (gpu->init_client_vm || !IS_ENABLED(CONFIG_DRM_MSM_GPU_SUDO) ||
 		    !capable(CAP_SYS_RAWIO))
 			return -EINVAL;
 	}

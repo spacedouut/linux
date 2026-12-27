@@ -151,7 +151,7 @@ static int kgsl_open(struct inode *inode, struct file *file)
 	struct a540_kgsl *kgsl;
 	int ret;
 
-	/* A5xx currently shares its page table across clients. */
+	/* Private TTBR0 alone does not validate raw command streams. */
 	if (!capable(CAP_SYS_RAWIO))
 		return -EPERM;
 	if (drm_dev_is_unplugged(dev))
@@ -169,8 +169,14 @@ static int kgsl_open(struct inode *inode, struct file *file)
 
 	client = file->private_data;
 	ctx = client->driver_priv;
-	if (!priv->gpu || !msm_context_vm(dev, ctx)) {
-		ret = -ENODEV;
+	ret = -ENODEV;
+	if (!priv->gpu)
+		goto err;
+	if (IS_ENABLED(CONFIG_DRM_MSM_A540_PRIVATE_VM) || priv->gpu->adreno_smmu.cookie) {
+		if (!ctx->a540_ttbr0 || !ctx->vm || ctx->vm == priv->gpu->vm ||
+		    priv->gpu->nr_rings != 1)
+			goto err;
+	} else if (!msm_context_vm(dev, ctx)) {
 		goto err;
 	}
 
@@ -203,7 +209,7 @@ err:
 /*
  * A passed descriptor must not convey raw submission authority. Keep the
  * open bound to the original thread group and address space across exec.
- * This does not isolate GPU memory on the shared A5xx page table.
+ * This check is independent of hardware address translation.
  */
 static bool client_allowed(struct a540_kgsl *kgsl)
 {

@@ -27,6 +27,15 @@ struct a5xx_gpu {
 
 	uint32_t lm_leakage;
 
+	/* Resume and idle always select an empty TTBR0. */
+	struct msm_mmu *probe_pt;
+	phys_addr_t probe_ttbr0;
+	struct msm_mmu *idle_pt;
+	phys_addr_t idle_ttbr0;
+	struct drm_gem_object *nop_bo;
+	u64 nop_iova;
+	u64 client_va_size;
+
 	struct msm_ringbuffer *cur_ring;
 	struct msm_ringbuffer *next_ring;
 

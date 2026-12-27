@@ -232,6 +232,9 @@ struct msm_gpu {
 
 	struct drm_gpuvm *vm;
 
+	/* Optional mandatory per-open VM setup, without global fallback. */
+	int (*init_client_vm)(struct msm_gpu *gpu, struct msm_context *ctx);
+
 	/* Power Control: */
 	struct regulator *gpu_reg, *gpu_cx;
 	struct clk_bulk_data *grp_clks;
@@ -420,6 +423,8 @@ msm_gpu_sysprof_no_ifpc(struct msm_gpu *gpu)
 struct msm_context {
 	/** @kgsl: Legacy A540 client, retained until its last job retires. */
 	struct a540_kgsl *kgsl;
+	/** @a540_ttbr0: validated private table retained by the context VM */
+	phys_addr_t a540_ttbr0;
 	/** @queuelock: synchronizes access to submitqueues list */
 	rwlock_t queuelock;
 	/** @submitqueues: list of &msm_gpu_submitqueue created by userspace */

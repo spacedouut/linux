@@ -176,12 +176,152 @@ static void a5xx_submit_preempt_end(struct msm_ringbuffer *ring)
 	OUT_RING(ring, 0x01);
 }
 
+static int a540_new_pt(struct msm_gpu *gpu, struct msm_mmu **pt, phys_addr_t *ttbr)
+{
+	struct msm_mmu *mmu;
+	int asid, ret;
+
+	if (gpu->nr_rings != 1)
+		return -EOPNOTSUPP;
+
+	mmu = msm_iommu_pagetable_create(to_msm_vm(gpu->vm)->mmu, true);
+	if (IS_ERR(mmu))
+		return PTR_ERR(mmu);
+
+	/* The Adreno SMMUv2 implementation reserves CB0 and ASID 0 for SID 0. */
+	ret = msm_iommu_pagetable_params(mmu, ttbr, &asid);
+	if (ret || asid || !*ttbr || !IS_ALIGNED(*ttbr, PAGE_SIZE) || *ttbr >> 48) {
+		mmu->funcs->destroy(mmu);
+		return ret ?: -EINVAL;
+	}
+	*pt = mmu;
+	return 0;
+}
+
+static int a540_init_client_vm(struct msm_gpu *gpu, struct msm_context *ctx)
+{
+	struct a5xx_gpu *a5xx = to_a5xx_gpu(to_adreno_gpu(gpu));
+	struct drm_gpuvm *vm;
+	struct msm_mmu *pt;
+	int ret;
+
+	ret = a540_new_pt(gpu, &pt, &ctx->a540_ttbr0);
+	if (ret)
+		return ret;
+
+	/* Leave GMEM and low addresses free, retaining KGSL FORCE_32BIT. */
+	vm = msm_gem_vm_create(gpu->dev, pt, "a540", SZ_16M, a5xx->client_va_size, true);
+	if (IS_ERR(vm)) {
+		pt->funcs->destroy(pt);
+		return PTR_ERR(vm);
+	}
+	to_msm_vm(vm)->pid = get_pid(task_pid(current));
+	ctx->vm = vm;
+	return 0;
+}
+
+static int a540_init_translation(struct msm_gpu *gpu)
+{
+	struct a5xx_gpu *a5xx = to_a5xx_gpu(to_adreno_gpu(gpu));
+	struct adreno_smmu_priv *smmu = &gpu->adreno_smmu;
+	const struct io_pgtable_cfg *cfg;
+	u32 *nop;
+	int ret;
+
+	if (!smmu->cookie || !smmu->get_ttbr1_cfg || !smmu->set_ttbr0_cfg ||
+	    !smmu->get_fault_info)
+		return -ENODEV;
+
+	cfg = smmu->get_ttbr1_cfg(smmu->cookie);
+	if (!cfg || !(cfg->quirks & IO_PGTABLE_QUIRK_ARM_TTBR1) ||
+	    cfg->ias < 32 || cfg->ias > 48 || !(cfg->pgsize_bitmap & PAGE_SIZE) ||
+	    !(gpu->rb[0]->iova & BIT_ULL(48)))
+		return -EOPNOTSUPP;
+
+	a5xx->client_va_size = BIT_ULL(cfg->ias) - SZ_16M;
+	/* The first TTBR0 becomes the SMMU driver's resume configuration. */
+	ret = a540_new_pt(gpu, &a5xx->idle_pt, &a5xx->idle_ttbr0);
+	if (ret)
+		return ret;
+
+	ret = a540_new_pt(gpu, &a5xx->probe_pt, &a5xx->probe_ttbr0);
+	if (ret)
+		return ret;
+
+	nop = msm_gem_kernel_new(gpu->dev, PAGE_SIZE, MSM_BO_WC | MSM_BO_GPU_READONLY,
+				 gpu->vm, &a5xx->nop_bo, &a5xx->nop_iova);
+	if (IS_ERR(nop))
+		return PTR_ERR(nop);
+	nop[0] = PKT7(CP_NOP, 1);
+	nop[1] = 0;
+	wmb(); /* Publish the prefetch barrier before any ring can use it. */
+	gpu->init_client_vm = a540_init_client_vm;
+	return 0;
+}
+
+static void a540_wait_idle(struct msm_ringbuffer *ring)
+{
+	OUT_PKT7(ring, CP_WAIT_FOR_IDLE, 0);
+	OUT_PKT7(ring, CP_WAIT_FOR_ME, 0);
+}
+
+/* Meta adreno_iommu_set_pt_generate_cmds(), SMMUv2 on A5xx. */
+static void a540_switch_pt(struct a5xx_gpu *a5xx, struct msm_ringbuffer *ring,
+			   phys_addr_t ttbr, u32 context)
+{
+	u64 desc = rbmemptr(ring, ttbr0);
+
+	OUT_PKT7(ring, CP_SET_PROTECTED_MODE, 1);
+	OUT_RING(ring, 0);
+	a540_wait_idle(ring);
+	OUT_PKT4(ring, REG_A5XX_CP_CNTL, 1);
+	OUT_RING(ring, 1);
+
+	/* Stop prefetch at a kernel-owned NOP IB mapped through TTBR1. */
+	OUT_PKT7(ring, CP_WAIT_FOR_ME, 0);
+	OUT_PKT7(ring, CP_INDIRECT_BUFFER_PFE, 3);
+	OUT_RING(ring, lower_32_bits(a5xx->nop_iova));
+	OUT_RING(ring, upper_32_bits(a5xx->nop_iova));
+	OUT_RING(ring, 2);
+	OUT_PKT7(ring, CP_WAIT_FOR_IDLE, 0);
+	a540_wait_idle(ring);
+
+	/* A5xx uses three payload words and flushes the TLB on update. */
+	OUT_PKT7(ring, CP_SMMU_TABLE_UPDATE, 3);
+	OUT_RING(ring, lower_32_bits(ttbr));
+	OUT_RING(ring, upper_32_bits(ttbr));
+	OUT_RING(ring, context);
+	OUT_PKT7(ring, CP_MEM_WRITE, 5);
+	OUT_RING(ring, lower_32_bits(desc));
+	OUT_RING(ring, upper_32_bits(desc));
+	OUT_RING(ring, lower_32_bits(ttbr));
+	OUT_RING(ring, upper_32_bits(ttbr));
+	OUT_RING(ring, context);
+	OUT_PKT7(ring, CP_WAIT_FOR_ME, 0);
+	OUT_PKT7(ring, CP_WAIT_FOR_IDLE, 0);
+	OUT_PKT7(ring, CP_SET_DRAW_STATE, 3);
+	OUT_RING(ring, CP_SET_DRAW_STATE__0_DISABLE_ALL_GROUPS);
+	OUT_RING(ring, 0);
+	OUT_RING(ring, 0);
+	a540_wait_idle(ring);
+	OUT_PKT4(ring, REG_A5XX_CP_CNTL, 1);
+	OUT_RING(ring, 0);
+	OUT_PKT4(ring, REG_A5XX_UCHE_CACHE_INVALIDATE, 1);
+	OUT_RING(ring, 0x12);
+	OUT_PKT7(ring, CP_SET_PROTECTED_MODE, 1);
+	OUT_RING(ring, 1);
+}
+
 static void a5xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a5xx_gpu *a5xx_gpu = to_a5xx_gpu(adreno_gpu);
 	struct msm_ringbuffer *ring = submit->ring;
 	unsigned int i, ibs = 0;
+
+	/* The common submit and recovery paths can ignore hw_init errors. */
+	if (a5xx_gpu->idle_pt && gpu->needs_hw_init)
+		return;
 
 	adreno_check_and_reenable_stall(adreno_gpu);
 
@@ -194,6 +334,13 @@ static void a5xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 	/* The single-ring fallback has already freed the preemption records. */
 	if (gpu->nr_rings > 1)
 		a5xx_submit_preempt_start(a5xx_gpu, ring);
+
+	if (a5xx_gpu->idle_pt) {
+		struct msm_context *ctx = submit->queue->ctx;
+
+		ring->cur_ctx_seqno = 0;
+		a540_switch_pt(a5xx_gpu, ring, ctx->a540_ttbr0, ctx->seqno);
+	}
 
 	if (submit->queue->ctx->kgsl)
 		a540_kgsl_timestamp(submit, false);
@@ -232,6 +379,10 @@ static void a5xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 
 	if (submit->queue->ctx->kgsl)
 		a540_kgsl_timestamp(submit, true);
+
+	/* Never retire a client while its page table is still selected. */
+	if (a5xx_gpu->idle_pt)
+		a540_switch_pt(a5xx_gpu, ring, a5xx_gpu->idle_ttbr0, 0);
 
 	/* Write the fence to the scratch register */
 	OUT_PKT4(ring, REG_A5XX_CP_SCRATCH_REG(2), 1);
@@ -719,6 +870,23 @@ static int a5xx_zap_shader_init(struct msm_gpu *gpu)
 	  A5XX_RBBM_INT_0_MASK_UCHE_OOB_ACCESS | \
 	  A5XX_RBBM_INT_0_MASK_GPMU_VOLTAGE_DROOP)
 
+/* Verify both directions with empty tables before accepting any client IB. */
+static int a540_check_switch(struct msm_gpu *gpu, phys_addr_t ttbr, u32 context)
+{
+	struct adreno_smmu_priv *smmu = &gpu->adreno_smmu;
+	struct adreno_smmu_fault_info info = {};
+
+	a540_switch_pt(to_a5xx_gpu(to_adreno_gpu(gpu)), gpu->rb[0], ttbr, context);
+	a5xx_flush(gpu, gpu->rb[0], true);
+	if (!a5xx_idle(gpu, gpu->rb[0]))
+		return -ETIMEDOUT;
+
+	smmu->get_fault_info(smmu->cookie, &info);
+	if (info.contextbank || info.ttbr0 != ttbr || info.contextidr != context)
+		return -EIO;
+	return 0;
+}
+
 static int a5xx_hw_init(struct msm_gpu *gpu)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
@@ -1015,7 +1183,7 @@ static int a5xx_hw_init(struct msm_gpu *gpu)
 		a5xx_flush(gpu, gpu->rb[0], true);
 		if (!a5xx_idle(gpu, gpu->rb[0]))
 			return -EINVAL;
-	} else if (ret == -ENODEV) {
+	} else if (ret == -ENODEV && !a5xx_gpu->idle_pt) {
 		/*
 		 * This device does not use zap shader (but print a warning
 		 * just in case someone got their dt wrong.. hopefully they
@@ -1027,6 +1195,13 @@ static int a5xx_hw_init(struct msm_gpu *gpu)
 		gpu_write(gpu, REG_A5XX_RBBM_SECVID_TRUST_CNTL, 0x0);
 	} else {
 		return ret;
+	}
+
+	if (a5xx_gpu->idle_pt) {
+		ret = a540_check_switch(gpu, a5xx_gpu->probe_ttbr0, 1);
+		if (ret)
+			return ret;
+		return a540_check_switch(gpu, a5xx_gpu->idle_ttbr0, 0);
 	}
 
 	/* Last step - yield the ringbuffer */
@@ -1064,6 +1239,11 @@ static void a5xx_destroy(struct msm_gpu *gpu)
 
 	a5xx_preempt_fini(gpu);
 	put_pid(a5xx_gpu->max_priority_tid);
+	msm_gem_kernel_put(a5xx_gpu->nop_bo, gpu->vm);
+	if (a5xx_gpu->probe_pt)
+		a5xx_gpu->probe_pt->funcs->destroy(a5xx_gpu->probe_pt);
+	if (a5xx_gpu->idle_pt)
+		a5xx_gpu->idle_pt->funcs->destroy(a5xx_gpu->idle_pt);
 
 	if (a5xx_gpu->pm4_bo) {
 		msm_gem_unpin_iova(a5xx_gpu->pm4_bo, gpu->vm);
@@ -1771,7 +1951,8 @@ static struct msm_gpu *a5xx_gpu_init(struct drm_device *dev)
 
 	nr_rings = 4;
 
-	if (config->info->revn == 510)
+	if (config->info->revn == 510 ||
+	    (IS_ENABLED(CONFIG_DRM_MSM_A540_PRIVATE_VM) && config->info->revn == 540))
 		nr_rings = 1;
 
 	ret = adreno_gpu_init(dev, pdev, adreno_gpu, config->info->funcs, nr_rings);
@@ -1787,6 +1968,15 @@ static struct msm_gpu *a5xx_gpu_init(struct drm_device *dev)
 
 	msm_mmu_set_fault_handler(to_msm_vm(gpu->vm)->mmu, gpu,
 				  a5xx_fault_handler);
+
+	if (IS_ENABLED(CONFIG_DRM_MSM_A540_PRIVATE_VM) && adreno_is_a540(adreno_gpu)) {
+		ret = a540_init_translation(gpu);
+		if (ret) {
+			DRM_DEV_ERROR(dev->dev, "A540 private translation unavailable: %d\n", ret);
+			a5xx_destroy(gpu);
+			return ERR_PTR(ret);
+		}
+	}
 
 	/* Set up the preemption specific bits and pieces for each ringbuffer */
 	a5xx_preempt_init(gpu);
