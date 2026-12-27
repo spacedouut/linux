@@ -122,6 +122,7 @@
 
 &qusb2phy {
 	vdd-supply = <&vreg_l1a_0p875>;
+	vdda12-supply = <&vreg_l2a_1p2>;
 	vdda-pll-supply = <&vreg_l12a>;
 	vdda-phy-dpdm-supply = <&vreg_l24a>;
 	status = "okay";
@@ -152,6 +153,15 @@
 			regulator-max-microvolt = <1800000>;
 		};
 
+		/* The lens potentiometer shares the audio codec supply. */
+		vreg_l18a: l18 {
+			regulator-min-microvolt = <3312000>;
+			regulator-max-microvolt = <3312000>;
+			regulator-allow-set-load;
+			regulator-boot-on;
+			regulator-always-on;
+		};
+
 		vreg_s5a: s5 {
 			regulator-min-microvolt = <1904000>;
 			regulator-max-microvolt = <2040000>;
@@ -168,27 +178,19 @@
 		};
 
 		vreg_l2a_1p2: l2 {
-			/* The QUSB2 driver lacks a separate VDDA12 vote. */
-			regulator-always-on;
+			regulator-allow-set-load;
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
 		};
 
 		vreg_l12a: l12 {
+			regulator-allow-set-load;
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 		};
 
-		/* The lens potentiometer shares the audio codec supply. */
-		vreg_l18a: l18 {
-			regulator-min-microvolt = <3312000>;
-			regulator-max-microvolt = <3312000>;
-			regulator-allow-set-load;
-			regulator-boot-on;
-			regulator-always-on;
-		};
-
 		vreg_l24a: l24 {
+			regulator-allow-set-load;
 			regulator-min-microvolt = <3088000>;
 			regulator-max-microvolt = <3088000>;
 		};

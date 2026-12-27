@@ -46,10 +46,6 @@
 	regulator-allow-set-load;
 };
 
-&vreg_l2a_1p2 {
-	regulator-allow-set-load;
-};
-
 &vreg_s4a {
 	regulator-allow-set-load;
 };

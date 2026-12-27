@@ -166,7 +166,3 @@
 &vreg_l1a_0p875 {
 	regulator-allow-set-load;
 };
-
-&vreg_l2a_1p2 {
-	regulator-allow-set-load;
-};
