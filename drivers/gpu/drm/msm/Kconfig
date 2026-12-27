@@ -35,6 +35,8 @@ config DRM_MSM
 config DRM_MSM_A540_KGSL
 	bool "Adreno 540 KGSL compatibility for bring-up"
 	depends on DRM_MSM=y && ARM64 && ARM64_4K_PAGES
+	select DMABUF_HEAPS
+	select DMABUF_HEAPS_SYSTEM
 	help
 	  Expose the native 64-bit KGSL command interface on Adreno 540.
 	  The device uses the MSM scheduler, GEM buffers and sync files.
