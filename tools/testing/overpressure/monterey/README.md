@@ -72,6 +72,7 @@ headset. Use the reference DTBs above for the board checks.
 ```bash
 cat arch/arm64/configs/monterey{,-audio}.config > "$KBUILD_OUTPUT/audio.inputs"
 make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/audio.inputs" alldefconfig
+grep -qx 'CONFIG_PM_OPP=y' "$KBUILD_OUTPUT/.config" || exit 1
 make -j4 Image.gz qcom/msm8998-oculus-monterey-pvt-{b-sdc,sdc}{,-audio}.dtb
 for variant in pvt-b-sdc pvt-sdc; do
     ref="$KBUILD_OUTPUT/vs1-$variant.dtb"

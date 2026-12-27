@@ -38,6 +38,12 @@ def check_audio(board, parser, expected):
     if not expected:
         return
 
+    for service in (3, 4, 7, 8):
+        node = board.subnode_offset(apr, f"service@{service}")
+        domain = board.getprop(node, "qcom,protection-domain", quiet=(libfdt.NOTFOUND,))
+        if domain != b"avs/audio\0msm/adsp/audio_pd\0":
+            parser.error(f"APR service {service} must wait for the ADSP audio domain")
+
     tlmm = board.path_offset("/soc@0/pinctrl@3400000")
     pins = board.get_phandle(tlmm)
     amps = board.subnode_offset(tlmm, "amps-off-state")
