@@ -816,6 +816,8 @@ static int ispif_set_stream(struct v4l2_subdev *sd, int enable)
 		if (!media_pad_remote_pad_first(&line->pads[MSM_ISPIF_PAD_SINK]))
 			return -ENOLINK;
 
+		line->idle = false;
+
 		/* Config */
 
 		mutex_lock(&ispif->config_lock);
@@ -850,6 +852,8 @@ static int ispif_set_stream(struct v4l2_subdev *sd, int enable)
 		ret = ispif_wait_for_stop(ispif, intf, vfe);
 		if (ret < 0)
 			return ret;
+
+		line->idle = true;
 
 		mutex_lock(&ispif->config_lock);
 		if (camss->res->version == CAMSS_8x96 ||
