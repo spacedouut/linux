@@ -219,6 +219,62 @@ def check_wifi(board, parser, expected, bluetooth):
             parser.error(f"wrong WCN3990 regulator or limits for {supply}")
 
 
+def check_ufs_resources(board, parser):
+    host = board.path_offset("/soc@0/ufshc@1da4000")
+    phy = board.path_offset("/soc@0/phy@1da7000")
+    rpm = "/remoteproc/glink-edge/rpm-requests/"
+
+    def provider(path):
+        node = board.path_offset(path)
+        handle = board.get_phandle(node)
+        if not handle or not enabled(board, node):
+            parser.error(f"missing UFS provider {path}")
+        return handle
+
+    # GCC IDs from qcom,gcc-msm8998.h and LN_BB_CLK1 from qcom,rpmcc.h.
+    gcc = provider("/soc@0/clock-controller@100000")
+    ref = provider(rpm + "clock-controller")
+    for node, prop, expected in (
+        (host, "interrupts", [0, 265, 4]),
+        (host, "lanes-per-direction", [2]),
+        (host, "power-domains", [gcc, 1]),
+        (host, "resets", [gcc, 17]),
+        (phy, "resets", [board.get_phandle(host), 0]),
+        (host, "clocks", [gcc, 109, gcc, 31, gcc, 108, gcc, 115,
+                          ref, 80, gcc, 114, gcc, 112, gcc, 113]),
+        (phy, "clocks", [ref, 80, gcc, 111, gcc, 168]),
+    ):
+        if board.getprop(node, prop).as_uint32_list() != expected:
+            parser.error(f"wrong UFS {prop} on {board.get_name(node)}")
+
+    for node, names in (
+        (host, ["core_clk", "bus_aggr_clk", "iface_clk", "core_clk_unipro", "ref_clk",
+                "tx_lane0_sync_clk", "rx_lane0_sync_clk", "rx_lane1_sync_clk"]),
+        (phy, ["ref", "ref_aux", "qref"]),
+    ):
+        if board.getprop(node, "clock-names").as_stringlist() != names:
+            parser.error(f"wrong UFS clock names on {board.get_name(node)}")
+
+    for supply, load in (("vcc", 750000), ("vccq", 560000), ("vccq2", 750000)):
+        if board.getprop(host, supply + "-max-microamp").as_uint32() != load:
+            parser.error(f"wrong UFS {supply} load")
+
+    for node, supply, rail, uv in (
+        (host, "vcc", "l20", 2960000),
+        (host, "vccq", "l26", 1200000),
+        (host, "vccq2", "s4", 1800000),
+        (phy, "vdda-phy", "l1", 880000),
+        (phy, "vdda-pll", "l2", 1200000),
+    ):
+        path = rpm + "regulators-0/" + rail
+        if board.getprop(node, supply + "-supply").as_uint32() != provider(path):
+            parser.error(f"wrong UFS {supply} supply")
+        for limit in ("min", "max"):
+            key = f"regulator-{limit}-microvolt"
+            if board.getprop(board.path_offset(path), key).as_uint32() != uv:
+                parser.error(f"wrong UFS {rail} {key}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     variant = parser.add_mutually_exclusive_group()
@@ -288,6 +344,7 @@ def main():
     elif enabled(board, board.path_offset("/soc@0/display-subsystem@c900000")):
         parser.error("unexpected display takeover")
     if args.ufs:
+        check_ufs_resources(board, parser)
         if not enabled(board, ufs) or not enabled(board, ufsphy):
             parser.error("UFS host or PHY disabled")
         if board.getprop(ufs, "phys").as_uint32_list() != [board.get_phandle(ufsphy)]:

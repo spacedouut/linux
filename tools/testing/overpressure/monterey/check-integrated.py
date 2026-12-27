@@ -234,20 +234,14 @@ def check_dt(tree, meta, parser, usb3=False, gpu_calibration=None, *, venus=Fals
     for supply, rail in (("vdd", "l1"), ("vdda12", "l2"), ("vdda-pll", "l12"),
                          ("vdda-phy-dpdm", "l24")):
         link(usbphy, supply + "-supply", RPM + rail)
+    BOARD["check_ufs_resources"](tree, parser)
     link(ufs, "phys", ufsphy)
-    for supply, rail, load in (("vcc", "l20", 750000), ("vccq", "l26", 560000),
-                               ("vccq2", "s4", 750000)):
-        link(ufs, supply + "-supply", RPM + rail)
-        cells(ufs, supply + "-max-microamp", [load])
-    link(ufsphy, "vdda-phy-supply", RPM + "l1")
-    link(ufsphy, "vdda-pll-supply", RPM + "l2")
     link(SOC + "display-subsystem@c900000/dsi@c994000/panel@0", "vdd-supply", RPM + "l14")
     for i in range(4):
         link(f"/camera-power-{i}", "cam_vdig-supply", RPM + "l14")
     link(codec, "avdd-supply", RPM + "l18")
     link(codec, "amic-supply", RPM + "l28")
-    for rail, uv in (("l1", 880000), ("l2", 1200000), ("l14", 1880000),
-                     ("l18", 3312000), ("l20", 2960000), ("l26", 1200000)):
+    for rail, uv in (("l14", 1880000), ("l18", 3312000)):
         for bound in ("min", "max"):
             cells(RPM + rail, f"regulator-{bound}-microvolt", [uv])
     for rail in ("l1", "l2", "l14", "l18", "l28"):
