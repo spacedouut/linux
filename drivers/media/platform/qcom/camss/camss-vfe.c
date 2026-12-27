@@ -1231,6 +1231,12 @@ int vfe_flush_buffers(struct camss_video *vid,
 	if (output->buf[1])
 		vb2_buffer_done(&output->buf[1]->vb.vb2_buf, state);
 
+	/* A failed MSM8998 restart can flush again before VFE enable. */
+	if (vfe->camss->res->version == CAMSS_8998) {
+		output->buf[0] = NULL;
+		output->buf[1] = NULL;
+	}
+
 	if (output->last_buffer) {
 		vb2_buffer_done(&output->last_buffer->vb.vb2_buf, state);
 		output->last_buffer = NULL;

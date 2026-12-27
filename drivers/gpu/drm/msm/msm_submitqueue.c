@@ -111,7 +111,7 @@ void msm_submitqueue_retire_timestamp(struct msm_gpu_submitqueue *queue, u32 tim
 		dma_fence_put(&fence->base);
 	}
 	WARN_ON(fence_before(timestamp, queue->timestamp_retired));
-	queue->timestamp_retired = timestamp;
+	WRITE_ONCE(queue->timestamp_retired, timestamp);
 	spin_unlock_irqrestore(&queue->fence_lock, flags);
 
 	wmb(); /* make sure timestamp_retired write goes through */
@@ -469,6 +469,11 @@ int msm_submitqueue_remove(struct msm_context *ctx, u32 id)
 			list_del(&entry->node);
 			write_unlock(&ctx->queuelock);
 
+			/* A timestamp waiter holds a reference until it wakes. */
+			if (ctx->kgsl) {
+				WRITE_ONCE(entry->kgsl_detached, true);
+				wake_up_interruptible(&entry->waitqueue);
+			}
 			msm_submitqueue_put(entry);
 			return 0;
 		}
