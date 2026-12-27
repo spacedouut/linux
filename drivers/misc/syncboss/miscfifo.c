@@ -200,8 +200,6 @@ int miscfifo_send_buf(struct miscfifo *mf, const u8 *buf, size_t len)
 {
 	struct miscfifo_client *client;
 	int rc = 0;
-	/* space needed in the fifo */
-	size_t needed = len + REC_SIZE;
 
 	if (WARN_ON(len == 0 || len > REC_MAX_LENGTH))
 		return -EINVAL;
@@ -219,9 +217,9 @@ int miscfifo_send_buf(struct miscfifo *mf, const u8 *buf, size_t len)
 			continue;
 
 		mutex_lock(&client->producer_lock);
-		if (kfifo_avail(&client->fifo) >= needed) {
+		/* Record-mode kfifo_in() inserts the whole record or nothing. */
+		if (kfifo_in(&client->fifo, buf, len) == len) {
 			client->logged_fifo_full = false;
-			kfifo_in(&client->fifo, buf, len);
 		} else {
 			if (!client->logged_fifo_full) {
 				dev_info_ratelimited(mf->dev, "miscfifo %s opened by %s is full",

@@ -130,21 +130,21 @@ static bool should_send_stream_packet(const void *context,
 				      const u8 *header, size_t header_len,
 				      const u8 *payload, size_t payload_len)
 {
-	int x = 0;
-	const struct syncboss_driver_stream_type_filter *stream_type_filter =
-		context;
-	const struct syncboss_data *packet = (struct syncboss_data *)payload;
+	const struct syncboss_driver_stream_type_filter *filter = context;
+	const struct syncboss_driver_data_header_t *hdr = (const void *)payload;
+	const struct syncboss_data *packet;
 
-	/* Special case for when no filter is set or there's no payload */
-	if (!stream_type_filter || (stream_type_filter->num_selected == 0) ||
-	    !payload)
+	if (!filter || !filter->num_selected)
 		return true;
 
-	for (x = 0; x < stream_type_filter->num_selected; ++x) {
-		if (packet->type == stream_type_filter->selected_types[x])
-			return true;
-	}
-	return false;
+	/* miscfifo passes the complete record, including the driver prefix. */
+	if (!hdr || payload_len < sizeof(*hdr) ||
+	    hdr->header_length < sizeof(*hdr) ||
+	    hdr->header_length + sizeof(*packet) > payload_len)
+		return false;
+
+	packet = (const void *)(payload + hdr->header_length);
+	return memchr(filter->selected_types, packet->type, filter->num_selected);
 }
 
 static int read_cal_int(struct syncboss_dev_data *devdata,

@@ -63,8 +63,12 @@ dt-validate -s Documentation/devicetree/bindings -l oculus,syncboss:oculus,camer
   `docs/tracking-ipc.md` sections 1.2 and 6, `docs/syncboss-imu.md`,
   `device/holo-android-tracking.sh`, `src/sbimu/sbimu.c` and `src/qcam/qcam.c`.
   The kernel UAPI uses fixed-width Linux types including a one-byte
-  from_driver field. The original FIFO passes the prefixed record to the
-  stream filter. Check that behavior against libsyncboss before changing it.
+  from_driver field. The stream filter takes MCU packet types. The
+  filter skips the driver prefix before matching, correcting a 4.4 bug. A
+  selection of 0x50 requests headset IMU packets, which libsyncboss decodes
+  as record type zero. An empty selection keeps all stream packets. See
+  Nicolas' `docs/controllers-native.md` sections 2 and 3. Verify filtered
+  and unfiltered consumers separately on hardware.
 * Normal transfers use spi_sync and spi->rt. Linux owns controller callbacks,
   runtime PM and DMA mapping. A bus mutex cannot span different open/close
   tasks. The vendor fastpath bypasses SPI core mapping and is absent from
