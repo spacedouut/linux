@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 asm(".arch armv8.3-a");
@@ -93,6 +94,61 @@ static void pair_test(void)
 	assert(a == 3 && !b && m[0] == (4UL << 32 | 3));
 }
 
+enum { N = 8192 };
+struct state {
+	unsigned int start;
+	unsigned long count;
+	unsigned int seen[2 * N];
+};
+
+static void increment(struct state *s, int trapped)
+{
+	unsigned long one = 1, v;
+
+	for (int i = 0; i < N; i++) {
+		if (trapped)
+			asm volatile("ldaddal %x1, %x0, [%2]"
+				     : "=&r"(v) : "r"(one), "r"(&s->count) : "memory");
+		else
+			v = __atomic_fetch_add(&s->count, 1, __ATOMIC_SEQ_CST);
+		if (v >= 2 * N || __atomic_exchange_n(&s->seen[v], 1, __ATOMIC_RELAXED))
+			_exit(21);
+	}
+}
+
+static int shared_test(void)
+{
+	struct state *s;
+	unsigned long final;
+	int ret = 0;
+	pid_t pid;
+
+	s = mmap(NULL, sizeof(*s), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	assert(s != MAP_FAILED);
+	pid = fork();
+	assert(pid >= 0);
+	if (!pid) {
+		while (!__atomic_load_n(&s->start, __ATOMIC_ACQUIRE))
+			;
+		increment(s, 1);
+		_exit(0);
+	}
+	__atomic_store_n(&s->start, 1, __ATOMIC_RELEASE);
+	increment(s, 0);
+	if (waitpid(pid, &ret, 0) != pid || !WIFEXITED(ret) || WEXITSTATUS(ret)) {
+		fprintf(stderr, "worker status %#x\n", ret);
+		return 3;
+	}
+	asm volatile("ldapr %x0, [%1]"
+		     : "=r"(final) : "r"(&s->count) : "memory");
+	if (final != 2 * N)
+		return 4;
+	for (int i = 0; i < 2 * N; i++)
+		if (s->seen[i] != 1)
+			return 5;
+	return munmap(s, sizeof(*s));
+}
+
 int main(void)
 {
 	pthread_t threads[4];
@@ -122,6 +178,7 @@ int main(void)
 	for (int i = 0; i < 4; i++)
 		assert(!pthread_join(threads[i], NULL));
 	assert(counter == 40000);
+	assert(!shared_test());
 	faults();
 	puts("PASS LSE and LDAPR");
 	return 0;

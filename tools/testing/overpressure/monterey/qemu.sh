@@ -43,7 +43,7 @@ if [ -x /bin/lse-test ]; then
 	before=$($bb cat "$count")
 	/bin/lse-test
 	after=$($bb cat "$count")
-	test "$((after - before))" -ge 40000
+	test "$((after - before))" -ge 48192
 
 	# Run device callbacks, then enter s2idle with a PL031 wake alarm.
 	echo devices > /sys/power/pm_test
@@ -72,7 +72,7 @@ file /bin/busybox $busybox 0755 0 0
 file /init $tmp/init 0755 0 0
 LIST
 if $runtime; then
-	"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" -static -O2 -pthread \
+	"${CROSS_COMPILE:-aarch64-linux-gnu-}gcc" -static -O2 -pthread -mno-outline-atomics \
 		-o "$tmp/lse-test" "$(dirname "$0")/lse-test.c"
 	echo "file /bin/lse-test $tmp/lse-test 0755 0 0" >> "$tmp/contents"
 fi

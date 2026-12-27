@@ -99,11 +99,28 @@ def check_maps(board, fan, battery):
         check_map(zone, 0, trip(zone, "trip-point0", "passive", 75000, 2000), devices)
 
 
+def check_lmh(meta, board, enabled):
+    for cluster, address in enumerate(("179ce800", "179cc800")):
+        old = meta.path_offset(f"/soc/qcom,cpu-clock-8998@179c0000/qcom,limits-dcvs@{cluster}")
+        node = board.path_offset(f"/soc@0/lmh@{address}")
+        state = "okay" if enabled else "disabled"
+        require(board.getprop(node, "status").as_str() == state, f"LMh {cluster} status")
+        require(cells(board, node, "interrupts") == cells(meta, old, "interrupts"), "LMh IRQ")
+        cpu = f"/cpus/cpu@{cluster * 0x100:x}"
+        require(cells(meta, meta.path_offset(cpu), "qcom,lmh-dcvs") == [meta.get_phandle(old)]
+                and cells(board, node, "cpus") == [board.get_phandle(board.path_offset(cpu))],
+                "LMh cluster")
+        for name, temp in (("arm", 65000), ("low", 94500), ("high", 95000)):
+            require(cells(board, node, f"qcom,lmh-temp-{name}-millicelsius") == [temp],
+                    f"LMh {name} trip")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--fan-only", action="store_true", help="check cooling without CPU clocks")
     mode.add_argument("--inactive", action="store_true", help="check a non-cooling tree")
+    mode.add_argument("--lmh", action="store_true", help="require both LMh clusters enabled")
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
     args = parser.parse_args()
@@ -116,6 +133,7 @@ def main():
         disabled = args.inactive or (args.fan_only and not path.endswith("/battery@4100"))
         expected = "disabled" if disabled else "okay"
         require(board.getprop(board.path_offset(path), "status").as_str() == expected, path)
+    check_lmh(meta, board, args.lmh)
     if args.inactive:
         require(board.path_offset("/pwm-fan", quiet=(libfdt.NOTFOUND,)) == -libfdt.NOTFOUND,
                 "unexpected fan node")
