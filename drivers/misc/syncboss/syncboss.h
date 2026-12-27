@@ -221,13 +221,14 @@ struct syncboss_dev_data {
 	int prox_thdh;
 
 	/* prox config version */
-	u8 prox_config_version;
-
-	/* The most recent power state event */
-	int powerstate_last_evt;
+	int prox_config_version;
 
 	/* True if the cameras are in-use */
 	bool cameras_enabled;
+
+	/* Serializes powerstate delivery, open replay and the filters below. */
+	struct mutex powerstate_lock;
+	struct syncboss_driver_data_header_driver_message_t last_powerstate;
 
 	/* True if we should refrain from sending the next system_up event. */
 	bool eat_next_system_up_event;
@@ -237,9 +238,6 @@ struct syncboss_dev_data {
 
 	/* True if we should not send any power state events to the user */
 	bool silence_all_powerstate_events;
-
-	/* True if power state events are enabled */
-	bool powerstate_events_enabled;
 
 	/* True if streaming is running */
 	bool is_streaming;

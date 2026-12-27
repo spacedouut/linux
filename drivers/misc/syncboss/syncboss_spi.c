@@ -85,7 +85,6 @@ static const struct of_device_id oculus_syncboss_table[] = {
 #define SYNCBOSS_WAKEUP_REASON_MESSAGE_TYPE 244
 
 #define INVALID_PROX_CAL_VALUE -1
-#define INVALID_POWERSTATE_VALUE -1
 
 #define DEFAULT_PROX_CONFIG_VERSION_VALUE 1
 
@@ -150,55 +149,36 @@ static bool should_send_stream_packet(const void *context,
 static int read_cal_int(struct syncboss_dev_data *devdata,
 			const char *cal_file_name)
 {
-	int status = 0;
-	u32 temp_parse = 0;
-	const struct firmware *fw = NULL;
-	char tempstr[16] = {0};
+	const struct firmware *fw;
+	char buf[16];
+	u16 value;
+	int ret;
 
-	status = request_firmware(&fw, cal_file_name, &devdata->spi->dev);
-	if (status != 0) {
-		dev_err(&devdata->spi->dev,
-			"request_firmware() returned %d. Please ensure %s is present",
-			status, cal_file_name);
-		return status;
+	ret = request_firmware(&fw, cal_file_name, &devdata->spi->dev);
+	if (ret)
+		return ret;
+
+	if (fw->size >= sizeof(buf) || memchr(fw->data, '\0', fw->size)) {
+		ret = -EINVAL;
+	} else {
+		memcpy(buf, fw->data, fw->size);
+		buf[fw->size] = '\0';
+		ret = kstrtou16(buf, 10, &value);
 	}
-
-	if (fw->size >= sizeof(tempstr)) {
-		dev_err(&devdata->spi->dev,
-			"Unexpected size for %s (size is %zd)",
-			cal_file_name, fw->size);
-		status = -EINVAL;
-		goto error;
-	}
-
-	/* Copy to temp buffer to ensure null-termination */
-	memcpy(tempstr, fw->data, fw->size);
-	tempstr[fw->size] = '\0';
-
-	status = kstrtou32(tempstr, /*base */10, &temp_parse);
-	if (status < 0) {
-		dev_err(&devdata->spi->dev, "Failed to parse integer out of %s",
-			tempstr);
-		goto error;
-	}
-
-	status = temp_parse;
-
-error:
 	release_firmware(fw);
-	return status;
+
+	return ret ? ret : value;
 }
 
-static int prox_cal_valid(struct syncboss_dev_data *devdata)
+static bool prox_cal_valid(const struct syncboss_dev_data *devdata)
 {
-	/*
-	 * Note: There are cases in the factory where they need to
-	 * just set prox_canc without setting the other values.  Given
-	 * this use-case, we consider a prox cal "valid" if anything
-	 * is >= zero.
-	 */
-	return (devdata->prox_canc >= 0) || (devdata->prox_thdl >= 0)
-		|| (devdata->prox_thdh >= 0);
+	if (devdata->has_no_prox_cal)
+		return true;
+
+	return devdata->prox_config_version >= 0 &&
+	       devdata->prox_config_version <= U8_MAX &&
+	       devdata->prox_canc >= 0 && devdata->prox_thdl >= 0 &&
+	       devdata->prox_thdh > devdata->prox_thdl;
 }
 
 static void read_prox_cal(struct syncboss_dev_data *devdata)
@@ -217,17 +197,8 @@ static void read_prox_cal(struct syncboss_dev_data *devdata)
 	devdata->prox_thdl = read_cal_int(devdata, "PROX_PS_THDL");
 	devdata->prox_thdh = read_cal_int(devdata, "PROX_PS_THDH");
 
-	if (!prox_cal_valid(devdata)) {
-		dev_err(&devdata->spi->dev,
-			"Failed read prox calibration data (ver: %u, canc: %d, thdl: %d, thdh: %d)",
-			devdata->prox_config_version, devdata->prox_canc,
-			devdata->prox_thdl, devdata->prox_thdh);
-		return;
-	}
-
-	dev_info(&devdata->spi->dev,
-		 "Prox cal read: canc: %d, thdl: %d, thdh: %d",
-		 devdata->prox_canc, devdata->prox_thdl, devdata->prox_thdh);
+	if (!prox_cal_valid(devdata))
+		dev_warn_ratelimited(&devdata->spi->dev, "Missing or invalid proximity calibration\n");
 }
 
 static void syncboss_inc_mcu_client_count_locked(struct syncboss_dev_data *devdata)
@@ -286,10 +257,10 @@ static int syncboss_inc_streaming_client_count_locked(struct syncboss_dev_data *
 	 * being modified and we don't want to force a headset reboot
 	 * for the new calibration to take effect.
 	 */
-	if (devdata->has_prox)
-		read_prox_cal(devdata);
-
 	if (devdata->streaming_client_count == 0) {
+		if (devdata->has_prox)
+			read_prox_cal(devdata);
+
 		syncboss_inc_mcu_client_count_locked(devdata);
 
 		dev_info(&devdata->spi->dev, "Starting streaming thread work");
@@ -349,53 +320,60 @@ static int syncboss_open(struct inode *inode, struct file *f)
 	return status;
 }
 
-static int signal_powerstate_event(struct syncboss_dev_data *devdata, int evt)
+static void signal_powerstate_event(struct syncboss_dev_data *devdata, int evt)
 {
-	int status = 0;
-	bool should_update_last_evt = true;
-
 	struct syncboss_driver_data_header_driver_message_t msg = {
 		.header = {
 			.header_version = SYNCBOSS_DRIVER_HEADER_CURRENT_VERSION,
-			.header_length = sizeof(struct syncboss_driver_data_header_driver_message_t),
+			.header_length = sizeof(msg),
 			.from_driver = true,
 		},
 		.driver_message_type = SYNCBOSS_DRIVER_MESSAGE_POWERSTATE_MSG,
 		.driver_message_data = evt,
 	};
 
-	if ((evt == SYNCBOSS_PROX_EVENT_SYSTEM_UP) &&
-	    devdata->eat_next_system_up_event) {
-		/* This is a manual reset, so no need to notify clients */
-		dev_info(&devdata->spi->dev, "Eating prox system_up event on reset..yum!");
+	/*
+	 * The SPI worker and threaded wake IRQ cannot take state_mutex.
+	 * Stream shutdown waits for the worker while holding it.
+	 */
+	guard(mutex)(&devdata->powerstate_lock);
+	if (evt == SYNCBOSS_PROX_EVENT_SYSTEM_UP && devdata->eat_next_system_up_event) {
 		devdata->eat_next_system_up_event = false;
-		/* We don't want anyone who opens a powerstate handle to see this event. */
-		should_update_last_evt = false;
-	} else if (evt == SYNCBOSS_PROX_EVENT_PROX_ON && devdata->eat_prox_on_events) {
-		dev_info(&devdata->spi->dev, "Sensor still covered. Eating prox_on event..yum!");
-	} else if (devdata->silence_all_powerstate_events) {
-		dev_info(&devdata->spi->dev, "Silencing powerstate event %d", evt);
-		/* We don't want anyone who opens a powerstate handle to see this event. */
-		should_update_last_evt = false;
-	} else {
-		if (evt == SYNCBOSS_PROX_EVENT_PROX_OFF && devdata->eat_prox_on_events) {
-			dev_info(&devdata->spi->dev, "prox_off received. Resuming handling of prox_on events.");
-			devdata->eat_prox_on_events = false;
-		}
-
-		status = miscfifo_send_buf(&devdata->powerstate_fifo, (u8 *) &msg, sizeof(msg));
-		if (status < 0)
-			dev_warn_ratelimited(&devdata->spi->dev, "powerstate fifo error (%d)", status);
+		return;
 	}
+	if (devdata->silence_all_powerstate_events ||
+	    (evt == SYNCBOSS_PROX_EVENT_PROX_ON && devdata->eat_prox_on_events))
+		return;
 
-	if (should_update_last_evt)
-		devdata->powerstate_last_evt = evt;
+	if (evt == SYNCBOSS_PROX_EVENT_PROX_OFF)
+		devdata->eat_prox_on_events = false;
 
-	return status;
+	devdata->last_powerstate = msg;
+	miscfifo_send_buf(&devdata->powerstate_fifo, (const u8 *)&msg, sizeof(msg));
 }
 
-static void powerstate_enable_locked(struct syncboss_dev_data *devdata);
-static void powerstate_disable_locked(struct syncboss_dev_data *devdata);
+/* Register and seed this reader before a live event can overtake the replay. */
+static int open_powerstate_fifo(struct syncboss_dev_data *devdata, struct file *f)
+{
+	const struct syncboss_driver_data_header_driver_message_t *last =
+		&devdata->last_powerstate;
+	struct miscfifo_client *client;
+	int ret;
+
+	guard(mutex)(&devdata->powerstate_lock);
+	ret = miscfifo_fop_open(f, &devdata->powerstate_fifo);
+	if (ret)
+		return ret;
+
+	/* A fresh FIFO holds at least one maximum-size record. */
+	client = f->private_data;
+	if (last->header.header_length)
+		kfifo_in(&client->fifo, (const u8 *)last, sizeof(*last));
+
+	return 0;
+}
+
+static void update_powerstate_locked(struct syncboss_dev_data *devdata);
 
 static int syncboss_powerstate_open(struct inode *inode, struct file *f)
 {
@@ -414,20 +392,11 @@ static int syncboss_powerstate_open(struct inode *inode, struct file *f)
 	if (status)
 		return status;
 
-	status = miscfifo_fop_open(f, &devdata->powerstate_fifo);
+	status = open_powerstate_fifo(devdata, f);
 	if (status)
 		goto out;
 
 	++devdata->powerstate_client_count;
-
-	/* Send the last powerstate_event */
-	if (devdata->powerstate_last_evt != INVALID_POWERSTATE_VALUE) {
-		dev_info(&devdata->spi->dev,
-			 "Signaling powerstate_last_evt (%d)",
-			 devdata->powerstate_last_evt);
-		signal_powerstate_event(devdata, devdata->powerstate_last_evt);
-	}
-
 	if (devdata->powerstate_client_count == 1) {
 		syncboss_inc_mcu_client_count_locked(devdata);
 
@@ -435,7 +404,7 @@ static int syncboss_powerstate_open(struct inode *inode, struct file *f)
 			read_prox_cal(devdata);
 
 		dev_info(&devdata->spi->dev, "Enabling powerstate events");
-		powerstate_enable_locked(devdata);
+		update_powerstate_locked(devdata);
 	}
 
 out:
@@ -457,7 +426,7 @@ static int syncboss_powerstate_release(struct inode *inode, struct file *file)
 
 	if (devdata->powerstate_client_count == 0) {
 		dev_info(&devdata->spi->dev, "Disabling powerstate events");
-		powerstate_disable_locked(devdata);
+		update_powerstate_locked(devdata);
 		syncboss_dec_mcu_client_count_locked(devdata);
 	}
 
@@ -592,7 +561,8 @@ void syncboss_pin_reset(struct syncboss_dev_data *devdata)
 	 * Since we're triggering a reset, no need to notify clients
 	 * when syncboss comes back up.
 	 */
-	devdata->eat_next_system_up_event = true;
+	scoped_guard(mutex, &devdata->powerstate_lock)
+		devdata->eat_next_system_up_event = true;
 	devdata->last_reset_time_ms = ktime_get_ms();
 	gpiod_set_value_cansleep(devdata->gpio_reset, 0);
 }
@@ -1327,22 +1297,16 @@ static void push_prox_cal_and_enable_wake(struct syncboss_dev_data *devdata,
 		(struct prox_config_data *)message->data;
 	size_t data_len = 0;
 
-	if (!devdata->has_prox)
+	if (!devdata->has_prox || !prox_cal_valid(devdata))
 		return;
-	else if (!prox_cal_valid(devdata)) {
-		dev_warn(&devdata->spi->dev,
-			 "Not pushing prox cal since it's invalid");
-		return;
-	}
-
-	if (enable)
-		dev_info(&devdata->spi->dev,
-			 "Pushing prox cal to device and enabling prox wakeup");
-	else
-		dev_info(&devdata->spi->dev, "Disabling prox wakeup");
 
 	if (enable) {
-		/* Only set prox config / calibration if we're enabling prox */
+		/* The calibration packet must fit before we send its version. */
+		if (sizeof(struct transaction_header) + sizeof(message_buf) >
+		    devdata->transaction_length) {
+			dev_warn(&devdata->spi->dev, "Transaction too short for proximity calibration\n");
+			return;
+		}
 
 		/* Set prox config version */
 		message->type = SYNCBOSS_SET_DATA_MESSAGE_TYPE;
@@ -1354,7 +1318,8 @@ static void push_prox_cal_and_enable_wake(struct syncboss_dev_data *devdata,
 		prox_cfg_version->config_version = devdata->prox_config_version;
 
 		data_len = sizeof(struct syncboss_data) + message->data_len;
-		queue_tx_packet(devdata, message, data_len, /* from_user */ false);
+		if (queue_tx_packet(devdata, message, data_len, false) < 0)
+			goto queue_error;
 
 		/* Set prox calibration */
 		message->type = SYNCBOSS_SET_DATA_MESSAGE_TYPE;
@@ -1367,8 +1332,8 @@ static void push_prox_cal_and_enable_wake(struct syncboss_dev_data *devdata,
 		prox_cal->prox_canc = (u16)devdata->prox_canc;
 
 		data_len = sizeof(struct syncboss_data) + message->data_len;
-		queue_tx_packet(devdata, message, data_len, /* from_user */ false);
-
+		if (queue_tx_packet(devdata, message, data_len, false) < 0)
+			goto queue_error;
 	}
 
 	/* Enable or disable prox */
@@ -1378,7 +1343,11 @@ static void push_prox_cal_and_enable_wake(struct syncboss_dev_data *devdata,
 	message->data_len = 0;
 
 	data_len = sizeof(struct syncboss_data) + message->data_len;
-	queue_tx_packet(devdata, message, data_len, /* from_user */ false);
+	if (queue_tx_packet(devdata, message, data_len, false) >= 0)
+		return;
+
+queue_error:
+	dev_warn_ratelimited(&devdata->spi->dev, "Failed to queue proximity settings\n");
 }
 
 static bool is_mcu_awake(const struct syncboss_dev_data *devdata)
@@ -1648,7 +1617,7 @@ static int start_streaming_locked(struct syncboss_dev_data *devdata)
 	WRITE_ONCE(devdata->is_streaming, true);
 	wake_up_process(devdata->worker);
 
-	push_prox_cal_and_enable_wake(devdata, devdata->powerstate_events_enabled);
+	push_prox_cal_and_enable_wake(devdata, devdata->powerstate_client_count > 0);
 
 	/* Ask for the wake reason so powerstate0 has something to report */
 	if (devdata->has_wake_reasons)
@@ -1805,50 +1774,31 @@ static void stop_streaming_locked(struct syncboss_dev_data *devdata)
 	}
 }
 
-static void powerstate_set_enable_locked(struct syncboss_dev_data *devdata, bool enable)
+static void update_powerstate_locked(struct syncboss_dev_data *devdata)
 {
-	int status = 0;
-	bool must_wake_syncboss = !devdata->is_streaming;
+	lockdep_assert_held(&devdata->state_mutex);
 
-	if (must_wake_syncboss) {
-		/*
-		 * We're about to wake up syncboss, and then shut it
-		 * down again.  If we don't silence the powerstate messages,
-		 * the user will get a confusing stream of messages
-		 * during this process.
-		 */
-		devdata->silence_all_powerstate_events = true;
-
-		status = start_streaming_locked(devdata);
-		if (status)
-			goto error;
+	if (devdata->is_streaming) {
+		push_prox_cal_and_enable_wake(devdata, devdata->powerstate_client_count > 0);
+		return;
 	}
 
-	push_prox_cal_and_enable_wake(devdata, enable);
+	/* The first real stream will apply the request once the HAL sets a length. */
+	if (!devdata->next_stream_settings.transaction_length)
+		return;
 
-	devdata->powerstate_events_enabled = enable;
-
-error:
 	/*
-	 * Note: We can stop streaming immediately since the stop
-	 * streaming impl sends a sleep command to SyncBoss and waits
-	 * for it to sleep.  This means our prox settings are ensured
-	 * to get over as well.
+	 * A temporary stream applies the current reader count at startup.
+	 * Hide its transitions and let shutdown drain the queued commands.
 	 */
-	if (must_wake_syncboss)
+	scoped_guard(mutex, &devdata->powerstate_lock)
+		devdata->silence_all_powerstate_events = true;
+
+	if (!start_streaming_locked(devdata))
 		stop_streaming_locked(devdata);
 
-	devdata->silence_all_powerstate_events = false;
-}
-
-static void powerstate_enable_locked(struct syncboss_dev_data *devdata)
-{
-	powerstate_set_enable_locked(devdata, true);
-}
-
-static void powerstate_disable_locked(struct syncboss_dev_data *devdata)
-{
-	powerstate_set_enable_locked(devdata, false);
+	scoped_guard(mutex, &devdata->powerstate_lock)
+		devdata->silence_all_powerstate_events = false;
 }
 
 static irqreturn_t isr_primary_wakeup(int irq, void *p)
@@ -1917,7 +1867,7 @@ static int init_syncboss_dev_data(struct syncboss_dev_data *devdata,
 	devdata->prox_thdl = INVALID_PROX_CAL_VALUE;
 	devdata->prox_thdh = INVALID_PROX_CAL_VALUE;
 	devdata->prox_config_version = DEFAULT_PROX_CONFIG_VERSION_VALUE;
-	devdata->powerstate_last_evt = INVALID_POWERSTATE_VALUE;
+	mutex_init(&devdata->powerstate_lock);
 
 	cpumask_setall(&devdata->cpu_affinity);
 	dev_info(&devdata->spi->dev, "Initial SPI thread cpu affinity: %*pb\n",
@@ -2246,23 +2196,11 @@ static int syncboss_suspend(struct device *dev)
 	if (devdata->streaming_client_count > 0) {
 		dev_info(dev, "Stopping streaming for suspend");
 
-		if (devdata->powerstate_last_evt == SYNCBOSS_PROX_EVENT_PROX_ON) {
-			/*
-			 * Handle the case where we suspend while the prox is still covered (ex. device
-			 * is put into suspend by a button press, or goes into suspend after a long period
-			 * of no motion).
-			 *
-			 * In this scenario, a PROX_ON event will be emitted when we start streaming and
-			 * re-enable MCU prox events upon resume from suspend, even if the prox sensor
-			 * state hasn't physically changed.
-			 *
-			 * To prevent such a PROX_ON from waking the whole system and turning on the
-			 * display, etc, swallow all PROX_ON events received until at least one
-			 * PROX_OFF event has been reported, indicating the persistent obstruction has
-			 * been cleared.
-			 */
-			dev_info(dev, "Ignoring prox_on events until the next prox_off");
-			devdata->eat_prox_on_events = true;
+		/* A still-covered sensor reports ON again when streaming resumes. */
+		scoped_guard(mutex, &devdata->powerstate_lock) {
+			if (devdata->last_powerstate.driver_message_data ==
+			    SYNCBOSS_PROX_EVENT_PROX_ON)
+				devdata->eat_prox_on_events = true;
 		}
 
 		stop_streaming_locked(devdata);
