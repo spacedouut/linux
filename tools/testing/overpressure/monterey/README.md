@@ -171,3 +171,41 @@ The guest must discover exactly one `PARTNAME=userdata` on the first scan,
 mount it through the SCSI disk driver and pass the same root checks. This
 exercises the generic UFS stack through PCI. Qualcomm's platform controller,
 PHY, regulators and bootloader timing are outside the simulation.
+
+## PVT B WCN3990 RAM test
+
+The opt-in Wi-Fi tree keeps the Samsung display handoff and leaves UFS
+disabled. Use the same build environment and PVT B reference DTB as above.
+
+```bash
+cfg=arch/arm64/configs
+cat "$cfg"/monterey{,-display,-wifi}.config | awk '!seen[$0]++' \
+    > "$KBUILD_OUTPUT/wifi.inputs"
+make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/wifi.inputs" alldefconfig
+target=msm8998-oculus-monterey-pvt-b-sdc-display-wifi
+make -j4 Image.gz "qcom/$target.dtb"
+tools/testing/overpressure/monterey/check-board.py --wifi \
+    "$KBUILD_OUTPUT/vs1-pvt-b-sdc.dtb" \
+    "$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/$target.dtb"
+```
+
+Meta's 4.4 ICNSS driver and the board's regulator overrides supply the
+four rail limits. The 7.2 tree uses ath10k SNOC and the modem WLAN
+protection domain. Keep these inputs private and paired to the headset.
+
+- Under `/lib/firmware/qcom/monterey/`, supply its MBA, split modem image
+  (`modem.mdt` and referenced segments) and `wlanmdsp.mbn`.
+- Under `/lib/firmware/ath10k/WCN3990/hw1.0/`, supply linux-firmware's
+  `firmware-5.bin` metadata. For the PVT B unit with QMI board ID 0xff,
+  the stock daemon selected `bdwlan.bin`. Use that file as `board.bin`
+  only after confirming the selection. Include the signed regulatory
+  database and its signature under `/lib/firmware/`.
+
+The modem stays offline until userspace starts it. In a dedicated test
+initramfs, verify storage is absent and supply volatile remote storage,
+TFTP and DIAG over QRTR before starting the modem once. Keep automatic
+recovery disabled for the experiment. On PVT B, ANOC2 reported reads at
+IOVA zero on stream 0x1900 during firmware startup and WLAN power-down.
+Keep translation enabled and check for faults during traffic separately.
+Verify negotiated SAE, gateway traffic, reassociation with WPA2 and
+explicit disconnect and reconnect. QEMU cannot exercise this radio.

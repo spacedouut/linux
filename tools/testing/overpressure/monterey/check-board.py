@@ -78,11 +78,41 @@ def check_display(board, parser):
             parser.error(f"wrong wiring or polarity on {board.get_name(node)} {prop}")
 
 
+def check_wifi(board, parser, expected):
+    modem = board.path_offset("/soc@0/remoteproc@4080000")
+    wifi = board.path_offset("/soc@0/wifi@18800000")
+    if any(enabled(board, node) != expected for node in (modem, wifi)):
+        parser.error("modem and Wi-Fi must be enabled only on the Wi-Fi variant")
+    if not expected:
+        return
+
+    smmu = board.path_offset("/soc@0/iommu@16c0000")
+    handle = board.get_phandle(smmu)
+    if not enabled(board, smmu) or board.getprop(wifi, "iommus").as_uint32_list() != [
+        handle, 0x1900, handle, 0x1901
+    ]:
+        parser.error("expected both WCN3990 streams on ANOC2")
+
+    for supply, rail, low, high in (
+        ("vdd-0.8-cx-mx", "l5", 800000, 800000),
+        ("vdd-1.8-xo", "l7", 1800000, 1800000),
+        ("vdd-1.3-rfa", "l17", 1304000, 1304000),
+        ("vdd-3.3-ch0", "l25", 3104000, 3312000),
+    ):
+        node = board.path_offset(f"/remoteproc/glink-edge/rpm-requests/regulators-0/{rail}")
+        if (not enabled(board, node)
+                or board.getprop(wifi, supply + "-supply").as_uint32() != board.get_phandle(node)
+                or board.getprop(node, "regulator-min-microvolt").as_uint32() != low
+                or board.getprop(node, "regulator-max-microvolt").as_uint32() != high):
+            parser.error(f"wrong WCN3990 regulator or limits for {supply}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     variant = parser.add_mutually_exclusive_group()
     variant.add_argument("--ufs", action="store_true", help="expect the PVT B storage variant")
     variant.add_argument("--display", action="store_true", help="expect the PVT B display variant")
+    variant.add_argument("--wifi", action="store_true", help="expect PVT B display and Wi-Fi")
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
     args = parser.parse_args()
@@ -121,9 +151,11 @@ def main():
 
     ufs = board.path_offset("/soc@0/ufshc@1da4000")
     ufsphy = board.path_offset("/soc@0/phy@1da7000")
-    if (args.ufs or args.display) and board.getprop(0, "qcom,board-id").as_uint32_list() != [8, 0x0c]:
+    display = args.display or args.wifi
+    if (args.ufs or display) and board.getprop(0, "qcom,board-id").as_uint32_list() != [8, 0x0c]:
         parser.error("optional tests require PVT B")
-    if args.display:
+    check_wifi(board, parser, args.wifi)
+    if display:
         check_display(board, parser)
     elif enabled(board, board.path_offset("/soc@0/display-subsystem@c900000")):
         parser.error("unexpected display takeover")
