@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+
+/ {
+	fan: pwm-fan {
+		compatible = "pwm-fan";
+		pinctrl-names = "default";
+		pinctrl-0 = <&fan_pwm_default &fan_tach_default>;
+		fan-supply = <&vreg_l19a>;
+		pwms = <&pmi8998_lpg 5 40000>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <26 IRQ_TYPE_EDGE_FALLING>;
+		pulses-per-revolution = <2>;
+		cooling-levels = <120 255>;
+		#cooling-cells = <2>;
+		fan-shutdown-percent = <100>;
+	};
+
+	thermal-zones {
+		battery-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <250>;
+			thermal-sensors = <&pmi8998_batt_info>;
+
+			trips {
+				battery_fan: fan-trip {
+					temperature = <48000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&battery_fan>;
+					cooling-device = <&fan 0 1>;
+				};
+			};
+		};
+
+		cpu0-thermal {
+			polling-delay = <1000>;
+
+			trips {
+				cpu0_fan: fan-trip {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&cpu0_fan>;
+					cooling-device = <&fan 0 1>;
+				};
+			};
+		};
+
+		cpu1-thermal {
+			polling-delay = <1000>;
+
+			trips {
+				cpu1_fan: fan-trip {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&cpu1_fan>;
+					cooling-device = <&fan 0 1>;
+				};
+			};
+		};
+
+		cpu2-thermal {
+			polling-delay = <1000>;
+
+			trips {
+				cpu2_fan: fan-trip {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&cpu2_fan>;
+					cooling-device = <&fan 0 1>;
+				};
+			};
+		};
+
+		cpu3-thermal {
+			polling-delay = <1000>;
+
+			trips {
+				cpu3_fan: fan-trip {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&cpu3_fan>;
+					cooling-device = <&fan 0 1>;
+				};
+			};
+		};
+
+		cpu4-thermal {
+			polling-delay = <1000>;
+
+			trips {
+				cpu4_fan: fan-trip {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&cpu4_fan>;
+					cooling-device = <&fan 0 1>;
+				};
+			};
+		};
+
+		cpu5-thermal {
+			polling-delay = <1000>;
+
+			trips {
+				cpu5_fan: fan-trip {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&cpu5_fan>;
+					cooling-device = <&fan 0 1>;
+				};
+			};
+		};
+
+		cpu6-thermal {
+			polling-delay = <1000>;
+
+			trips {
+				cpu6_fan: fan-trip {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&cpu6_fan>;
+					cooling-device = <&fan 0 1>;
+				};
+			};
+		};
+
+		cpu7-thermal {
+			polling-delay = <1000>;
+
+			trips {
+				cpu7_fan: fan-trip {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&cpu7_fan>;
+					cooling-device = <&fan 0 1>;
+				};
+			};
+		};
+
+		gpu-bottom-thermal {
+			polling-delay = <1000>;
+
+			trips {
+				gpu_bottom_fan: fan-trip {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&gpu_bottom_fan>;
+					cooling-device = <&fan 0 1>;
+				};
+			};
+		};
+
+		gpu-top-thermal {
+			polling-delay = <1000>;
+
+			trips {
+				gpu_top_fan: fan-trip {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&gpu_top_fan>;
+					cooling-device = <&fan 0 1>;
+				};
+			};
+		};
+
+		mem-thermal {
+			polling-delay = <1000>;
+
+			trips {
+				mem_fan: fan-trip {
+					temperature = <85000>;
+					hysteresis = <1000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&mem_fan>;
+					cooling-device = <&fan 0 1>;
+				};
+			};
+		};
+	};
+};
+
+&apc_cprh {
+	status = "okay";
+};
+
+&cpufreq_hw {
+	status = "okay";
+};
+
+&saw_gold {
+	status = "okay";
+};
+
+&saw_silver {
+	status = "okay";
+};
+
+&pmi8998_batt_info {
+	status = "okay";
+};
+
+&pmi8998_gpios {
+	fan_pwm_default: fan-pwm-default-state {
+		pins = "gpio8";
+		function = PMIC_GPIO_FUNC_FUNC1;
+		power-source = <1>;
+		bias-disable;
+		drive-push-pull;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
+		output-enable;
+	};
+};
+
+&pmi8998_lpg {
+	status = "okay";
+};
+
+&rpm_requests {
+	regulators-0 {
+		vdd_l13_l19_l21-supply = <&vreg_bob>;
+
+		vreg_l19a: l19 {
+			regulator-min-microvolt = <3104000>;
+			regulator-max-microvolt = <3104000>;
+			regulator-allow-set-load;
+			regulator-system-load = <600000>;
+		};
+	};
+};
+
+&tlmm {
+	fan_tach_default: fan-tach-default-state {
+		pins = "gpio26";
+		function = "gpio";
+		bias-pull-up;
+		drive-strength = <6>;
+	};
+};
