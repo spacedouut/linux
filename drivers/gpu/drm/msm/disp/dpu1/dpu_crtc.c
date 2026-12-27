@@ -1610,6 +1610,9 @@ static struct msm_display_topology dpu_crtc_get_topology(
 	if (topology.num_dsc) {
 		if (num_rt_intf == 1)
 			topology.num_lm = min(2, dpu_kms->catalog->dsc_count);
+		else if (num_rt_intf == 2 && dpu_kms->catalog->dsc_count == 2)
+			/* One DSC per interface leaves no pair for stream merge. */
+			topology.num_lm = 2;
 		topology.num_dsc = topology.num_lm;
 	}
 
