@@ -70,7 +70,8 @@
 		spi-cpha;
 
 		pinctrl-names = "default";
-		pinctrl-0 = <&syncboss_reset_default &syncboss_wakeup>;
+		pinctrl-0 = <&syncboss_reset_default &syncboss_wakeup
+			     &syncboss_swd_idle &syncboss_uart_idle>;
 
 		reset-gpios = <&tlmm 126 GPIO_ACTIVE_LOW>;
 		timesync-gpios = <&tlmm 10 GPIO_ACTIVE_HIGH>;
@@ -107,6 +108,33 @@
 };
 
 &tlmm {
+	/* No SWD driver here. Leave both programming signals undriven. */
+	syncboss_swd_idle: syncboss-swd-idle-state {
+		pins = "gpio58", "gpio59";
+		function = "gpio";
+		drive-strength = <6>;
+		bias-disable;
+		output-disable;
+	};
+
+	syncboss_uart_idle: syncboss-uart-idle-state {
+		tx-pins {
+			pins = "gpio31";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+			output-disable;
+		};
+
+		rx-pins {
+			pins = "gpio34";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+			output-disable;
+		};
+	};
+
 	syncboss_reset_default: syncboss-reset-default-state {
 		pins = "gpio126";
 		function = "gpio";
