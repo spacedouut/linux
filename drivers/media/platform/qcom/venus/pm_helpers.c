@@ -70,6 +70,12 @@ static int core_clks_enable(struct venus_core *core)
 			goto err;
 	}
 
+	/* Restore the wrapper clocks before firmware boot and VBIF access. */
+	if (res->init_wrapper_clocks) {
+		writel(0, core->wrapper_base + WRAPPER_CLOCK_CONFIG);
+		writel(0, core->wrapper_base + WRAPPER_CPU_CLOCK_CONFIG);
+	}
+
 	return 0;
 err:
 	while (i--)
