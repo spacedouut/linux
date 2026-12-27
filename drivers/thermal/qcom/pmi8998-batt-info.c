@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Read-only pack thermometry from the firmware-configured Gen3 gauge. */
+#include <linux/debugfs.h>
 #include <linux/devm-helpers.h>
+#include <linux/seq_file.h>
 #include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -11,6 +13,8 @@
 #include <linux/unaligned.h>
 #include <linux/workqueue.h>
 #include <soc/qcom/qcom-spmi-pmic.h>
+
+#include "monterey-charge.h"
 
 #define BATT_SOC_BASE		0x4000
 #define BATT_SOC_SUBTYPE	(BATT_SOC_BASE + 0x05)
@@ -140,6 +144,14 @@ struct pmi8998_pack {
 	int last_status;
 	int last_capacity;
 	unsigned int last_path;
+#if IS_ENABLED(CONFIG_MONTEREY_CHARGE_POLICY)
+	bool monterey;
+	struct mutex vote_lock;
+	struct monterey_ranges ranges[2];
+	int id_kohm;
+	int temp_decic;
+	int voltage_uv;
+#endif
 };
 
 static int pmi8998_measure(struct pmi8998_pack *pack, bool voltage, int *value)
@@ -342,6 +354,109 @@ static const struct power_supply_desc pmi8998_pack_desc = {
 	.no_thermal = true,
 };
 
+#if IS_ENABLED(CONFIG_MONTEREY_CHARGE_POLICY)
+#define RRADC_ID_STATUS		0x4562
+#define RRADC_ID_READY		BIT(1)
+#define RRADC_ID_DATA		0x4566
+
+static int monterey_read_pack_id(struct regmap *map)
+{
+	u8 data[6], check[6];
+	unsigned int status;
+
+	/* Do not request a conversion. Even stable samples may be stale. */
+	if (regmap_read(map, RRADC_ID_STATUS, &status) || !(status & RRADC_ID_READY) ||
+	    regmap_bulk_read(map, RRADC_ID_DATA, data, sizeof(data)) ||
+	    regmap_bulk_read(map, RRADC_ID_DATA, check, sizeof(check)) ||
+	    memcmp(data, check, sizeof(data)))
+		return 0;
+
+	return monterey_pack_id(get_unaligned_le16(data), get_unaligned_le16(data + 2),
+				get_unaligned_le16(data + 4));
+}
+
+static void monterey_sample(struct pmi8998_pack *pack, bool charging)
+{
+	int id = 0, temp, uv, i;
+
+	if (!pack->monterey)
+		return;
+
+	if (charging && !pmi8998_read_temp(pack->map, &temp) &&
+	    !pmi8998_measure(pack, true, &uv) && uv > 0)
+		id = monterey_read_pack_id(pack->map);
+
+	mutex_lock(&pack->vote_lock);
+	if (!id || id != pack->id_kohm)
+		memset(pack->ranges, 0, sizeof(pack->ranges));
+	pack->id_kohm = id;
+	if (id) {
+		/* Match Gen3 rounding to whole kelvin before converting to deci-C. */
+		pack->temp_decic = ((temp + 273000 + 500) / 1000 - 273) * 10;
+		pack->voltage_uv = uv;
+		for (i = 0; i < 2; i++)
+			monterey_update_ranges(&pack->ranges[i], i, pack->temp_decic, uv);
+	}
+	mutex_unlock(&pack->vote_lock);
+}
+
+static int monterey_votes_show(struct seq_file *s, void *unused)
+{
+	static const int first_cycle[] = { 0, 301, 501 };
+	struct pmi8998_pack *pack = s->private;
+	struct monterey_votes v;
+	unsigned int i, j, level;
+
+	seq_puts(s, "conditional votes only, no hardware control\n");
+	mutex_lock(&pack->vote_lock);
+	if (!pack->id_kohm) {
+		seq_puts(s, "unavailable\n");
+		goto out;
+	}
+	seq_printf(s, "cached_id_kohm=%d temp_decic=%d voltage_uv=%d\n",
+		   pack->id_kohm, pack->temp_decic, pack->voltage_uv);
+	/* Age, software profile and thermal daemon level are not known here. */
+	seq_puts(s, "profile first_cycle level fcc_ua fv_uv parallel_disable charge_disable\n");
+	for (i = 0; i < ARRAY_SIZE(pack->ranges); i++) {
+		for (j = 0; j < ARRAY_SIZE(first_cycle); j++) {
+			for (level = 0; level <= 4; level++) {
+				v = monterey_vote(&pack->ranges[i], first_cycle[j], level);
+				seq_printf(s, "%u %d %u %d %d %d %d\n",
+					   i, first_cycle[j], level, v.fcc_ua, v.fv_uv,
+					   v.parallel_disabled, v.disabled);
+			}
+		}
+	}
+out:
+	mutex_unlock(&pack->vote_lock);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(monterey_votes);
+
+static void monterey_remove_votes(void *data)
+{
+	debugfs_remove(data);
+}
+
+static void monterey_init_votes(struct device *dev, struct pmi8998_pack *pack)
+{
+	struct dentry *file;
+
+	if (!of_machine_is_compatible("oculus,monterey-pvt-sdc") &&
+	    !of_machine_is_compatible("oculus,monterey-pvt-b-sdc"))
+		return;
+
+	mutex_init(&pack->vote_lock);
+	file = debugfs_create_file("monterey_charge_votes", 0400, NULL, pack,
+				   &monterey_votes_fops);
+	if (!IS_ERR_OR_NULL(file) && !devm_add_action_or_reset(dev, monterey_remove_votes, file))
+		pack->monterey = true;
+}
+#else
+static void monterey_sample(struct pmi8998_pack *pack, bool charging) { }
+static void monterey_init_votes(struct device *dev, struct pmi8998_pack *pack) { }
+#endif
+
 /* Notify userspace without taking over the firmware's charger interrupts. */
 static void pmi8998_poll(struct work_struct *work)
 {
@@ -353,8 +468,10 @@ static void pmi8998_poll(struct work_struct *work)
 
 	if (regmap_read(pack->map, SMB2_POWER_PATH, &path) ||
 	    regmap_read(pack->map, SMB2_USB_RT_STS, &usb) ||
-	    regmap_read(pack->map, SMB2_DC_RT_STS, &dc))
+	    regmap_read(pack->map, SMB2_DC_RT_STS, &dc)) {
+		monterey_sample(pack, false);
 		goto requeue;
+	}
 
 	if (pmi8998_pack_property(pack->battery, POWER_SUPPLY_PROP_CAPACITY, &val))
 		capacity = -1;
@@ -364,6 +481,7 @@ static void pmi8998_poll(struct work_struct *work)
 	if (pmi8998_status(pack->map, path, &status))
 		status = POWER_SUPPLY_STATUS_UNKNOWN;
 
+	monterey_sample(pack, capacity >= 0 && status == POWER_SUPPLY_STATUS_CHARGING);
 	path &= SMB2_USE_USB | SMB2_USE_DC | SMB2_VALID;
 	path |= (usb & SMB2_PLUGIN) << 8;
 	path |= (dc & SMB2_PLUGIN) << 16;
@@ -421,6 +539,7 @@ static int pmi8998_register_pack(struct device *dev, struct regmap *map, bool v1
 	if (!monitor)
 		return 0;
 
+	monterey_init_votes(dev, pack);
 	ret = devm_delayed_work_autocancel(dev, &pack->poll, pmi8998_poll);
 	if (ret)
 		return ret;
