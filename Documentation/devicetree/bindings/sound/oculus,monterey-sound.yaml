@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/oculus,monterey-sound.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Oculus Quest 1 primary MI2S sound card
+
+maintainers:
+  - spaced <73479844+spacedouut@users.noreply.github.com>
+
+properties:
+  compatible:
+    const: oculus,monterey-sound
+  model:
+    $ref: /schemas/types.yaml#/definitions/string
+  hp-det-gpios:
+    items:
+      - description: Active-low left socket detection
+      - description: Active-low right socket detection
+  headphone-gpios:
+    maxItems: 1
+    description: Active-high headphone amplifier enable
+  speaker-gpios:
+    maxItems: 1
+    description: Active-high speaker amplifier enable
+
+patternProperties:
+  "^(playback|capture|pri-rx|pri-tx)-dai-link$":
+    type: object
+    additionalProperties: false
+    properties:
+      link-name:
+        $ref: /schemas/types.yaml#/definitions/string
+      cpu:
+        $ref: "#/$defs/endpoint"
+      codec:
+        $ref: "#/$defs/endpoint"
+      platform:
+        $ref: "#/$defs/endpoint"
+    required:
+      - link-name
+      - cpu
+  "^pri-(rx|tx)-dai-link$":
+    type: object
+    required:
+      - platform
+      - codec
+
+required:
+  - compatible
+  - model
+  - hp-det-gpios
+  - headphone-gpios
+  - speaker-gpios
+  - playback-dai-link
+  - capture-dai-link
+  - pri-rx-dai-link
+  - pri-tx-dai-link
+
+additionalProperties: false
+
+$defs:
+  endpoint:
+    type: object
+    additionalProperties: false
+    properties:
+      sound-dai:
+        maxItems: 1
+    required:
+      - sound-dai
