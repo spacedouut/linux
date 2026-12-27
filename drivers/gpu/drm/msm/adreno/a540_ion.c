@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Native 64-bit ION handle ABI used by the MSM8998 Vulkan driver. */
 #include <linux/dma-buf.h>
+#include <linux/dma-heap.h>
 #include <linux/file.h>
 #include <linux/miscdevice.h>
 #include <drm/drm_drv.h>
@@ -22,6 +23,7 @@ struct ion_fd_data {
 };
 
 #define ION_SYSTEM_HEAP_ID 25
+#define ION_FLAG_CACHED BIT(0)
 #define ION_IOC_ALLOC	_IOWR('I', 0, struct ion_allocation_data)
 #define ION_IOC_FREE	_IOWR('I', 1, int)
 #define ION_IOC_MAP	_IOWR('I', 2, struct ion_fd_data)
@@ -69,11 +71,15 @@ static struct dma_buf *ion_alloc(struct drm_device *dev, struct ion_allocation_d
 	struct drm_gem_object *bo;
 	struct dma_buf *buf;
 
-	/* Only the system heap with write-combined CPU mappings. */
-	if (!(a->heap_id_mask & BIT(ION_SYSTEM_HEAP_ID)) || a->flags)
+	if (!(a->heap_id_mask & BIT(ION_SYSTEM_HEAP_ID)) || (a->flags & ~ION_FLAG_CACHED))
 		return ERR_PTR(-EOPNOTSUPP);
 	if (!a->len || a->len > U32_MAX - (PAGE_SIZE - 1) || a->align > PAGE_SIZE)
 		return ERR_PTR(-EINVAL);
+
+	/* Gralloc needs cached mappings and DMA-BUF CPU access synchronization. */
+	if (a->flags & ION_FLAG_CACHED)
+		return dma_heap_system_alloc(PAGE_ALIGN(a->len));
+
 	bo = msm_gem_new(dev, PAGE_ALIGN(a->len), MSM_BO_WC);
 	if (IS_ERR(bo))
 		return ERR_CAST(bo);

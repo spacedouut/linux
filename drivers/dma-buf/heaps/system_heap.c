@@ -514,6 +514,19 @@ static struct system_heap_priv system_heap_cc_shared_priv = {
 	.cc_shared = true,
 };
 
+static struct dma_heap *system_heap __ro_after_init;
+
+/* Allocate from the normal cached heap, never the shared CoCo heap. */
+struct dma_buf *dma_heap_system_alloc(unsigned long len)
+{
+	if (!len || !PAGE_ALIGNED(len))
+		return ERR_PTR(-EINVAL);
+	if (!system_heap)
+		return ERR_PTR(-ENODEV);
+
+	return system_heap_allocate(system_heap, len, O_RDWR, 0);
+}
+
 static int __init system_heap_create(void)
 {
 	struct dma_heap_export_info exp_info;
@@ -526,6 +539,7 @@ static int __init system_heap_create(void)
 	sys_heap = dma_heap_add(&exp_info);
 	if (IS_ERR(sys_heap))
 		return PTR_ERR(sys_heap);
+	system_heap = sys_heap;
 
 	if (IS_ENABLED(CONFIG_HIGHMEM) ||
 	    !IS_ENABLED(CONFIG_DMABUF_HEAPS_SYSTEM_CC_SHARED) ||
