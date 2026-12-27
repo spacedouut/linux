@@ -221,7 +221,7 @@ struct syncboss_dev_data {
 	int prox_thdh;
 
 	/* prox config version */
-	u8 prox_config_version;
+	int prox_config_version;
 
 	/* True if the cameras are in-use */
 	bool cameras_enabled;

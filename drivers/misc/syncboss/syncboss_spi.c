@@ -149,55 +149,36 @@ static bool should_send_stream_packet(const void *context,
 static int read_cal_int(struct syncboss_dev_data *devdata,
 			const char *cal_file_name)
 {
-	int status = 0;
-	u32 temp_parse = 0;
-	const struct firmware *fw = NULL;
-	char tempstr[16] = {0};
+	const struct firmware *fw;
+	char buf[16];
+	u16 value;
+	int ret;
 
-	status = request_firmware(&fw, cal_file_name, &devdata->spi->dev);
-	if (status != 0) {
-		dev_err(&devdata->spi->dev,
-			"request_firmware() returned %d. Please ensure %s is present",
-			status, cal_file_name);
-		return status;
+	ret = request_firmware(&fw, cal_file_name, &devdata->spi->dev);
+	if (ret)
+		return ret;
+
+	if (fw->size >= sizeof(buf) || memchr(fw->data, '\0', fw->size)) {
+		ret = -EINVAL;
+	} else {
+		memcpy(buf, fw->data, fw->size);
+		buf[fw->size] = '\0';
+		ret = kstrtou16(buf, 10, &value);
 	}
-
-	if (fw->size >= sizeof(tempstr)) {
-		dev_err(&devdata->spi->dev,
-			"Unexpected size for %s (size is %zd)",
-			cal_file_name, fw->size);
-		status = -EINVAL;
-		goto error;
-	}
-
-	/* Copy to temp buffer to ensure null-termination */
-	memcpy(tempstr, fw->data, fw->size);
-	tempstr[fw->size] = '\0';
-
-	status = kstrtou32(tempstr, /*base */10, &temp_parse);
-	if (status < 0) {
-		dev_err(&devdata->spi->dev, "Failed to parse integer out of %s",
-			tempstr);
-		goto error;
-	}
-
-	status = temp_parse;
-
-error:
 	release_firmware(fw);
-	return status;
+
+	return ret ? ret : value;
 }
 
-static int prox_cal_valid(struct syncboss_dev_data *devdata)
+static bool prox_cal_valid(const struct syncboss_dev_data *devdata)
 {
-	/*
-	 * Note: There are cases in the factory where they need to
-	 * just set prox_canc without setting the other values.  Given
-	 * this use-case, we consider a prox cal "valid" if anything
-	 * is >= zero.
-	 */
-	return (devdata->prox_canc >= 0) || (devdata->prox_thdl >= 0)
-		|| (devdata->prox_thdh >= 0);
+	if (devdata->has_no_prox_cal)
+		return true;
+
+	return devdata->prox_config_version >= 0 &&
+	       devdata->prox_config_version <= U8_MAX &&
+	       devdata->prox_canc >= 0 && devdata->prox_thdl >= 0 &&
+	       devdata->prox_thdh > devdata->prox_thdl;
 }
 
 static void read_prox_cal(struct syncboss_dev_data *devdata)
@@ -216,17 +197,8 @@ static void read_prox_cal(struct syncboss_dev_data *devdata)
 	devdata->prox_thdl = read_cal_int(devdata, "PROX_PS_THDL");
 	devdata->prox_thdh = read_cal_int(devdata, "PROX_PS_THDH");
 
-	if (!prox_cal_valid(devdata)) {
-		dev_err(&devdata->spi->dev,
-			"Failed read prox calibration data (ver: %u, canc: %d, thdl: %d, thdh: %d)",
-			devdata->prox_config_version, devdata->prox_canc,
-			devdata->prox_thdl, devdata->prox_thdh);
-		return;
-	}
-
-	dev_info(&devdata->spi->dev,
-		 "Prox cal read: canc: %d, thdl: %d, thdh: %d",
-		 devdata->prox_canc, devdata->prox_thdl, devdata->prox_thdh);
+	if (!prox_cal_valid(devdata))
+		dev_warn_ratelimited(&devdata->spi->dev, "Missing or invalid proximity calibration\n");
 }
 
 static void syncboss_inc_mcu_client_count_locked(struct syncboss_dev_data *devdata)
@@ -285,10 +257,10 @@ static int syncboss_inc_streaming_client_count_locked(struct syncboss_dev_data *
 	 * being modified and we don't want to force a headset reboot
 	 * for the new calibration to take effect.
 	 */
-	if (devdata->has_prox)
-		read_prox_cal(devdata);
-
 	if (devdata->streaming_client_count == 0) {
+		if (devdata->has_prox)
+			read_prox_cal(devdata);
+
 		syncboss_inc_mcu_client_count_locked(devdata);
 
 		dev_info(&devdata->spi->dev, "Starting streaming thread work");
@@ -1325,22 +1297,16 @@ static void push_prox_cal_and_enable_wake(struct syncboss_dev_data *devdata,
 		(struct prox_config_data *)message->data;
 	size_t data_len = 0;
 
-	if (!devdata->has_prox)
+	if (!devdata->has_prox || !prox_cal_valid(devdata))
 		return;
-	else if (!prox_cal_valid(devdata)) {
-		dev_warn(&devdata->spi->dev,
-			 "Not pushing prox cal since it's invalid");
-		return;
-	}
-
-	if (enable)
-		dev_info(&devdata->spi->dev,
-			 "Pushing prox cal to device and enabling prox wakeup");
-	else
-		dev_info(&devdata->spi->dev, "Disabling prox wakeup");
 
 	if (enable) {
-		/* Only set prox config / calibration if we're enabling prox */
+		/* The calibration packet must fit before we send its version. */
+		if (sizeof(struct transaction_header) + sizeof(message_buf) >
+		    devdata->transaction_length) {
+			dev_warn(&devdata->spi->dev, "Transaction too short for proximity calibration\n");
+			return;
+		}
 
 		/* Set prox config version */
 		message->type = SYNCBOSS_SET_DATA_MESSAGE_TYPE;
@@ -1352,7 +1318,8 @@ static void push_prox_cal_and_enable_wake(struct syncboss_dev_data *devdata,
 		prox_cfg_version->config_version = devdata->prox_config_version;
 
 		data_len = sizeof(struct syncboss_data) + message->data_len;
-		queue_tx_packet(devdata, message, data_len, /* from_user */ false);
+		if (queue_tx_packet(devdata, message, data_len, false) < 0)
+			goto queue_error;
 
 		/* Set prox calibration */
 		message->type = SYNCBOSS_SET_DATA_MESSAGE_TYPE;
@@ -1365,8 +1332,8 @@ static void push_prox_cal_and_enable_wake(struct syncboss_dev_data *devdata,
 		prox_cal->prox_canc = (u16)devdata->prox_canc;
 
 		data_len = sizeof(struct syncboss_data) + message->data_len;
-		queue_tx_packet(devdata, message, data_len, /* from_user */ false);
-
+		if (queue_tx_packet(devdata, message, data_len, false) < 0)
+			goto queue_error;
 	}
 
 	/* Enable or disable prox */
@@ -1376,7 +1343,11 @@ static void push_prox_cal_and_enable_wake(struct syncboss_dev_data *devdata,
 	message->data_len = 0;
 
 	data_len = sizeof(struct syncboss_data) + message->data_len;
-	queue_tx_packet(devdata, message, data_len, /* from_user */ false);
+	if (queue_tx_packet(devdata, message, data_len, false) >= 0)
+		return;
+
+queue_error:
+	dev_warn_ratelimited(&devdata->spi->dev, "Failed to queue proximity settings\n");
 }
 
 static bool is_mcu_awake(const struct syncboss_dev_data *devdata)
