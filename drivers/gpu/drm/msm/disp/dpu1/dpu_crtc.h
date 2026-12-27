@@ -207,6 +207,10 @@ struct dpu_crtc {
  */
 struct dpu_crtc_state {
 	struct drm_crtc_state base;
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	struct monterey_pcc mdss_pcc;
+	bool mdss_color;
+#endif
 
 	bool bw_control;
 	bool bw_split_vote;

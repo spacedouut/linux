@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Quest 1 SteamOS two-eye scanout on the bonded Lightman DRM connector. */
+#include <linux/backlight.h>
 #include <linux/dma-buf.h>
+#include <linux/leds.h>
 #include <linux/fb.h>
 #include <linux/file.h>
 #include <linux/sync_file.h>
@@ -32,9 +34,83 @@ struct mdss_display {
 	atomic64_t timestamp;
 	unsigned int users;
 	bool vsync;
-	bool active;
+	struct backlight_device *bl;
+	struct led_classdev led;
+	struct work_struct brightness_work;
+	atomic_t request;
+	struct monterey_pcc pcc;
+	bool led_registered;
+	bool have_pcc;
 	bool dead;
 };
+
+/* Only the 1/255 Lightman level has off-face display evidence. */
+#define MDSS_LEVEL_MAX 1
+#define MDSS_OFF (-2)
+#define MDSS_IDLE (-1)
+
+static bool mdss_active(struct mdss_display *d)
+{
+	return atomic_read(&d->request) != MDSS_OFF;
+}
+
+/* LED core can call this in atomic context. Never save an off-screen write. */
+static void mdss_set_level(struct led_classdev *led, enum led_brightness level)
+{
+	struct mdss_display *d = container_of(led, struct mdss_display, led);
+	int old = atomic_read(&d->request);
+
+	do {
+		if (old == MDSS_OFF)
+			return;
+	} while (!atomic_try_cmpxchg(&d->request, &old, min_t(int, level, MDSS_LEVEL_MAX)));
+	schedule_work(&d->brightness_work);
+}
+
+static enum led_brightness mdss_get_level(struct led_classdev *led)
+{
+	struct mdss_display *d = container_of(led, struct mdss_display, led);
+	struct backlight_device *bl = d->bl;
+	int level = 0;
+
+	guard(mutex)(&bl->ops_lock);
+	if (bl->ops && bl->ops->get_brightness)
+		level = bl->ops->get_brightness(bl);
+	return max(level, 0);
+}
+
+static void mdss_brightness_work(struct work_struct *work)
+{
+	struct mdss_display *d = container_of(work, struct mdss_display, brightness_work);
+	struct drm_device *dev = d->crtc->dev;
+	int level;
+
+	guard(mutex)(&dev->master_mutex);
+	if (dev->master || !mdss_active(d))
+		return;
+	level = atomic_xchg(&d->request, MDSS_IDLE);
+	if (level >= 0 && backlight_device_set_brightness(d->bl, level))
+		drm_err_ratelimited(dev, "Lightman brightness write failed\n");
+}
+
+/* Serialize all ownership transitions with the worker, including DRM open. */
+static void mdss_revoke(struct mdss_display *d)
+{
+	lockdep_assert_held(&d->crtc->dev->master_mutex);
+	if (atomic_xchg(&d->request, MDSS_OFF) == MDSS_OFF)
+		return;
+	drm_vblank_work_cancel_sync(&d->work);
+	if (backlight_device_set_brightness(d->bl, 0))
+		drm_err(d->crtc->dev, "Lightman blank write failed\n");
+}
+
+void monterey_mdss_master_set(struct drm_device *dev, struct drm_file *file, bool from_open)
+{
+	struct msm_drm_private *priv = dev->dev_private;
+
+	if (priv->mdss_fb)
+		mdss_revoke(priv->mdss_fb->par);
+}
 
 struct mdss_fence {
 	struct dma_fence base;
@@ -200,6 +276,8 @@ static int mdss_modeset(struct mdss_display *d, struct drm_atomic_commit *state,
 	if (ret)
 		return ret;
 	cs->active = !!fb;
+	if (fb && d->have_pcc)
+		monterey_mdss_color(cs, &d->pcc);
 
 	for (i = 0; i < 2; i++) {
 		ps = drm_atomic_get_plane_state(state, d->plane[i]);
@@ -231,7 +309,7 @@ static int mdss_modeset(struct mdss_display *d, struct drm_atomic_commit *state,
 }
 
 static int mdss_present(struct mdss_display *d, struct drm_framebuffer **fb,
-			const struct mdss_layer *layers)
+			const struct mdss_layer *layers, bool unblank)
 {
 	struct drm_device *dev = d->crtc->dev;
 	struct drm_modeset_acquire_ctx ctx;
@@ -240,6 +318,14 @@ static int mdss_present(struct mdss_display *d, struct drm_framebuffer **fb,
 
 	if (!drm_master_internal_acquire(dev))
 		return -EBUSY;
+
+	/* A native master may have come and gone during DMA-BUF import. */
+	if (!unblank && !mdss_active(d)) {
+		drm_master_internal_release(dev);
+		return fb ? -EPIPE : 0;
+	}
+	if (!fb)
+		mdss_revoke(d);
 
 	DRM_MODESET_LOCK_ALL_BEGIN(dev, ctx, 0, ret);
 	state = drm_atomic_commit_alloc(dev);
@@ -251,9 +337,11 @@ static int mdss_present(struct mdss_display *d, struct drm_framebuffer **fb,
 		ret = -ENOMEM;
 	}
 	DRM_MODESET_LOCK_ALL_END(dev, ctx, ret);
+	if (!ret && unblank)
+		atomic_set(&d->request, MDSS_IDLE);
+	if (ret && !fb)
+		atomic_set(&d->request, MDSS_IDLE);
 	drm_master_internal_release(dev);
-	if (!ret)
-		d->active = !!fb;
 	return ret;
 }
 
@@ -270,7 +358,7 @@ static int mdss_submit(struct mdss_display *d, struct mdss_layer *layers,
 			goto out;
 		}
 	}
-	ret = mdss_present(d, fb, layers);
+	ret = mdss_present(d, fb, layers, !release);
 out:
 	while (i)
 		drm_framebuffer_put(fb[--i]);
@@ -371,13 +459,55 @@ static void mdss_vblank(struct kthread_work *work)
 
 static void mdss_vsync(struct mdss_display *d)
 {
-	if (d->vsync && d->active)
+	guard(mutex)(&d->crtc->dev->master_mutex);
+
+	if (d->vsync && mdss_active(d))
 		drm_vblank_work_schedule(&d->work, drm_crtc_vblank_count(d->crtc) + 1, true);
 	else
 		drm_vblank_work_cancel_sync(&d->work);
 }
 
-/* Opening fb0 never turns the panels on. */
+/* LP64 msmfb_mdp_pp, only the PCC v1.7 diagonal writes used by Monado. */
+#define MSMFB_MDP_PP _IOWR('m', 156, u8[344])
+#define MDSS_SPLIT_LEFT  0x10000000
+#define MDSS_SPLIT_RIGHT 0x20000000
+#define MDSS_WRITE_ENABLE 5
+
+static int mdss_set_pcc(struct mdss_display *d, void __user *arg)
+{
+	struct {
+		u32 op, pad, version, block, ops;
+		u32 unused[36];
+		u64 payload;
+	} pp;
+	u32 coeff[3][8];
+	int eye, i, j;
+
+	static_assert(offsetof(typeof(pp), payload) == 168);
+	if (copy_from_user(&pp, arg, sizeof(pp)))
+		return -EFAULT;
+	if (pp.op || pp.version != 13 || pp.block != 16)
+		return -EOPNOTSUPP;
+	if (pp.ops == (MDSS_SPLIT_RIGHT | MDSS_WRITE_ENABLE))
+		eye = 0; /* Legacy right half drives DRM mixer 0. */
+	else if (pp.ops == (MDSS_SPLIT_LEFT | MDSS_WRITE_ENABLE))
+		eye = 1;
+	else
+		return -EOPNOTSUPP;
+	if (copy_from_user(coeff, u64_to_user_ptr(pp.payload), sizeof(coeff)))
+		return -EFAULT;
+	for (i = 0; i < 3; i++)
+		for (j = 0; j < 8; j++)
+			if (coeff[i][j] > (j == i + 1 ? 0x8000 : 0))
+				return -EINVAL;
+	if (!mdss_active(d))
+		return -EPIPE;
+	for (i = 0; i < 3; i++)
+		d->pcc.gain[eye][i] = coeff[i][i + 1];
+	d->have_pcc = true;
+	return 0;
+}
+
 static int mdss_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
 {
 	struct mdss_display *d = info->par;
@@ -388,8 +518,10 @@ static int mdss_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
 	if (d->dead)
 		return -ENODEV;
 	switch (cmd) {
+	case MSMFB_MDP_PP:
+		return mdss_set_pcc(d, ptr);
 	case MSMFB_ATOMIC_COMMIT:
-		if (!d->active)
+		if (!mdss_active(d))
 			return -EPERM;
 		return mdss_commit(d, ptr);
 	case MSMFB_OVERLAY_VSYNC_CTRL:
@@ -410,16 +542,19 @@ static int mdss_set_blank(struct mdss_display *d, int blank)
 
 	if (d->dead)
 		return -ENODEV;
-	if (d->active == !blank)
+	if (mdss_active(d) == !blank)
 		return 0;
 	if (blank) {
 		drm_vblank_work_cancel_sync(&d->work);
-		ret = mdss_present(d, NULL, NULL);
+		ret = mdss_present(d, NULL, NULL, false);
 	} else {
 		for (i = 0; i < 2; i++) {
 			black[i].flags = MDP_LAYER_SOLID_FILL;
 			black[i].buffer.width = EYE_WIDTH;
 		}
+		d->have_pcc = false;
+		for (i = 0; i < 2; i++)
+			memset32(d->pcc.gain[i], 0x8000, 3);
 		ret = mdss_submit(d, black, NULL);
 	}
 	mdss_vsync(d);
@@ -434,6 +569,7 @@ static int mdss_blank(int blank, struct fb_info *info)
 	return mdss_set_blank(d, blank);
 }
 
+/* Opening fb0 never turns the panels on. */
 static int mdss_open(struct fb_info *info, int user)
 {
 	struct mdss_display *d = info->par;
@@ -539,12 +675,19 @@ void monterey_mdss_unregister(struct drm_device *dev)
 	d = info->par;
 	mutex_lock(&d->lock);
 	d->dead = true;
+	mutex_lock(&dev->master_mutex);
+	priv->mdss_fb = NULL;
+	mdss_revoke(d);
+	mutex_unlock(&dev->master_mutex);
 	drm_vblank_work_cancel_sync(&d->work);
 	mutex_unlock(&d->lock);
 	if (info->dev)
 		device_remove_file(info->dev, &dev_attr_vsync_event);
+	if (d->led_registered)
+		led_classdev_unregister(&d->led);
+	cancel_work_sync(&d->brightness_work);
+	put_device(&d->bl->dev);
 	drm_connector_put(d->connector);
-	priv->mdss_fb = NULL;
 	unregister_framebuffer(info);
 }
 
@@ -553,6 +696,7 @@ void monterey_mdss_register(struct drm_device *dev)
 	struct msm_drm_private *priv = dev->dev_private;
 	struct mdss_display *d;
 	struct fb_info *info;
+	struct device_node *node;
 	int ret;
 
 	if (!of_machine_is_compatible("oculus,monterey-pvt-b-sdc") &&
@@ -566,6 +710,22 @@ void monterey_mdss_register(struct drm_device *dev)
 		drm_err(dev, "Missing bonded Lightman display or overlay\n");
 		goto free;
 	}
+	node = of_find_compatible_node(NULL, NULL, "samsung,lightman");
+	if (node) {
+		d->bl = of_find_backlight_by_node(node);
+		of_node_put(node);
+	}
+	if (!d->bl) {
+		drm_connector_put(d->connector);
+		goto free;
+	}
+	atomic_set(&d->request, MDSS_OFF);
+	INIT_WORK(&d->brightness_work, mdss_brightness_work);
+	d->led.name = "lcd-backlight";
+	d->led.max_brightness = LED_FULL;
+	d->led.flags = LED_REJECT_NAME_CONFLICT;
+	d->led.brightness_set = mdss_set_level;
+	d->led.brightness_get = mdss_get_level;
 	mutex_init(&d->lock);
 	d->info = info;
 	d->dead = true;
@@ -579,16 +739,26 @@ void monterey_mdss_register(struct drm_device *dev)
 	info->var.bits_per_pixel = 32;
 	ret = register_framebuffer(info);
 	if (ret) {
+		put_device(&d->bl->dev);
 		drm_connector_put(d->connector);
 		goto free;
 	}
+	mutex_lock(&dev->master_mutex);
 	priv->mdss_fb = info;
+	mutex_unlock(&dev->master_mutex);
 	if (info->node || !info->dev ||
 	    device_create_file(info->dev, &dev_attr_vsync_event)) {
 		drm_err(dev, "Cannot register legacy fb0/vsync_event\n");
 		monterey_mdss_unregister(dev);
 		return;
 	}
+	ret = led_classdev_register(info->dev, &d->led);
+	if (ret) {
+		drm_err(dev, "Cannot register lcd-backlight: %d\n", ret);
+		monterey_mdss_unregister(dev);
+		return;
+	}
+	d->led_registered = true;
 	mutex_lock(&d->lock);
 	d->dead = false;
 	mutex_unlock(&d->lock);

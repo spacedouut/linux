@@ -76,6 +76,12 @@ struct msm_load_state {
 extern bool stall_on_fault;
 
 #ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+struct monterey_pcc {
+	u32 gain[2][3];
+};
+
+void monterey_mdss_color(struct drm_crtc_state *state, const struct monterey_pcc *pcc);
+void monterey_mdss_master_set(struct drm_device *dev, struct drm_file *file, bool from_open);
 void monterey_mdss_register(struct drm_device *dev);
 void monterey_mdss_unregister(struct drm_device *dev);
 void monterey_mdss_put(struct dma_fence *fence);

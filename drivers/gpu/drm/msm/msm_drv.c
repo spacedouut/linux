@@ -903,6 +903,9 @@ static const struct drm_driver msm_driver = {
 #ifdef CONFIG_DEBUG_FS
 	.debugfs_init       = msm_debugfs_init,
 #endif
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	.master_set         = monterey_mdss_master_set,
+#endif
 	MSM_FBDEV_DRIVER_OPS,
 	.show_fdinfo        = msm_show_fdinfo,
 	.ioctls             = msm_ioctls,
@@ -925,6 +928,9 @@ static const struct drm_driver msm_kms_driver = {
 	.gem_prime_import_sg_table = msm_gem_prime_import_sg_table,
 #ifdef CONFIG_DEBUG_FS
 	.debugfs_init       = msm_debugfs_init,
+#endif
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	.master_set         = monterey_mdss_master_set,
 #endif
 	MSM_FBDEV_DRIVER_OPS,
 	.show_fdinfo        = msm_show_fdinfo,

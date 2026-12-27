@@ -1001,6 +1001,48 @@ static void _dpu_crtc_get_gc_lut(struct drm_crtc_state *state,
 	gc_lut->flags = 0;
 }
 
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+/* Snapshot gains at commit time. Native DRM commits use their own CTM. */
+void monterey_mdss_color(struct drm_crtc_state *state, const struct monterey_pcc *pcc)
+{
+	struct dpu_crtc_state *cs = to_dpu_crtc_state(state);
+
+	cs->mdss_color = true;
+	cs->mdss_pcc = *pcc;
+}
+
+static void dpu_mdss_check_color(struct drm_crtc_state *state)
+{
+	struct drm_crtc_state *prev = drm_atomic_get_old_crtc_state(state->state, state->crtc);
+	struct dpu_crtc_state *old = to_dpu_crtc_state(prev);
+	struct dpu_crtc_state *cs = to_dpu_crtc_state(state);
+
+	if (old->mdss_color != cs->mdss_color ||
+	    (cs->mdss_color && memcmp(&old->mdss_pcc, &cs->mdss_pcc, sizeof(cs->mdss_pcc))))
+		state->color_mgmt_changed = true;
+}
+
+static bool dpu_mdss_setup_pcc(struct drm_crtc *crtc, struct dpu_hw_dspp *dspp, int i)
+{
+	struct dpu_crtc_state *cs = to_dpu_crtc_state(crtc->state);
+	struct dpu_hw_pcc_cfg cfg = {};
+
+	if (!cs->mdss_color || i >= ARRAY_SIZE(cs->mdss_pcc.gain))
+		return false;
+	cfg.r.r = cs->mdss_pcc.gain[i][0];
+	cfg.g.g = cs->mdss_pcc.gain[i][1];
+	cfg.b.b = cs->mdss_pcc.gain[i][2];
+	dspp->ops.setup_pcc(dspp, &cfg);
+	return true;
+}
+#else
+static inline void dpu_mdss_check_color(struct drm_crtc_state *state) {}
+static inline bool dpu_mdss_setup_pcc(struct drm_crtc *crtc, struct dpu_hw_dspp *dspp, int i)
+{
+	return false;
+}
+#endif
+
 static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 {
 	struct drm_crtc_state *state = crtc->state;
@@ -1024,11 +1066,10 @@ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 			continue;
 
 		if (dspp->ops.setup_pcc) {
-			if (!state->ctm) {
-				dspp->ops.setup_pcc(dspp, NULL);
-			} else {
-				_dpu_crtc_get_pcc_coeff(state, &cfg);
-				dspp->ops.setup_pcc(dspp, &cfg);
+			if (!dpu_mdss_setup_pcc(crtc, dspp, i)) {
+				if (state->ctm)
+					_dpu_crtc_get_pcc_coeff(state, &cfg);
+				dspp->ops.setup_pcc(dspp, state->ctm ? &cfg : NULL);
 			}
 
 			/* stage config flush mask */
@@ -1345,6 +1386,9 @@ static struct drm_crtc_state *dpu_crtc_duplicate_state(struct drm_crtc *crtc)
 
 	/* duplicate base helper */
 	__drm_atomic_helper_crtc_duplicate_state(crtc, &cstate->base);
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	cstate->mdss_color = false;
+#endif
 
 	return &cstate->base;
 }
@@ -1623,6 +1667,10 @@ static struct msm_display_topology dpu_crtc_get_topology(
 			topology.num_cwb = topology.num_lm;
 	}
 
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	if (to_dpu_crtc_state(crtc_state)->mdss_color)
+		topology.num_dspp = topology.num_lm;
+#endif
 	if (crtc_state->ctm || crtc_state->gamma_lut)
 		topology.num_dspp = topology.num_lm;
 
@@ -1736,6 +1784,8 @@ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
 	int rc = 0;
 
 	bool needs_dirtyfb = dpu_crtc_needs_dirtyfb(crtc_state);
+
+	dpu_mdss_check_color(crtc_state);
 
 	/* don't reallocate resources if only ACTIVE has beeen changed */
 	if (crtc_state->mode_changed || crtc_state->connectors_changed ||

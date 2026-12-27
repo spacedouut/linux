@@ -136,6 +136,7 @@ config DRM_MSM_MONTEREY_MDSS
 	depends on DRM_MSM=y && DRM_MSM_DPU && DRM_PANEL_SAMSUNG_LIGHTMAN=y
 	depends on ARM64 && !DRM_FBDEV_EMULATION && !FRAMEBUFFER_CONSOLE
 	depends on FB_CORE=y && FB_DEVICE
+	depends on LEDS_CLASS=y && !LEDS_TRIGGERS
 	help
 	  Expose the two-eye LP64 MDSS commit interface on Samsung Quest 1
 	  boards. The display stays off until explicitly requested.
