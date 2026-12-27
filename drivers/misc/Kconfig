@@ -651,4 +651,20 @@ source "drivers/misc/mchp_pci1xxxx/Kconfig"
 source "drivers/misc/keba/Kconfig"
 source "drivers/misc/amd-sbi/Kconfig"
 source "drivers/misc/rp1/Kconfig"
+
+config SYNCBOSS
+	bool "Oculus SyncBoss SPI driver"
+	depends on SPI_MASTER && OF && GPIOLIB && REGULATOR
+	select FW_LOADER
+	help
+	  Provide the Quest 1 SyncBoss MCU command, stream, control and
+	  power state misc devices used by Oculus tracking software.
+
+config SYNCBOSS_CAMERA_CONTROL
+	bool "Oculus SyncBoss camera power control"
+	depends on SYNCBOSS && COMMON_CLK
+	help
+	  Sequence camera regulators and MCLK on SyncBoss probe and release
+	  commands. This does not provide a camera capture driver.
+
 endmenu
