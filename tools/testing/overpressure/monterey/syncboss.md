@@ -116,7 +116,7 @@ against an active panel. With tracking stopped compare a five-second sbimu
 run to Nicolas' 4988 samples and zero timeouts. Check timestamp gaps, gravity,
 gyro bias and rejection counters. No hardware result is implied by a build.
 
-## Passive Touch stream check
+## Passive Touch and headset IMU checks
 
 Build the [Touch check](syncboss-touch.c) with the exported kernel headers.
 Running it without arguments tests synthetic records only.
@@ -136,7 +136,7 @@ page closed. Do not start another library client, change firmware policy,
 or run this during service startup, a restart or sleep. A stream handle
 can block the sensors HAL's exclusive startup check.
 
-Only `syncboss-touch --observe` opens a device. It opens a private
+`syncboss-touch --observe` opens a private
 read-only stream for five seconds, selects MCU types 0x8f and 0x93 on
 that descriptor and discards records queued before the filter took effect.
 It sends no commands. Wake each paired controller with a normal button.
@@ -151,3 +151,21 @@ invalid arguments. Counts only verify transport. Check fresh per-hand
 presses, releases, motion and reconnection in the existing runtime
 separately. The program cannot establish pairing, firmware acceptance or
 a valid pose.
+
+For a separate check during a stable session in direct IMU mode, run
+`syncboss-touch --observe-imu` under the same precautions. It requires
+no controllers and filters just MCU type 0x50. The wire layout follows
+Nicolas' `docs/syncboss-imu.md`. The five-second summary includes the
+sample count, MCU rate, intervals of at least 1.5 ms, longest interval
+and mean sensor axes in g and degrees/s. Host read intervals are measured
+separately to spot bursts. A delay of 3 ms or more may also reflect
+scheduling of the observer. Compare stationary gravity and
+then one slow rotation per axis with Monado's default mapping
+`-y,-x,-z`. Keep measurements private.
+
+Exit 0 requires 4,750–5,250 samples, 950–1,050 Hz by MCU time, strictly
+increasing timestamps, finite axes and no long interval. A rate or gap
+outside this screen returns 4. Malformed data or a timestamp regression
+returns 1. This checks delivery on an independent descriptor. Compare
+Monado's own sample counts and FIFO warnings over the same period.
+Neither transport check proves a valid OpenXR pose.

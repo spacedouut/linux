@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Passive Quest 1 Touch stream ABI check. See syncboss.md before use. */
+/* Passive Quest 1 Touch and headset IMU stream checks. See syncboss.md before use. */
 #define _GNU_SOURCE
+#include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
+#include <math.h>
 #include <poll.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -14,16 +17,82 @@
 #include <unistd.h>
 #include <linux/syncboss.h>
 
+#define HEADSET_IMU	0x50
 #define PULSAR_DATA	0x8f
 #define DEVICES_CHANGED	0x93
 #define WINDOW_MS	5000
 #define SKIP		4
 
+struct imu_stats {
+	uint64_t first_us, last_us, max_gap_us;
+	unsigned int samples, gaps;
+	int64_t last_read_ms, max_read_ms;
+	unsigned int delayed_reads;
+	double sum[6];
+};
+
 struct counts {
+	struct imu_stats *imu;
 	unsigned int hand[2];
 	unsigned int changes;
 	unsigned int other;
 };
+
+/* MCU wire units, before libsyncboss scales and Monado remaps the axes. */
+static int count_imu(struct imu_stats *imu, const uint8_t *packet)
+{
+	uint64_t timestamp;
+	float axes[6];
+
+	if (packet[0] != HEADSET_IMU || packet[2] != 36)
+		return -EPROTO;
+	memcpy(&timestamp, packet + 3, sizeof(timestamp));
+	timestamp = le64toh(timestamp);
+	for (int i = 0; i < 6; i++) {
+		uint32_t bits;
+
+		memcpy(&bits, packet + 11 + 4 * i, sizeof(bits));
+		bits = le32toh(bits);
+		memcpy(&axes[i], &bits, sizeof(bits));
+		if (!isfinite(axes[i]))
+			return -ERANGE;
+	}
+
+	if (!imu->samples) {
+		imu->first_us = timestamp;
+	} else {
+		uint64_t dt = timestamp - imu->last_us;
+
+		if (timestamp <= imu->last_us)
+			return -ERANGE;
+		if (dt > imu->max_gap_us)
+			imu->max_gap_us = dt;
+		if (dt >= 1500)
+			imu->gaps++;
+	}
+	imu->last_us = timestamp;
+	imu->samples++;
+	for (int i = 0; i < 6; i++)
+		imu->sum[i] += axes[i];
+	return 0;
+}
+
+static int report_imu(const struct imu_stats *imu)
+{
+	unsigned int n = imu->samples;
+	double hz = n < 2 ? 0 : (n - 1) * 1e6 / (imu->last_us - imu->first_us);
+
+	printf("IMU samples=%u MCU_Hz=%.2f gaps=%u max_interval_us=%" PRIu64 "\n",
+	       n, hz, imu->gaps, imu->max_gap_us);
+	printf("read_gaps_ge_3ms=%u max_read_ms=%" PRId64 "\n",
+	       imu->delayed_reads, imu->max_read_ms);
+	if (n)
+		printf("mean_g=%.4f,%.4f,%.4f mean_deg_s=%.4f,%.4f,%.4f\n",
+		       imu->sum[0] / n, imu->sum[1] / n, imu->sum[2] / n,
+		       imu->sum[3] / n, imu->sum[4] / n, imu->sum[5] / n);
+
+	return n >= 4750 && n <= 5250 && hz >= 950 && hz <= 1050 && !imu->gaps ? 0 : SKIP;
+}
 
 static int count_record(struct counts *counts, const uint8_t *buf, size_t len)
 {
@@ -38,6 +107,8 @@ static int count_record(struct counts *counts, const uint8_t *buf, size_t len)
 	if (packet[1] || len != header + 3 + packet[2])
 		return -EPROTO;
 
+	if (counts->imu)
+		return count_imu(counts->imu, packet);
 	if (packet[0] == DEVICES_CHANGED) {
 		counts->changes++;
 		return 0;
@@ -77,6 +148,10 @@ static int observe(int fd, struct counts *counts)
 	bool draining = true;
 	uint8_t buf[255];
 
+	if (counts->imu) {
+		filter.selected_types[0] = HEADSET_IMU;
+		filter.num_selected = 1;
+	}
 	if (ioctl(fd, SYNCBOSS_SET_STREAMFILTER_IOCTL, &filter))
 		return -errno;
 	start = now_ms();
@@ -114,6 +189,22 @@ static int observe(int fd, struct counts *counts)
 		if (!n)
 			return -EIO;
 		if (!draining) {
+			struct imu_stats *imu = counts->imu;
+
+			if (imu) {
+				now = now_ms();
+				if (now < 0)
+					return -errno;
+				if (imu->samples) {
+					int64_t dt = now - imu->last_read_ms;
+
+					if (dt > imu->max_read_ms)
+						imu->max_read_ms = dt;
+					if (dt >= 3)
+						imu->delayed_reads++;
+				}
+				imu->last_read_ms = now;
+			}
 			rc = count_record(counts, buf, n);
 			if (rc)
 				return rc;
@@ -124,6 +215,8 @@ static int observe(int fd, struct counts *counts)
 static int selftest(void)
 {
 	struct counts counts = {};
+	struct imu_stats imu = {};
+	uint8_t sample[42] = { 1, 3, 0, HEADSET_IMU, 0, 36, [14] = 0, 0, 0x80, 0xbf };
 	uint8_t data[25] = { 1, 3, 0, PULSAR_DATA, 0, 19, [14] = 1, 0x11, 0 };
 	uint8_t change[] = { 1, 3, 0, DEVICES_CHANGED, 0, 0 };
 
@@ -150,19 +243,33 @@ static int selftest(void)
 	    counts.hand[0] != 1 || counts.hand[1] != 1 ||
 	    counts.changes != 1 || counts.other != 1)
 		return 1;
-	puts("PASS synthetic Touch stream records");
+	change[2] = 0;
+	counts.imu = &imu;
+	if (count_record(&counts, sample, sizeof(sample)) ||
+	    count_record(&counts, sample, sizeof(sample)) != -ERANGE)
+		return 1;
+	sample[6] = 0xd0;
+	sample[7] = 7; /* 2000 us */
+	if (count_record(&counts, sample, sizeof(sample)) ||
+	    imu.samples != 2 || imu.gaps != 1 || imu.max_gap_us != 2000 ||
+	    imu.sum[0] != -2.0 || count_record(&counts, change, sizeof(change)) != -EPROTO)
+		return 1;
+	puts("PASS synthetic Touch and IMU stream records");
 	return 0;
 }
 
 int main(int argc, char **argv)
 {
 	struct counts counts = {};
+	struct imu_stats imu = {};
 	int fd, rc;
 
 	if (argc == 1)
 		return selftest();
-	if (argc != 2 || strcmp(argv[1], "--observe")) {
-		fprintf(stderr, "usage: %s [--observe]\n", argv[0]);
+	if (argc == 2 && !strcmp(argv[1], "--observe-imu")) {
+		counts.imu = &imu;
+	} else if (argc != 2 || strcmp(argv[1], "--observe")) {
+		fprintf(stderr, "usage: %s [--observe|--observe-imu]\n", argv[0]);
 		return 2;
 	}
 
@@ -181,6 +288,8 @@ int main(int argc, char **argv)
 		fprintf(stderr, "stream check failed: %s\n", strerror(-rc));
 		return 1;
 	}
+	if (counts.imu)
+		return report_imu(counts.imu);
 	printf("LCON left=%u right=%u changes=%u other=%u\n",
 	       counts.hand[0], counts.hand[1], counts.changes, counts.other);
 	return counts.hand[0] && counts.hand[1] ? 0 : SKIP;
