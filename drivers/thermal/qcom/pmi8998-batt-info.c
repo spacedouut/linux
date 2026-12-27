@@ -40,8 +40,15 @@
 
 static int pmi8998_read_temp(struct regmap *map, int *temp)
 {
+	unsigned int rt;
 	u8 status[2], sample[2];
 	int ret, raw;
+
+	ret = regmap_read(map, BATT_INFO_INT_RT_STS, &rt);
+	if (ret)
+		return ret;
+	if (rt & BATT_MISSING)
+		return -ENODATA;
 
 	ret = regmap_bulk_read(map, BATT_INFO_TEMP_STS, status, sizeof(status));
 	if (ret)
@@ -74,11 +81,10 @@ static const struct thermal_zone_device_ops pmi8998_pack_ops = {
 };
 
 #if IS_ENABLED(CONFIG_QCOM_PMI8998_BATT_DIAGNOSTICS)
-static int pmi8998_read_capacity(struct regmap *map, int *capacity)
+static int pmi8998_gauge_ready(struct regmap *map)
 {
 	unsigned int status;
-	int ret, i;
-	u8 soc[2];
+	int ret;
 
 	ret = regmap_read(map, BATT_SOC_EN_CTL, &status);
 	if (ret)
@@ -89,8 +95,17 @@ static int pmi8998_read_capacity(struct regmap *map, int *capacity)
 	ret = regmap_read(map, BATT_SOC_RESTART, &status);
 	if (ret)
 		return ret;
-	if (status & RESTART_GO)
-		return -ENODATA;
+	return status & RESTART_GO ? -ENODATA : 0;
+}
+
+static int pmi8998_read_capacity(struct regmap *map, int *capacity)
+{
+	int ret, i;
+	u8 soc[2];
+
+	ret = pmi8998_gauge_ready(map);
+	if (ret)
+		return ret;
 
 	/* Read the monotonic value and its shadow in the same transaction. */
 	for (i = 0; i < 5; i++) {
@@ -102,6 +117,11 @@ static int pmi8998_read_capacity(struct regmap *map, int *capacity)
 	}
 	if (soc[0] != soc[1])
 		return -ENODATA;
+
+	/* Firmware may have started a restart during the shadow retries. */
+	ret = pmi8998_gauge_ready(map);
+	if (ret)
+		return ret;
 
 	/* Reserve 0% and 100% for the actual endpoints of the gauge. */
 	if (!soc[0])
@@ -120,6 +140,14 @@ static int pmi8998_read_capacity(struct regmap *map, int *capacity)
 #define SMB2_TERMINATE		5
 #define SMB2_INHIBIT		6
 #define SMB2_DISABLED		7
+#define SMB2_STATUS2		0x1007
+#define SMB2_SAFETY_EXPIRED	BIT(6)
+#define SMB2_BATT_OV		BIT(5)
+#define SMB2_TERM_MISSING	BIT(4)
+#define SMB2_WARM		BIT(3)
+#define SMB2_COOL		BIT(2)
+#define SMB2_TOO_HOT		BIT(1)
+#define SMB2_TOO_COLD		BIT(0)
 #define SMB2_STATUS7		0x100d
 #define SMB2_CHARGE_ENABLES	GENMASK(7, 4)
 #define SMB2_QNOVO_CMD		0x1044
@@ -142,6 +170,8 @@ struct pmi8998_pack {
 	struct power_supply *usb;
 	struct power_supply *dc;
 	struct delayed_work poll;
+	int last_health;
+	int last_icl;
 	int last_usb_type;
 	int last_status;
 	int last_capacity;
@@ -289,6 +319,27 @@ static const struct power_supply_desc pmi8998_dc_desc = {
 	.get_property = pmi8998_input_property,
 };
 
+/* Report SMB2 fault indications without trying to infer firmware votes. */
+static int pmi8998_health(unsigned int status)
+{
+	if (status & SMB2_BATT_OV)
+		return POWER_SUPPLY_HEALTH_OVERVOLTAGE;
+	if (status & SMB2_SAFETY_EXPIRED)
+		return POWER_SUPPLY_HEALTH_SAFETY_TIMER_EXPIRE;
+	if (status & SMB2_TERM_MISSING)
+		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+	if (status & SMB2_TOO_COLD)
+		return POWER_SUPPLY_HEALTH_COLD;
+	if (status & SMB2_TOO_HOT)
+		return POWER_SUPPLY_HEALTH_OVERHEAT;
+	if (status & SMB2_COOL)
+		return POWER_SUPPLY_HEALTH_COOL;
+	if (status & SMB2_WARM)
+		return POWER_SUPPLY_HEALTH_WARM;
+
+	return POWER_SUPPLY_HEALTH_GOOD;
+}
+
 static int pmi8998_pack_property(struct power_supply *psy,
 				 enum power_supply_property prop,
 				 union power_supply_propval *val)
@@ -312,6 +363,12 @@ static int pmi8998_pack_property(struct power_supply *psy,
 		return -ENODATA;
 
 	switch (prop) {
+	case POWER_SUPPLY_PROP_HEALTH:
+		ret = regmap_read(map, SMB2_STATUS2, &status);
+		if (ret)
+			return ret;
+		val->intval = pmi8998_health(status);
+		return 0;
 	case POWER_SUPPLY_PROP_STATUS:
 		ret = regmap_read(map, SMB2_POWER_PATH, &status);
 		if (ret)
@@ -349,6 +406,7 @@ static int pmi8998_pack_property(struct power_supply *psy,
 static const enum power_supply_property pmi8998_pack_props[] = {
 #if IS_ENABLED(CONFIG_QCOM_PMI8998_SMB2_DIAGNOSTICS)
 	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_HEALTH,
 	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
@@ -478,7 +536,7 @@ static void pmi8998_poll(struct work_struct *work)
 						 struct pmi8998_pack, poll);
 	union power_supply_propval val;
 	unsigned int path, usb, dc;
-	int status, capacity;
+	int status, capacity, health, icl;
 
 	if (regmap_read(pack->map, SMB2_POWER_PATH, &path) ||
 	    regmap_read(pack->map, SMB2_USB_RT_STS, &usb) ||
@@ -499,19 +557,30 @@ static void pmi8998_poll(struct work_struct *work)
 	path &= SMB2_USE_USB | SMB2_USE_DC | SMB2_VALID;
 	path |= (usb & SMB2_PLUGIN) << 8;
 	path |= (dc & SMB2_PLUGIN) << 16;
+	if (pmi8998_pack_property(pack->battery, POWER_SUPPLY_PROP_HEALTH, &val))
+		health = POWER_SUPPLY_HEALTH_UNKNOWN;
+	else
+		health = val.intval;
+	if (pmi8998_input_property(pack->usb, POWER_SUPPLY_PROP_CURRENT_MAX, &val))
+		icl = -1;
+	else
+		icl = val.intval;
 	if (pmi8998_input_property(pack->usb, POWER_SUPPLY_PROP_USB_TYPE, &val))
 		val.intval = POWER_SUPPLY_USB_TYPE_UNKNOWN;
-	if (path != pack->last_path || val.intval != pack->last_usb_type)
+	if (path != pack->last_path || val.intval != pack->last_usb_type ||
+	    icl != pack->last_icl)
 		power_supply_changed(pack->usb);
 	pack->last_usb_type = val.intval;
+	pack->last_icl = icl;
 	if (path != pack->last_path)
 		power_supply_changed(pack->dc);
 	if (path != pack->last_path || status != pack->last_status ||
-	    capacity != pack->last_capacity)
+	    capacity != pack->last_capacity || health != pack->last_health)
 		power_supply_changed(pack->battery);
 
 	pack->last_path = path;
 	pack->last_status = status;
+	pack->last_health = health;
 	pack->last_capacity = capacity;
 requeue:
 	queue_delayed_work(system_freezable_power_efficient_wq, &pack->poll,

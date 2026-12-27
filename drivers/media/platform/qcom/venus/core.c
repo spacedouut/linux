@@ -789,6 +789,7 @@ static const struct venus_resources msm8998_res = {
 	.freq_tbl_size = ARRAY_SIZE(msm8998_freq_table),
 	.reg_tbl = msm8998_reg_preset,
 	.reg_tbl_size = ARRAY_SIZE(msm8998_reg_preset),
+	.init_wrapper_clocks = true,
 	.clks = { "core", "iface", "bus", "mbus" },
 	.clks_num = 4,
 	.vcodec0_clks = { "core" },

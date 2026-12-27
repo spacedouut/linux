@@ -50,7 +50,7 @@ static int pmi8998_update_orientation(struct pmi8998_typec *tc)
 {
 	enum typec_orientation orientation;
 	enum typec_pwr_opmode mode;
-	u8 status[4];
+	u8 status[4], check[4];
 	int ret;
 
 	guard(mutex)(&tc->lock);
@@ -58,11 +58,24 @@ static int pmi8998_update_orientation(struct pmi8998_typec *tc)
 	if (ret)
 		return ret;
 
+	/* A transient CC edge must not reset a working SuperSpeed PHY. */
+	ret = regmap_bulk_read(tc->map, tc->base + TYPE_C_STATUS_1, check, sizeof(check));
+	if (ret)
+		return ret;
+	if (status[0] != check[0] || status[3] != check[3])
+		return 0;
+	if ((status[3] & (CC_ATTACHED | DFP_MODE | DEBOUNCE_DONE)) == CC_ATTACHED)
+		return 0;
+
 	orientation = pmi8998_decode_cc(status[0], status[3], &mode);
 	if (orientation != typec_get_orientation(tc->port)) {
 		ret = typec_set_orientation(tc->port, orientation);
-		if (ret)
+		if (ret) {
+			/* Retry even if the cable returns to its previous direction. */
+			typec_set_pwr_opmode(tc->port, TYPEC_PWR_MODE_USB);
+			typec_set_orientation(tc->port, TYPEC_ORIENTATION_NONE);
 			return ret;
+		}
 	}
 	typec_set_pwr_opmode(tc->port, mode);
 	return 0;

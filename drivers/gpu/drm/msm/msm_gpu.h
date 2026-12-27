@@ -83,6 +83,8 @@ struct msm_gpu_funcs {
 	void (*gpu_set_freq)(struct msm_gpu *gpu, struct dev_pm_opp *opp,
 			     bool suspended);
 	struct drm_gpuvm *(*create_vm)(struct msm_gpu *gpu, struct platform_device *pdev);
+	/* Optional separate address space for ring completion records. */
+	int (*init_memptrs_vm)(struct msm_gpu *gpu, const struct msm_gpu_config *config);
 	struct drm_gpuvm *(*create_private_vm)(struct msm_gpu *gpu, bool kernel_managed);
 	uint32_t (*get_rptr)(struct msm_gpu *gpu, struct msm_ringbuffer *ring);
 
@@ -265,6 +267,7 @@ struct msm_gpu {
 	struct kthread_worker *worker;
 
 	struct drm_gem_object *memptrs_bo;
+	struct drm_gpuvm *memptrs_vm;
 
 	struct msm_gpu_devfreq devfreq;
 

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* A540 KGSL 3.14 ABI, backed by the MSM render device. */
+#ifdef CONFIG_PM_DEVFREQ
+#include <linux/devfreq-governor.h>
+#endif
 #include <linux/file.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/signal.h>
@@ -7,6 +10,7 @@
 #include <linux/miscdevice.h>
 #include <linux/sync_file.h>
 #include <linux/unaligned.h>
+#include <linux/units.h>
 
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
@@ -176,7 +180,7 @@ static int kgsl_open(struct inode *inode, struct file *file)
 		goto err;
 	if (IS_ENABLED(CONFIG_DRM_MSM_A540_PRIVATE_VM) || priv->gpu->adreno_smmu.cookie) {
 		if (!ctx->a540_ttbr0 || !ctx->vm || ctx->vm == priv->gpu->vm ||
-		    priv->gpu->nr_rings != 1)
+		    ctx->vm == priv->gpu->memptrs_vm || priv->gpu->nr_rings != 1)
 			goto err;
 	} else if (!msm_context_vm(dev, ctx)) {
 		goto err;
@@ -659,14 +663,18 @@ static int submit_command(struct drm_file *client, struct kgsl_gpu_command *cmd)
 	if ((cmd->numcmds && cmd->cmdsize != sizeof(*ibs)) ||
 	    (cmd->numobjs && cmd->objsize != sizeof(*objs)) ||
 	    (cmd->numsyncs && cmd->syncsize != sizeof(*syncs)) ||
-	    cmd->numcmds > 1024 || cmd->numobjs > 4096 || cmd->numsyncs > 1024)
+	    cmd->numcmds > 1024 || cmd->numobjs > 4096 || cmd->numsyncs > 32)
 		return -EINVAL;
 	/*
-	 * As in kgsl_ioctl_gpu_command(), profiling needs a profile object.
-	 * add_object() rejects those until GPU tick capture is supported.
+	 * Accept only known 3.14 batch semantics. As in kgsl_ioctl_gpu_command(),
+	 * profiling without a profile object is ignored. add_object() rejects
+	 * profile objects until GPU tick capture is supported. This validates
+	 * the envelope only. IB contents still require CAP_SYS_RAWIO.
 	 */
-	if (cmd->flags & (KGSL_CMDBATCH_SPARSE | KGSL_CMDBATCH_START_RECURRING |
-			  KGSL_CMDBATCH_STOP_RECURRING))
+	if (cmd->flags & ~(u64)(KGSL_CMDBATCH_MEMLIST | KGSL_CMDBATCH_MARKER |
+				KGSL_CMDBATCH_SUBMIT_IB_LIST | KGSL_CMDBATCH_CTX_SWITCH |
+				KGSL_CMDBATCH_PROFILING | KGSL_CMDBATCH_PROFILING_KTIME |
+				KGSL_CMDBATCH_END_OF_FRAME | KGSL_CMDBATCH_SYNC))
 		return -EOPNOTSUPP;
 	if (cmd->flags & KGSL_CMDBATCH_MARKER) {
 		cmd->numcmds = 0;
@@ -913,7 +921,200 @@ static const struct file_operations a540_fops = {
 struct a540_devices {
 	struct miscdevice kgsl;
 	struct miscdevice ion;
+	struct class_compat *compat;
+	struct devfreq *df;
+	struct dev_pm_qos_request min_freq;
+	struct dev_pm_qos_request max_freq;
 };
+
+#ifdef CONFIG_PM_DEVFREQ
+static struct a540_devices *kgsl_devices(struct device *dev)
+{
+	struct miscdevice *misc = dev_get_drvdata(dev);
+
+	return container_of(misc, struct a540_devices, kgsl);
+}
+
+static ssize_t available_frequencies_show(struct device *dev,
+					  struct device_attribute *attr, char *buf)
+{
+	struct devfreq *df = kgsl_devices(dev)->df;
+	unsigned int i;
+	int len = 0;
+
+	guard(mutex)(&df->lock);
+	for (i = 0; i < df->max_state; i++)
+		len += sysfs_emit_at(buf, len, "%s%lu", i ? " " : "", df->freq_table[i]);
+	return len + sysfs_emit_at(buf, len, "\n");
+}
+static DEVICE_ATTR_RO(available_frequencies);
+
+static ssize_t cur_freq_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct devfreq *df = kgsl_devices(dev)->df;
+	unsigned long freq;
+	int ret;
+
+	guard(mutex)(&df->lock);
+	ret = df->profile->get_cur_freq(df->dev.parent, &freq);
+	if (ret)
+		return ret;
+	return sysfs_emit(buf, "%lu\n", freq);
+}
+static DEVICE_ATTR_RO(cur_freq);
+
+/*
+ * KGSL clients round-trip whole MHz. The A540 PLL can report e.g.
+ * 515000097 Hz for 515 MHz. Voting for 515000 kHz as an upper bound
+ * would select 414 MHz. Only translate a nominal MHz value within the
+ * same kHz as an enabled OPP. Keep native devfreq and cooling votes
+ * independent of the legacy controls.
+ */
+static int kgsl_freq_vote(struct devfreq *df, unsigned long hz, bool maximum)
+{
+	struct dev_pm_opp *opp;
+	unsigned long rate = hz;
+
+	if (!hz)
+		return maximum ? PM_QOS_MAX_FREQUENCY_DEFAULT_VALUE :
+				 PM_QOS_MIN_FREQUENCY_DEFAULT_VALUE;
+
+	opp = dev_pm_opp_find_freq_ceil(df->dev.parent, &rate);
+	if (IS_ERR(opp))
+		return PTR_ERR(opp);
+	dev_pm_opp_put(opp);
+	if (rate != hz && (hz % HZ_PER_MHZ || rate - hz >= HZ_PER_KHZ))
+		return -EINVAL;
+
+	return maximum ? DIV_ROUND_UP(rate, HZ_PER_KHZ) : rate / HZ_PER_KHZ;
+}
+
+static ssize_t limit_show(struct device *dev, bool maximum, char *buf)
+{
+	struct devfreq *df = kgsl_devices(dev)->df;
+	unsigned long min, max;
+
+	guard(mutex)(&df->lock);
+	devfreq_get_freq_range(df, &min, &max);
+	return sysfs_emit(buf, "%lu\n", maximum ? max : min);
+}
+
+static ssize_t limit_store(struct device *dev, bool maximum, const char *buf, size_t count)
+{
+	struct a540_devices *d = kgsl_devices(dev);
+	unsigned long hz;
+	int ret;
+
+	ret = kstrtoul(buf, 10, &hz);
+	if (ret)
+		return ret;
+	ret = kgsl_freq_vote(d->df, hz, maximum);
+	if (ret < 0)
+		return ret;
+
+	/* PM QoS can synchronously re-enter devfreq and take df->lock. */
+	ret = dev_pm_qos_update_request(maximum ? &d->max_freq : &d->min_freq, ret);
+	if (ret < 0)
+		return ret;
+	return count;
+}
+
+static ssize_t min_freq_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return limit_show(dev, false, buf);
+}
+
+static ssize_t min_freq_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	return limit_store(dev, false, buf, count);
+}
+static DEVICE_ATTR_RW(min_freq);
+
+static ssize_t max_freq_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return limit_show(dev, true, buf);
+}
+
+static ssize_t max_freq_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	return limit_store(dev, true, buf, count);
+}
+static DEVICE_ATTR_RW(max_freq);
+
+static struct attribute *kgsl_freq_attrs[] = {
+	&dev_attr_available_frequencies.attr,
+	&dev_attr_cur_freq.attr,
+	&dev_attr_min_freq.attr,
+	&dev_attr_max_freq.attr,
+	NULL
+};
+
+static const struct attribute_group kgsl_freq_group = {
+	.name = "devfreq",
+	.attrs = kgsl_freq_attrs,
+};
+
+static int kgsl_freq_register(struct a540_devices *d, struct devfreq *df)
+{
+	struct device *dev = d->kgsl.this_device;
+	int ret;
+
+	if (!df)
+		return 0;
+
+	d->df = df;
+	d->compat = class_compat_register("kgsl");
+	if (!d->compat)
+		return -ENOMEM;
+
+	ret = dev_pm_qos_add_request(df->dev.parent, &d->min_freq, DEV_PM_QOS_MIN_FREQUENCY,
+				     PM_QOS_MIN_FREQUENCY_DEFAULT_VALUE);
+	if (ret < 0)
+		goto err_class;
+	ret = dev_pm_qos_add_request(df->dev.parent, &d->max_freq, DEV_PM_QOS_MAX_FREQUENCY,
+				     PM_QOS_MAX_FREQUENCY_DEFAULT_VALUE);
+	if (ret < 0)
+		goto err_min;
+	ret = sysfs_create_group(&dev->kobj, &kgsl_freq_group);
+	if (ret)
+		goto err_max;
+	ret = class_compat_create_link(d->compat, dev);
+	if (!ret)
+		return 0;
+
+	sysfs_remove_group(&dev->kobj, &kgsl_freq_group);
+err_max:
+	dev_pm_qos_remove_request(&d->max_freq);
+err_min:
+	dev_pm_qos_remove_request(&d->min_freq);
+err_class:
+	class_compat_unregister(d->compat);
+	d->compat = NULL;
+	return ret;
+}
+
+static void kgsl_freq_unregister(struct a540_devices *d)
+{
+	struct device *dev = d->kgsl.this_device;
+
+	if (!d->compat)
+		return;
+	class_compat_remove_link(d->compat, dev);
+	sysfs_remove_group(&dev->kobj, &kgsl_freq_group);
+	dev_pm_qos_remove_request(&d->min_freq);
+	dev_pm_qos_remove_request(&d->max_freq);
+	class_compat_unregister(d->compat);
+}
+#else
+static int kgsl_freq_register(struct a540_devices *d, struct devfreq *df)
+{
+	return 0;
+}
+
+static void kgsl_freq_unregister(struct a540_devices *d) {}
+#endif
 
 int a540_kgsl_register(struct msm_drm_private *priv)
 {
@@ -946,6 +1147,9 @@ int a540_kgsl_register(struct msm_drm_private *priv)
 		misc_deregister(&devices->ion);
 		return ret;
 	}
+	ret = kgsl_freq_register(devices, gpu->devfreq.devfreq);
+	if (ret)
+		dev_warn(devices->kgsl.this_device, "KGSL devfreq unavailable: %d\n", ret);
 	priv->kgsl = devices;
 	return 0;
 }
@@ -953,6 +1157,7 @@ int a540_kgsl_register(struct msm_drm_private *priv)
 void a540_kgsl_unregister(struct msm_drm_private *priv)
 {
 	if (priv->kgsl) {
+		kgsl_freq_unregister(priv->kgsl);
 		misc_deregister(&priv->kgsl->kgsl);
 		misc_deregister(&priv->kgsl->ion);
 		priv->kgsl = NULL;
