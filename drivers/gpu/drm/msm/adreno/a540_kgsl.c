@@ -180,7 +180,7 @@ static int kgsl_open(struct inode *inode, struct file *file)
 		goto err;
 	if (IS_ENABLED(CONFIG_DRM_MSM_A540_PRIVATE_VM) || priv->gpu->adreno_smmu.cookie) {
 		if (!ctx->a540_ttbr0 || !ctx->vm || ctx->vm == priv->gpu->vm ||
-		    priv->gpu->nr_rings != 1)
+		    ctx->vm == priv->gpu->memptrs_vm || priv->gpu->nr_rings != 1)
 			goto err;
 	} else if (!msm_context_vm(dev, ctx)) {
 		goto err;

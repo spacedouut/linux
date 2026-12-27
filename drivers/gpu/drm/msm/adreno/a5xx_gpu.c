@@ -176,12 +176,13 @@ static void a5xx_submit_preempt_end(struct msm_ringbuffer *ring)
 	OUT_RING(ring, 0x01);
 }
 
-static int a540_new_pt(struct msm_gpu *gpu, struct msm_mmu **pt, phys_addr_t *ttbr)
+static int a540_new_pt(struct msm_gpu *gpu, unsigned int nr_rings,
+		       struct msm_mmu **pt, phys_addr_t *ttbr)
 {
 	struct msm_mmu *mmu;
 	int asid, ret;
 
-	if (gpu->nr_rings != 1)
+	if (nr_rings != 1)
 		return -EOPNOTSUPP;
 
 	mmu = msm_iommu_pagetable_create(to_msm_vm(gpu->vm)->mmu, true);
@@ -205,7 +206,7 @@ static int a540_init_client_vm(struct msm_gpu *gpu, struct msm_context *ctx)
 	struct msm_mmu *pt;
 	int ret;
 
-	ret = a540_new_pt(gpu, &pt, &ctx->a540_ttbr0);
+	ret = a540_new_pt(gpu, gpu->nr_rings, &pt, &ctx->a540_ttbr0);
 	if (ret)
 		return ret;
 
@@ -220,13 +221,18 @@ static int a540_init_client_vm(struct msm_gpu *gpu, struct msm_context *ctx)
 	return 0;
 }
 
-static int a540_init_translation(struct msm_gpu *gpu)
+static int a5xx_init_memptrs_vm(struct msm_gpu *gpu, const struct msm_gpu_config *config)
 {
 	struct a5xx_gpu *a5xx = to_a5xx_gpu(to_adreno_gpu(gpu));
 	struct adreno_smmu_priv *smmu = &gpu->adreno_smmu;
 	const struct io_pgtable_cfg *cfg;
-	u32 *nop;
+	struct drm_gpuvm *vm;
+	struct msm_mmu *pt;
+	u64 start;
 	int ret;
+
+	if (!IS_ENABLED(CONFIG_DRM_MSM_A540_PRIVATE_VM) || !adreno_is_a540(to_adreno_gpu(gpu)))
+		return 0;
 
 	if (!smmu->cookie || !smmu->get_ttbr1_cfg || !smmu->set_ttbr0_cfg ||
 	    !smmu->get_fault_info)
@@ -235,16 +241,44 @@ static int a540_init_translation(struct msm_gpu *gpu)
 	cfg = smmu->get_ttbr1_cfg(smmu->cookie);
 	if (!cfg || !(cfg->quirks & IO_PGTABLE_QUIRK_ARM_TTBR1) ||
 	    cfg->ias < 32 || cfg->ias > 48 || !(cfg->pgsize_bitmap & PAGE_SIZE) ||
-	    !(gpu->rb[0]->iova & BIT_ULL(48)))
+	    config->has_lpac)
 		return -EOPNOTSUPP;
 
-	a5xx->client_va_size = BIT_ULL(cfg->ias) - SZ_16M;
-	/* The first TTBR0 becomes the SMMU driver's resume configuration. */
-	ret = a540_new_pt(gpu, &a5xx->idle_pt, &a5xx->idle_ttbr0);
+	/*
+	 * CACHE_FLUSH_TS runs without APRIV on A540. Map the ring record
+	 * only in the driver's idle TTBR0, never in the shared TTBR1. The
+	 * first TTBR0 also becomes the SMMU driver's resume configuration.
+	 * Reserve its one page outside every client VM's VA range.
+	 */
+	BUILD_BUG_ON(sizeof(struct msm_rbmemptrs) > PAGE_SIZE);
+	ret = a540_new_pt(gpu, config->nr_rings, &pt, &a5xx->idle_ttbr0);
 	if (ret)
 		return ret;
 
-	ret = a540_new_pt(gpu, &a5xx->probe_pt, &a5xx->probe_ttbr0);
+	start = BIT_ULL(cfg->ias) - PAGE_SIZE;
+	vm = msm_gem_vm_create(gpu->dev, pt, "a540-idle", start, PAGE_SIZE, true);
+	if (IS_ERR(vm)) {
+		pt->funcs->destroy(pt);
+		return PTR_ERR(vm);
+	}
+
+	a5xx->client_va_size = start - SZ_16M;
+	gpu->memptrs_vm = vm;
+	return 0;
+}
+
+static int a540_init_translation(struct msm_gpu *gpu)
+{
+	struct a5xx_gpu *a5xx = to_a5xx_gpu(to_adreno_gpu(gpu));
+	u32 *nop;
+	int ret;
+
+	if (!gpu->memptrs_vm || gpu->memptrs_vm == gpu->vm ||
+	    !(gpu->rb[0]->iova & BIT_ULL(48)) ||
+	    gpu->rb[0]->memptrs_iova != SZ_16M + a5xx->client_va_size)
+		return -EOPNOTSUPP;
+
+	ret = a540_new_pt(gpu, gpu->nr_rings, &a5xx->probe_pt, &a5xx->probe_ttbr0);
 	if (ret)
 		return ret;
 
@@ -332,7 +366,7 @@ static void a5xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 	unsigned int i, ibs = 0;
 
 	/* The common submit and recovery paths can ignore hw_init errors. */
-	if (a5xx_gpu->idle_pt && gpu->needs_hw_init)
+	if (gpu->memptrs_vm && gpu->needs_hw_init)
 		return;
 
 	adreno_check_and_reenable_stall(adreno_gpu);
@@ -347,7 +381,7 @@ static void a5xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 	if (gpu->nr_rings > 1)
 		a5xx_submit_preempt_start(a5xx_gpu, ring);
 
-	if (a5xx_gpu->idle_pt) {
+	if (gpu->memptrs_vm) {
 		struct msm_context *ctx = submit->queue->ctx;
 
 		ring->cur_ctx_seqno = 0;
@@ -393,7 +427,7 @@ static void a5xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 		a540_kgsl_timestamp(submit, true);
 
 	/* Never retire a client while its page table is still selected. */
-	if (a5xx_gpu->idle_pt)
+	if (gpu->memptrs_vm)
 		a540_switch_pt(a5xx_gpu, ring, a5xx_gpu->idle_ttbr0, 0);
 
 	/* Write the fence to the scratch register */
@@ -882,7 +916,7 @@ static int a5xx_zap_shader_init(struct msm_gpu *gpu)
 	  A5XX_RBBM_INT_0_MASK_UCHE_OOB_ACCESS | \
 	  A5XX_RBBM_INT_0_MASK_GPMU_VOLTAGE_DROOP)
 
-/* Verify both directions with empty tables before accepting any client IB. */
+/* Verify both directions before accepting any client IB. */
 static int a540_check_switch(struct msm_gpu *gpu, phys_addr_t ttbr, u32 context)
 {
 	struct adreno_smmu_priv *smmu = &gpu->adreno_smmu;
@@ -905,6 +939,30 @@ static int a540_check_switch(struct msm_gpu *gpu, phys_addr_t ttbr, u32 context)
 	    READ_ONCE(a5xx->pt_desc[2]) != context)
 		return -EIO;
 	return 0;
+}
+
+static int a540_check_idle_fence(struct msm_gpu *gpu)
+{
+	struct msm_ringbuffer *ring = gpu->rb[0];
+	u64 addr = rbmemptr(ring, bv_rptr);
+
+	/*
+	 * Exercise the ordinary timestamp path after switching back to idle.
+	 * Use the A7xx-only BV pointer slot and omit IRQ so recovery can run
+	 * this check without changing the live fence or retiring any work.
+	 */
+	WRITE_ONCE(ring->memptrs->bv_rptr, 0);
+	OUT_PKT7(ring, CP_EVENT_WRITE, 4);
+	OUT_RING(ring, CP_EVENT_WRITE_0_EVENT(CACHE_FLUSH_TS));
+	OUT_RING(ring, lower_32_bits(addr));
+	OUT_RING(ring, upper_32_bits(addr));
+	OUT_RING(ring, 1);
+	a5xx_flush(gpu, ring, true);
+	if (!a5xx_idle(gpu, ring))
+		return -ETIMEDOUT;
+
+	dma_rmb();
+	return READ_ONCE(ring->memptrs->bv_rptr) == 1 ? 0 : -EIO;
 }
 
 static int a5xx_hw_init(struct msm_gpu *gpu)
@@ -1203,7 +1261,7 @@ static int a5xx_hw_init(struct msm_gpu *gpu)
 		a5xx_flush(gpu, gpu->rb[0], true);
 		if (!a5xx_idle(gpu, gpu->rb[0]))
 			return -EINVAL;
-	} else if (ret == -ENODEV && !a5xx_gpu->idle_pt) {
+	} else if (ret == -ENODEV && !gpu->memptrs_vm) {
 		/*
 		 * This device does not use zap shader (but print a warning
 		 * just in case someone got their dt wrong.. hopefully they
@@ -1217,11 +1275,14 @@ static int a5xx_hw_init(struct msm_gpu *gpu)
 		return ret;
 	}
 
-	if (a5xx_gpu->idle_pt) {
+	if (gpu->memptrs_vm) {
 		ret = a540_check_switch(gpu, a5xx_gpu->probe_ttbr0, 1);
 		if (ret)
 			return ret;
-		return a540_check_switch(gpu, a5xx_gpu->idle_ttbr0, 0);
+		ret = a540_check_switch(gpu, a5xx_gpu->idle_ttbr0, 0);
+		if (ret)
+			return ret;
+		return a540_check_idle_fence(gpu);
 	}
 
 	/* Last step - yield the ringbuffer */
@@ -1272,8 +1333,6 @@ static void a5xx_destroy(struct msm_gpu *gpu)
 	msm_gem_kernel_put(a5xx_gpu->nop_bo, gpu->vm);
 	if (a5xx_gpu->probe_pt)
 		a5xx_gpu->probe_pt->funcs->destroy(a5xx_gpu->probe_pt);
-	if (a5xx_gpu->idle_pt)
-		a5xx_gpu->idle_pt->funcs->destroy(a5xx_gpu->idle_pt);
 
 	if (a5xx_gpu->pm4_bo) {
 		msm_gem_unpin_iova(a5xx_gpu->pm4_bo, gpu->vm);
@@ -2047,6 +2106,7 @@ const struct adreno_gpu_funcs a5xx_gpu_funcs = {
 		.gpu_state_get = a5xx_gpu_state_get,
 		.gpu_state_put = a5xx_gpu_state_put,
 		.create_vm = adreno_create_vm,
+		.init_memptrs_vm = a5xx_init_memptrs_vm,
 		.get_rptr = a5xx_get_rptr,
 	},
 	.init = a5xx_gpu_init,

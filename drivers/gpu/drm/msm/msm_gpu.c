@@ -1125,6 +1125,31 @@ msm_gpu_create_private_vm(struct msm_gpu *gpu, struct task_struct *task,
 	return vm;
 }
 
+static void *msm_gpu_new_memptrs(struct msm_gpu *gpu, const struct msm_gpu_config *config,
+				 u64 *iova)
+{
+	size_t count = config->nr_rings + config->has_lpac;
+	int ret;
+
+	if (gpu->funcs->init_memptrs_vm) {
+		ret = gpu->funcs->init_memptrs_vm(gpu, config);
+		if (ret)
+			return ERR_PTR(ret);
+	}
+
+	return msm_gem_kernel_new(gpu->dev, sizeof(struct msm_rbmemptrs) * count,
+				  check_apriv(gpu, MSM_BO_WC), gpu->memptrs_vm ?: gpu->vm,
+				  &gpu->memptrs_bo, iova);
+}
+
+static void msm_gpu_put_memptrs(struct msm_gpu *gpu)
+{
+	msm_gem_kernel_put(gpu->memptrs_bo, gpu->memptrs_vm ?: gpu->vm);
+	gpu->memptrs_bo = NULL;
+	drm_gpuvm_put(gpu->memptrs_vm);
+	gpu->memptrs_vm = NULL;
+}
+
 int msm_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 		struct msm_gpu *gpu, const struct msm_gpu_funcs *funcs,
 		const char *name, struct msm_gpu_config *config)
@@ -1233,22 +1258,17 @@ int msm_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 		goto fail;
 	}
 
-	memptrs = msm_gem_kernel_new(drm,
-		sizeof(struct msm_rbmemptrs) * (nr_rings + config->has_lpac),
-		check_apriv(gpu, MSM_BO_WC), gpu->vm, &gpu->memptrs_bo,
-		&memptrs_iova);
-
+	memptrs = msm_gpu_new_memptrs(gpu, config, &memptrs_iova);
 	if (IS_ERR(memptrs)) {
 		ret = PTR_ERR(memptrs);
-			DRM_DEV_ERROR(drm->dev, "could not allocate memptrs: %d\n", ret);
-			goto fail;
-		}
+		DRM_DEV_ERROR(drm->dev, "could not allocate memptrs: %d\n", ret);
+		goto fail;
+	}
+	msm_gem_object_set_name(gpu->memptrs_bo, "memptrs");
 
-		msm_gem_object_set_name(gpu->memptrs_bo, "memptrs");
-
-		if (nr_rings > ARRAY_SIZE(gpu->rb)) {
-			DRM_DEV_INFO_ONCE(drm->dev, "Only creating %zu ringbuffers\n",
-				ARRAY_SIZE(gpu->rb));
+	if (nr_rings > ARRAY_SIZE(gpu->rb)) {
+		DRM_DEV_INFO_ONCE(drm->dev, "Only creating %zu ringbuffers\n",
+				  ARRAY_SIZE(gpu->rb));
 		nr_rings = ARRAY_SIZE(gpu->rb);
 	}
 
@@ -1312,7 +1332,7 @@ fail:
 		gpu->lpac_rb = NULL;
 	}
 
-	msm_gem_kernel_put(gpu->memptrs_bo, gpu->vm);
+	msm_gpu_put_memptrs(gpu);
 
 	platform_set_drvdata(pdev, NULL);
 	if (gpu->lpac_pdev)
@@ -1335,7 +1355,7 @@ void msm_gpu_cleanup(struct msm_gpu *gpu)
 		msm_ringbuffer_destroy(gpu->lpac_rb);
 	gpu->lpac_rb = NULL;
 
-	msm_gem_kernel_put(gpu->memptrs_bo, gpu->vm);
+	msm_gpu_put_memptrs(gpu);
 
 	if (!IS_ERR_OR_NULL(gpu->vm)) {
 		struct msm_mmu *mmu = to_msm_vm(gpu->vm)->mmu;
