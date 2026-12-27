@@ -413,13 +413,12 @@ static int get_property(struct msm_gpu *gpu, struct msm_context *ctx,
 
 /* An ID owns one pin. INFO is a query, and queued IBs hold additional refs. */
 static int map_object(struct msm_context *ctx, struct drm_gem_object *bo,
-		      u64 flags, u32 *id, u64 *addr)
+		      u64 *flags, u32 *id, u64 *addr)
 {
 	struct a540_object *obj;
+	u32 align = BIT(FIELD_GET(KGSL_MEMALIGN_MASK, *flags));
 	int ret;
 
-	if (IS_ERR(bo))
-		return PTR_ERR(bo);
 	obj = kzalloc_obj(*obj);
 	if (!obj) {
 		drm_gem_object_put(bo);
@@ -428,14 +427,20 @@ static int map_object(struct msm_context *ctx, struct drm_gem_object *bo,
 	kref_init(&obj->ref);
 	obj->bo = bo;
 	obj->vm = ctx->vm;
-	obj->flags = flags;
-	ret = msm_gem_get_and_pin_iova_range(bo, obj->vm, &obj->addr, 0,
-			flags & KGSL_MEMFLAGS_FORCE_32BIT ? BIT_ULL(32) : U64_MAX);
+	ret = msm_gem_get_and_pin_iova_aligned(bo, obj->vm, &obj->addr, 0,
+			*flags & KGSL_MEMFLAGS_FORCE_32BIT ? BIT_ULL(32) : U64_MAX,
+			align);
 	if (ret) {
 		drm_gem_object_put(bo);
 		kfree(obj);
 		return ret;
 	}
+	/* A repeated PRIME import can reuse an existing, less aligned VA. */
+	if (!IS_ALIGNED(obj->addr, align)) {
+		*flags &= ~(u64)KGSL_MEMALIGN_MASK;
+		*flags |= FIELD_PREP(KGSL_MEMALIGN_MASK, __ffs64(obj->addr));
+	}
+	obj->flags = *flags;
 	*addr = obj->addr;
 	ret = xa_alloc(&ctx->kgsl->objects, id, obj, XA_LIMIT(1, INT_MAX), GFP_KERNEL);
 	if (ret)
@@ -469,8 +474,7 @@ static int alloc_object(struct drm_device *dev, struct msm_context *ctx,
 	bo = msm_gem_new(dev, a->size, flags);
 	if (IS_ERR(bo))
 		return PTR_ERR(bo);
-	to_msm_bo(bo)->align = BIT(align);
-	return map_object(ctx, bo, a->flags, &a->id, addr);
+	return map_object(ctx, bo, &a->flags, &a->id, addr);
 }
 
 static int import_object(struct drm_device *dev, struct msm_context *ctx,
@@ -480,6 +484,7 @@ static int import_object(struct drm_device *dev, struct msm_context *ctx,
 	struct drm_gem_object *bo;
 	struct dma_buf *buf;
 	u64 addr;
+	u32 align;
 
 	if (arg->type != KGSL_USER_MEM_TYPE_DMABUF || arg->priv_len != sizeof(desc) ||
 	    arg->flags & ~(u64)(KGSL_MEMTYPE_MASK | KGSL_MEMALIGN_MASK | KGSL_CACHEMODE_MASK))
@@ -491,7 +496,18 @@ static int import_object(struct drm_device *dev, struct msm_context *ctx,
 		return PTR_ERR(buf);
 	bo = msm_gem_prime_import(dev, buf);
 	dma_buf_put(buf);
-	return map_object(ctx, bo, arg->flags, &arg->id, &addr);
+	if (IS_ERR(bo))
+		return PTR_ERR(bo);
+
+	/* Match kgsl_ioctl_gpuobj_import() without changing a shared BO. */
+	align = min_t(u32, FIELD_GET(KGSL_MEMALIGN_MASK, arg->flags), 20);
+	if (bo->size >= SZ_1M)
+		align = ilog2(SZ_1M);
+	else if (bo->size >= SZ_64K)
+		align = ilog2(SZ_64K);
+	arg->flags &= ~(u64)KGSL_MEMALIGN_MASK;
+	arg->flags |= FIELD_PREP(KGSL_MEMALIGN_MASK, align);
+	return map_object(ctx, bo, &arg->flags, &arg->id, &addr);
 }
 
 /* Meta's grant survives the short-lived control fd used by the compositor. */
