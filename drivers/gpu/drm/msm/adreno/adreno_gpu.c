@@ -10,6 +10,8 @@
 #include <linux/interconnect.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/kernel.h>
+#include <linux/mfd/syscon.h>
+#include <linux/regmap.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/of_device.h>
 #include <linux/of_platform.h>
@@ -1120,6 +1122,59 @@ void adreno_wait_ring(struct msm_ringbuffer *ring, uint32_t ndwords)
 			ring->id);
 }
 
+/* MSM8998 TCSR GFX L1 memory accelerator, 0x01fcf004 bit 0. */
+static int a540_set_mem_acc(struct regmap *map, unsigned int sel)
+{
+	unsigned int val;
+	int ret;
+
+	ret = regmap_update_bits(map, 0xf004, BIT(0), sel);
+	if (ret)
+		return ret;
+
+	ret = regmap_read(map, 0xf004, &val);
+	if (ret)
+		return ret;
+
+	return (val & BIT(0)) == sel ? 0 : -EIO;
+}
+
+/*
+ * CPR4 selects corner 2 after raising GFX and corner 1 before lowering
+ * it. The OPP clock callback runs between the voltage and clock changes
+ * on the way up, and can switch the selector after slowing down on exit.
+ */
+static int a540_set_core_clk(struct device *dev, struct opp_table *table,
+			     struct dev_pm_opp *opp, void *data, bool down)
+{
+	struct msm_gpu *gpu = dev_to_gpu(dev);
+	struct regmap *map = to_adreno_gpu(gpu)->gfx_mem_acc;
+	unsigned long rate;
+	bool high;
+	int ret;
+
+	/* The OPP core can request a clock-only change for an empty table. */
+	if (!opp)
+		return -EINVAL;
+
+	rate = data ? *(unsigned long *)data : dev_pm_opp_get_freq(opp);
+	high = rate > 342000000;
+	if (high) {
+		ret = a540_set_mem_acc(map, 0);
+		if (ret)
+			return ret;
+	}
+
+	ret = clk_set_rate(gpu->core_clk, rate);
+	if (ret)
+		return ret;
+
+	if (clk_get_rate(gpu->core_clk) > dev_pm_opp_get_freq(opp))
+		return -ERANGE;
+
+	return high ? 0 : a540_set_mem_acc(map, BIT(0));
+}
+
 static int adreno_get_pwrlevels(struct device *dev,
 		struct msm_gpu *gpu)
 {
@@ -1248,7 +1303,30 @@ int adreno_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 		 * This can only be done before devm_pm_opp_of_add_table(), or
 		 * dev_pm_opp_set_config() will WARN_ON()
 		 */
-		if (IS_ERR(devm_clk_get(dev, "core"))) {
+		if (adreno_is_a540(adreno_gpu) &&
+		    of_property_present(dev->of_node, "qcom,gfx-mem-acc-syscon")) {
+			static const char * const names[] = { "core", NULL };
+			struct dev_pm_opp_config cfg = {
+				.clk_names = names,
+				.config_clks = a540_set_core_clk,
+			};
+
+			if (!of_property_present(dev->of_node, "vdd-supply")) {
+				ret = -EINVAL;
+				goto err_put_lpac_pdev;
+			}
+
+			adreno_gpu->gfx_mem_acc = syscon_regmap_lookup_by_phandle(
+				dev->of_node, "qcom,gfx-mem-acc-syscon");
+			if (IS_ERR(adreno_gpu->gfx_mem_acc)) {
+				ret = PTR_ERR(adreno_gpu->gfx_mem_acc);
+				goto err_put_lpac_pdev;
+			}
+
+			ret = devm_pm_opp_set_config(dev, &cfg);
+			if (ret)
+				goto err_put_lpac_pdev;
+		} else if (IS_ERR(devm_clk_get(dev, "core"))) {
 			/*
 			 * If "core" is absent, go for the legacy clock name.
 			 * If we got this far in probing, it's a given one of

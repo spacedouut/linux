@@ -101,6 +101,10 @@ properties:
   vdd-supply:
     description: Regulator supplying the GPU core voltage for the operating points.
 
+  qcom,gfx-mem-acc-syscon:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: MSM8998 TCSR block containing the GPU memory accelerator selector.
+
   zap-shader:
     type: object
     additionalProperties: false
@@ -138,6 +142,9 @@ required:
   - interrupts
 
 additionalProperties: false
+
+dependencies:
+  qcom,gfx-mem-acc-syscon: [ vdd-supply ]
 
 allOf:
   - if:

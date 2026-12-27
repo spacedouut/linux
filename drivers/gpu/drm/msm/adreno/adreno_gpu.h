@@ -203,6 +203,7 @@ static const struct adreno_reglist_pipe_list name = {		\
 
 struct adreno_gpu {
 	struct msm_gpu base;
+	struct regmap *gfx_mem_acc;
 	const struct adreno_info *info;
 	uint32_t chip_id;
 	uint16_t speedbin;
