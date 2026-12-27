@@ -52,11 +52,21 @@ static inline void update_wptr(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
 	gpu_write(gpu, REG_A5XX_CP_RB_WPTR, wptr);
 }
 
-/* Return the highest priority ringbuffer with something in it */
+/*
+ * Match the SteamOS KGSL starvation policy at preemption decisions. Ring
+ * zero always wins. Track continuous wait per GPU under preempt_start_lock.
+ */
+#define A540_STARVED_NS (50 * NSEC_PER_MSEC)
+#define A540_SLICE_NS (6 * NSEC_PER_MSEC)
+
 static struct msm_ringbuffer *get_next_ring(struct msm_gpu *gpu)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a5xx_gpu *a5xx_gpu = to_a5xx_gpu(adreno_gpu);
+	struct msm_ringbuffer *first = NULL, *starved = NULL;
+	bool fair = atomic_read(&a5xx_gpu->kgsl_clients);
+	u64 now = fair ? ktime_get_ns() : 0;
+	bool in_slice = false;
 	unsigned long flags;
 	int i;
 
@@ -70,11 +80,36 @@ static struct msm_ringbuffer *get_next_ring(struct msm_gpu *gpu)
 			empty = ring->memptrs->fence == a5xx_gpu->last_seqno[i];
 		spin_unlock_irqrestore(&ring->preempt_lock, flags);
 
-		if (!empty)
-			return ring;
+		if (!fair) {
+			if (!empty)
+				return ring;
+			continue;
+		}
+
+		if (empty || ring == a5xx_gpu->cur_ring)
+			a5xx_gpu->waiting_since[i] = 0;
+		else if (!a5xx_gpu->waiting_since[i])
+			a5xx_gpu->waiting_since[i] = now;
+
+		if (empty)
+			continue;
+		if (!first)
+			first = ring;
+		else if (!starved && a5xx_gpu->waiting_since[i] &&
+			 now - a5xx_gpu->waiting_since[i] >= A540_STARVED_NS)
+			starved = ring;
+		if (ring == a5xx_gpu->slice)
+			in_slice = now < a5xx_gpu->slice_end;
 	}
 
-	return NULL;
+	if (!first || first == gpu->rb[0])
+		return first;
+	if (in_slice)
+		return a5xx_gpu->slice;
+
+	a5xx_gpu->slice = starved;
+	a5xx_gpu->slice_end = now + A540_SLICE_NS;
+	return starved ?: first;
 }
 
 static void a5xx_preempt_timer(struct timer_list *t)
@@ -219,6 +254,9 @@ void a5xx_preempt_hw_init(struct msm_gpu *gpu)
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a5xx_gpu *a5xx_gpu = to_a5xx_gpu(adreno_gpu);
 	int i;
+
+	memset(a5xx_gpu->waiting_since, 0, sizeof(a5xx_gpu->waiting_since));
+	a5xx_gpu->slice = NULL;
 
 	/* Always come up on rb 0 */
 	a5xx_gpu->cur_ring = gpu->rb[0];

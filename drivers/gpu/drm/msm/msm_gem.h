@@ -458,6 +458,7 @@ struct msm_gem_submit {
 	struct dma_fence *user_fence;
 
 	uint32_t timestamp; /* queue timestamp */
+	struct a540_object **kgsl_objects;
 	int fence_id;       /* key into queue->fence_idr */
 	struct msm_gpu_submitqueue *queue;
 	struct pid *pid;    /* submitting process */
@@ -493,6 +494,10 @@ static inline struct msm_gem_submit *to_msm_submit(struct drm_sched_job *job)
 {
 	return container_of(job, struct msm_gem_submit, base);
 }
+
+struct msm_gem_submit *submit_create(struct drm_device *dev, struct msm_gpu *gpu,
+				     struct msm_gpu_submitqueue *queue,
+				     u32 nr_bos, u32 nr_cmds, u64 drm_client_id);
 
 void __msm_gem_submit_destroy(struct kref *kref);
 

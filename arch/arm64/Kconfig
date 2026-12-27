@@ -1898,6 +1898,15 @@ endif # COMPAT
 
 menu "ARMv8.1 architectural features"
 
+config ARM64_LSE_EMULATION
+	bool "Emulate AArch64 userspace LSE and LDAPR on Snapdragon 835"
+	depends on ARCH_QCOM && !CPU_BIG_ENDIAN
+	help
+	  Run binaries built with unconditional LSE atomics and RCpc
+	  loads on Kryo 280. Traps are expensive and do not change
+	  userspace hardware capability bits. Intended for normal memory
+	  on systems without memory tagging. If unsure, say N.
+
 config ARM64_HW_AFDBM
 	bool "Support for hardware updates of the Access and Dirty page flags"
 	default y

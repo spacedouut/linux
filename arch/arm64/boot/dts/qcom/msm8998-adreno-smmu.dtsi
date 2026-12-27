@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/* Opt in only on targets using the single-ring A540 private VM path. */
+&adreno_smmu {
+	compatible = "qcom,msm8998-smmu-v2", "qcom,adreno-smmu", "qcom,smmu-v2";
+};

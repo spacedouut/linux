@@ -21,6 +21,7 @@
 #include "msm_gem.h"
 #include "msm_gpu.h"
 #include "msm_kms.h"
+#include "adreno/a540_kgsl.h"
 
 /*
  * MSM driver version:
@@ -103,6 +104,7 @@ static int msm_drm_uninit(struct device *dev, const struct component_ops *gpu_op
 	 * shutdown will be successful.
 	 */
 	if (ddev->registered) {
+		a540_kgsl_unregister(priv);
 		drm_dev_unregister(ddev);
 		if (priv->kms)
 			msm_drm_kms_unregister(dev);
@@ -203,6 +205,10 @@ static int msm_drm_init(struct device *dev, const struct drm_driver *drv,
 
 	msm_gem_thp_init(ddev);
 
+	ret = a540_kgsl_register(priv);
+	if (ret)
+		goto err_msm_uninit;
+
 	return 0;
 
 err_msm_uninit:
@@ -268,7 +274,18 @@ struct drm_gpuvm *msm_context_vm(struct drm_device *dev, struct msm_context *ctx
 static int context_init(struct drm_device *dev, struct drm_file *file)
 {
 	static atomic_t ident = ATOMIC_INIT(0);
+	struct msm_drm_private *priv = dev->dev_private;
+	struct msm_gpu *gpu = priv->gpu;
 	struct msm_context *ctx;
+	int ret;
+
+	/* A failed firmware load must not leave an open without a private VM. */
+	if (!gpu && priv->gpu_pdev) {
+		struct msm_gpu *bound = dev_to_gpu(&priv->gpu_pdev->dev);
+
+		if (bound && bound->init_client_vm)
+			return -ENODEV;
+	}
 
 	ctx = kzalloc_obj(*ctx);
 	if (!ctx)
@@ -280,6 +297,14 @@ static int context_init(struct drm_device *dev, struct drm_file *file)
 	kref_init(&ctx->ref);
 	//TODO only skip creation for KGSL
 	//msm_submitqueue_init(dev, ctx);
+
+	if (gpu && gpu->init_client_vm) {
+		ret = gpu->init_client_vm(gpu, ctx);
+		if (ret) {
+			kfree(ctx);
+			return ret;
+		}
+	}
 
 	file->driver_priv = ctx;
 

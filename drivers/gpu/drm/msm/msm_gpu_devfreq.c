@@ -49,6 +49,8 @@ static int msm_devfreq_target(struct device *dev, unsigned long *freq,
 		mutex_lock(&df->lock);
 		gpu->funcs->gpu_set_freq(gpu, opp, df->suspended);
 		mutex_unlock(&df->lock);
+	} else if (a540_gpmu_enabled(gpu)) {
+		ret = a540_gpmu_set_rate(gpu, *freq);
 	} else {
 		ret = dev_pm_opp_set_rate(dev, *freq);
 	}

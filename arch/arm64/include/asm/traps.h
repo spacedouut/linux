@@ -12,6 +12,8 @@
 #include <asm/ptrace.h>
 #include <asm/sections.h>
 
+bool try_emulate_lse(struct pt_regs *regs, u32 insn);
+
 #ifdef CONFIG_ARMV8_DEPRECATED
 bool try_emulate_armv8_deprecated(struct pt_regs *regs, u32 insn);
 #else

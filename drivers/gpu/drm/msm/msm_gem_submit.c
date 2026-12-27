@@ -18,6 +18,7 @@
 #include "msm_gem.h"
 #include "msm_gpu_trace.h"
 #include "msm_syncobj.h"
+#include "adreno/a540_kgsl.h"
 
 /* For userspace errors, use DRM_UT_DRIVER.. so that userspace can enable
  * error msgs for debugging, but we don't spam dmesg by default
@@ -38,6 +39,11 @@ struct msm_gem_submit *submit_create(struct drm_device *dev,
 	struct msm_gem_submit *submit;
 	uint64_t sz;
 	int ret;
+
+	if (gpu->init_client_vm &&
+	    (gpu->nr_rings != 1 || queue->ring_nr || !queue->ctx->a540_ttbr0 ||
+	     !queue->ctx->vm || queue->ctx->vm == gpu->vm || !capable(CAP_SYS_RAWIO)))
+		return ERR_PTR(-EPERM);
 
 	sz = struct_size(submit, bos, nr_bos) +
 			((u64)nr_cmds * sizeof(submit->cmd[0]));
@@ -120,6 +126,7 @@ void __msm_gem_submit_destroy(struct kref *kref)
 	}
 
 	put_pid(submit->pid);
+	a540_kgsl_put_objects(submit);
 	msm_submitqueue_put(submit->queue);
 
 	for (i = 0; i < submit->nr_cmds; i++)
@@ -649,7 +656,7 @@ int msm_ioctl_gem_submit(struct drm_device *dev, void *data,
 		return UERR(EINVAL, dev, "invalid flags");
 
 	if (args->flags & MSM_SUBMIT_SUDO) {
-		if (!IS_ENABLED(CONFIG_DRM_MSM_GPU_SUDO) ||
+		if (gpu->init_client_vm || !IS_ENABLED(CONFIG_DRM_MSM_GPU_SUDO) ||
 		    !capable(CAP_SYS_RAWIO))
 			return -EINVAL;
 	}

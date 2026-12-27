@@ -232,6 +232,9 @@ struct msm_gpu {
 
 	struct drm_gpuvm *vm;
 
+	/* Optional mandatory per-open VM setup, without global fallback. */
+	int (*init_client_vm)(struct msm_gpu *gpu, struct msm_context *ctx);
+
 	/* Power Control: */
 	struct regulator *gpu_reg, *gpu_cx;
 	struct clk_bulk_data *grp_clks;
@@ -418,6 +421,10 @@ msm_gpu_sysprof_no_ifpc(struct msm_gpu *gpu)
  * struct msm_context - per-drm_file context
  */
 struct msm_context {
+	/** @kgsl: Legacy A540 client, retained until its last job retires. */
+	struct a540_kgsl *kgsl;
+	/** @a540_ttbr0: validated private table retained by the context VM */
+	phys_addr_t a540_ttbr0;
 	/** @queuelock: synchronizes access to submitqueues list */
 	rwlock_t queuelock;
 	/** @submitqueues: list of &msm_gpu_submitqueue created by userspace */
@@ -641,10 +648,12 @@ struct msm_gpu_submitqueue {
 	struct list_head fences;
 	wait_queue_head_t waitqueue;
 	u32 kgsl_flags;
+	int kgsl_faults;
+	bool kgsl_lost;
 	struct msm_gpu *gpu; // XXX
 
-	/** @_vm_bind_entity: used for @entity pointer for VM_BIND queues */
-	struct drm_sched_entity _vm_bind_entity[0];
+	/** @private_entity: dedicated entity for VM_BIND or A540 KGSL */
+	struct drm_sched_entity private_entity[];
 };
 
 struct msm_gpu_state_bo {
@@ -750,6 +759,8 @@ void msm_gpu_show_fdinfo(struct msm_gpu *gpu, struct msm_context *ctx,
 int msm_submitqueue_init(struct drm_device *drm, struct msm_context *ctx);
 struct msm_gpu_submitqueue *msm_submitqueue_get(struct msm_context *ctx,
 		u32 id);
+int msm_submitqueue_create_kgsl(struct drm_device *drm, struct msm_context *ctx,
+				u32 prio, u32 kgsl_flags, u32 *id);
 int msm_submitqueue_create(struct drm_device *drm,
 		struct msm_context *ctx,
 		u32 prio, u32 flags, u32 *id);
@@ -788,7 +799,7 @@ void msm_devfreq_idle(struct msm_gpu *gpu);
 int msm_gpu_hw_init(struct msm_gpu *gpu);
 
 void msm_gpu_retire(struct msm_gpu *gpu);
-void msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit);
+int msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit);
 
 int msm_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 		struct msm_gpu *gpu, const struct msm_gpu_funcs *funcs,

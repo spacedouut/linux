@@ -25,7 +25,21 @@ struct a5xx_gpu {
 	uint64_t gpmu_iova;
 	uint32_t gpmu_dwords;
 
+	/* Serialize GPMU startup, level changes and power collapse. */
+	struct mutex gpmu_lock;
+	bool gpmu_active;
+	bool gpmu_fault;
+
 	uint32_t lm_leakage;
+
+	/* Resume and idle always select an empty TTBR0. */
+	struct msm_mmu *probe_pt;
+	phys_addr_t probe_ttbr0;
+	struct msm_mmu *idle_pt;
+	phys_addr_t idle_ttbr0;
+	struct drm_gem_object *nop_bo;
+	u64 nop_iova;
+	u64 client_va_size;
 
 	struct msm_ringbuffer *cur_ring;
 	struct msm_ringbuffer *next_ring;
@@ -35,6 +49,13 @@ struct a5xx_gpu {
 	struct a5xx_preempt_record *preempt[MSM_GPU_MAX_RINGS];
 	uint64_t preempt_iova[MSM_GPU_MAX_RINGS];
 	uint32_t last_seqno[MSM_GPU_MAX_RINGS];
+
+	/* Only used while the A540 compatibility frontend is active. */
+	atomic_t kgsl_clients;
+	struct pid *max_priority_tid; /* protected by base.base.id_lock */
+	u64 waiting_since[MSM_GPU_MAX_RINGS];
+	struct msm_ringbuffer *slice;
+	u64 slice_end;
 
 	atomic_t preempt_state;
 	spinlock_t preempt_start_lock;
