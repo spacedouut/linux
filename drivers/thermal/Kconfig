@@ -508,6 +508,17 @@ config SPRD_THERMAL
 	  Support for the Spreadtrum thermal sensor driver in the Linux thermal
 	  framework.
 
+config MONTEREY_THERMAL
+	bool "Oculus Quest 1 cooling supervision"
+	depends on ARCH_QCOM && ARM_QCOM_CPUFREQ_OSM
+	depends on CPU_FREQ_THERMAL && SENSORS_PWM_FAN=y
+	depends on QCOM_TSENS=y && QCOM_PMI8998_BATT_INFO=y
+	help
+	  Limit CPU speed and keep the fan at full duty until thermal
+	  protection and tachometer feedback are available on Monterey.
+	  Monitor CPU, GPU, memory and battery temperature once a second.
+	  This also makes the fan speed controls read-only in hwmon.
+
 config KHADAS_MCU_FAN_THERMAL
 	tristate "Khadas MCU controller FAN cooling support"
 	depends on OF
