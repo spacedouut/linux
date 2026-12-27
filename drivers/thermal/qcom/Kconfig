@@ -18,6 +18,15 @@ config QCOM_PMI8998_BATT_INFO
 	  A device tree thermal zone is required. A missing battery or
 	  unavailable temperature sample is reported as a read error.
 
+config QCOM_PMI8998_BATT_DIAGNOSTICS
+	bool "Read-only PMI8998 fuel gauge diagnostics"
+	depends on QCOM_PMI8998_BATT_INFO && POWER_SUPPLY
+	help
+	  Expose pack temperature and monotonic state of charge through
+	  the battery power supply. Only enable for diagnostics with a
+	  firmware-initialized gauge. No profile validation, charger
+	  status or low battery policy is provided.
+
 config QCOM_SPMI_ADC_TM5
 	tristate "Qualcomm SPMI PMIC Thermal Monitor ADC5"
 	depends on OF && SPMI && IIO
