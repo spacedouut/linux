@@ -113,7 +113,7 @@ struct msm_gpu_fault_info {
 	unsigned long iova;
 	int flags;
 	const char *type;
-	const char *block;
+	char block[32];
 
 	/* Information about what we think/expect is the current SMMU state,
 	 * for example expected_ttbr0 should match smmu_info.ttbr0 which

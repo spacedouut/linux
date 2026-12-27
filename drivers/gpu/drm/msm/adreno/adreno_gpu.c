@@ -358,7 +358,8 @@ int adreno_fault_handler(struct msm_gpu *gpu, unsigned long iova, int flags,
 		fault_info.iova  = iova;
 		fault_info.flags = flags;
 		fault_info.type  = type;
-		fault_info.block = block;
+		/* A5xx formats FSYNR1 on the fault handler's stack. */
+		strscpy(fault_info.block, block);
 
 		msm_gpu_fault_crashstate_capture(gpu, &fault_info);
 
