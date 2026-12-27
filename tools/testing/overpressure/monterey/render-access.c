@@ -97,6 +97,63 @@ static void ion(void)
 	puts("ION to KGSL dma-buf import OK");
 }
 
+/* Exercise the legacy mmap ABI without submitting work or changing clocks. */
+static void check_store(int fd, uint32_t id)
+{
+	struct kgsl_shadowprop shadow = {};
+	struct kgsl_device_getproperty prop = {
+		KGSL_PROP_DEVICE_SHADOW, &shadow, sizeof(shadow)
+	};
+	struct kgsl_devmemstore *store;
+
+	CHECK(!ioctl(fd, IOCTL_KGSL_DEVICE_GETPROPERTY, &prop));
+	CHECK(shadow.gpuaddr && shadow.size == 32768 && id < shadow.size / sizeof(*store));
+	CHECK(shadow.flags & KGSL_FLAGS_PER_CONTEXT_TIMESTAMPS);
+	CHECK(mmap(NULL, shadow.size, PROT_READ | PROT_WRITE, MAP_SHARED,
+		   fd, shadow.gpuaddr) == MAP_FAILED && errno == EINVAL);
+	CHECK(mmap(NULL, 4096, PROT_READ, MAP_SHARED,
+		   fd, shadow.gpuaddr) == MAP_FAILED && errno == EINVAL);
+	store = mmap(NULL, shadow.size, PROT_READ, MAP_SHARED, fd, shadow.gpuaddr);
+	CHECK(store != MAP_FAILED);
+	CHECK(!store[id].soptimestamp && !store[id].eoptimestamp);
+	CHECK(mprotect(store, shadow.size, PROT_READ | PROT_WRITE) == -1 && errno == EACCES);
+	CHECK(!munmap(store, shadow.size));
+	puts("KGSL read-only timestamp mapping OK");
+}
+
+#define GPU_FREQ "/sys/class/kgsl/kgsl-3d0/devfreq/"
+
+static unsigned long read_hz(const char *path)
+{
+	unsigned long value;
+	FILE *f = fopen(path, "r");
+
+	CHECK(f && fscanf(f, "%lu", &value) == 1);
+	CHECK(!fclose(f));
+	return value;
+}
+
+static void check_clocks(void)
+{
+	unsigned long min = read_hz(GPU_FREQ "min_freq");
+	unsigned long max = read_hz(GPU_FREQ "max_freq");
+	FILE *f = fopen(GPU_FREQ "available_frequencies", "r");
+	unsigned long hz, first = 0, last = 0;
+
+	CHECK(f);
+	while (fscanf(f, "%lu", &hz) == 1) {
+		CHECK(hz > last);
+		if (!first)
+			first = hz;
+		last = hz;
+	}
+	CHECK(feof(f) && !fclose(f));
+	CHECK(first && first <= min && min <= max && max <= last);
+	CHECK(access(GPU_FREQ "min_freq", W_OK) == -1 && errno == EACCES);
+	CHECK(access(GPU_FREQ "max_freq", W_OK) == -1 && errno == EACCES);
+	printf("KGSL devfreq %lu-%lu Hz, render group read-only\n", min, max);
+}
+
 static void kgsl(void)
 {
 	struct kgsl_devinfo dev = {};
@@ -114,6 +171,8 @@ static void kgsl(void)
 	CHECK(fd >= 0);
 	CHECK(!ioctl(fd, IOCTL_KGSL_DEVICE_GETPROPERTY, &prop) && dev.mmu_enabled);
 	CHECK(!ioctl(fd, IOCTL_KGSL_DRAWCTXT_CREATE, &q) && q.drawctxt_id);
+	check_store(fd, q.drawctxt_id);
+	check_clocks();
 	CHECK(!ioctl(fd, IOCTL_KGSL_GPUOBJ_ALLOC, &a) && a.id);
 	check_page(fd, (off_t)a.id * 4096);
 	cmd.context_id = q.drawctxt_id;
