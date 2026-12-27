@@ -494,25 +494,39 @@ static int collect(struct session *s)
 /* Check consumer counts. An inactive regulator may retain its nominal load. */
 static int idle(bool clocks)
 {
-	static const char * const patterns[] = {
-		"mclk%d_clk_src", "camss_mclk%d_clk",
-		"camera-power-%d-cam_vio", "camera-power-%d-cam_vana", "camera-power-%d-cam_vdig",
+	static const struct {
+		const char *pattern;
+		int count;
+	} gates[] = {
+		{ "mclk%d_clk_src", CAMERAS },
+		{ "camss_mclk%d_clk", CAMERAS },
+		{ "camss_csiphy%d_clk", 3 },
+		{ "camss_csi%dphytimer_clk", 3 },
+	}, supplies[] = {
+		{ "camera-power-%d-cam_vio", CAMERAS },
+		{ "camera-power-%d-cam_vana", CAMERAS },
+		{ "camera-power-%d-cam_vdig", CAMERAS },
 	};
+	typeof(gates[0]) *patterns = clocks ? gates : supplies;
+	size_t groups = clocks ? sizeof(gates) / sizeof(*gates) :
+				 sizeof(supplies) / sizeof(*supplies);
 	FILE *f = fopen(clocks ? "/sys/kernel/debug/clk/clk_summary" :
 			"/sys/kernel/debug/regulator/regulator_summary", "r");
 	char line[512], name[80], wanted[80];
-	unsigned int found = 0, first = clocks ? 0 : 2, end = clocks ? 2 : 5;
+	unsigned int found = 0, expected = 0;
 
 	if (!f)
 		return -1;
+	for (size_t j = 0; j < groups; j++)
+		expected |= ((1U << patterns[j].count) - 1) << (j * CAMERAS);
 	while (fgets(line, sizeof(line), f)) {
 		int enabled, prepared;
 
 		if (sscanf(line, "%79s", name) != 1)
 			continue;
-		for (unsigned int j = first; j < end; j++) {
-			for (int c = 0; c < CAMERAS; c++) {
-				snprintf(wanted, sizeof(wanted), patterns[j], c);
+		for (size_t j = 0; j < groups; j++) {
+			for (int c = 0; c < patterns[j].count; c++) {
+				snprintf(wanted, sizeof(wanted), patterns[j].pattern, c);
 				if (strcmp(name, wanted))
 					continue;
 				if (sscanf(line, "%*s %d", &enabled) != 1 || enabled ||
@@ -521,12 +535,12 @@ static int idle(bool clocks)
 					fclose(f);
 					return -1;
 				}
-				found |= 1U << ((j - first) * CAMERAS + c);
+				found |= 1U << (j * CAMERAS + c);
 			}
 		}
 	}
 	fclose(f);
-	return found == (1U << ((end - first) * CAMERAS)) - 1 ? 0 : -1;
+	return found == expected ? 0 : -1;
 }
 
 /* Check only records since this cycle began. Do not echo the kernel log. */
