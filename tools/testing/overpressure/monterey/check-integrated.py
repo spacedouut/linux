@@ -58,6 +58,8 @@ def check_config(fragment, resolved, venus=False):
         QCOM_Q6V5_PAS QCOM_Q6V5_MSS ATH10K_SNOC BT_HCIUART_QCA BT_HCIUART_SERDEV
         SYNCBOSS HIGH_RES_TIMERS IOMMU_DEFAULT_DMA_STRICT ARM_SMMU_DISABLE_BYPASS_BY_DEFAULT
         CFG80211_REQUIRE_SIGNED_REGDB
+        INPUT_EVDEV INPUT_UINPUT KEYBOARD_GPIO INPUT_PM8941_PWRKEY
+        BT_HIDP UHID HIDRAW HID_APPLE HID_MICROSOFT HID_PLAYSTATION PLAYSTATION_FF
         MONTEREY_THERMAL QCOM_PMI8998_BATT_INFO QCOM_SPMI_ADC5 SENSORS_PWM_FAN
     """
     if venus:
@@ -66,7 +68,7 @@ def check_config(fragment, resolved, venus=False):
     expected.update(NR_CPUS="8", ANDROID_BINDER_DEVICES='"binder,hwbinder,vndbinder"',
                     CHARGER_QCOM_SMB2="n", MONTEREY_CHARGE_POLICY="n",
                     FRAMEBUFFER_CONSOLE="n", DRM_FBDEV_EMULATION="n")
-    require(actual.get("BT_HCIUART") in ("m", "y"), "missing Bluetooth UART driver")
+    expected["BT_HCIUART"] = "m"  # Stage firmware before loading hci_uart.ko.
     errors = [f"CONFIG_{k} wants {v}, got {actual.get(k, 'unset')}"
               for k, v in expected.items() if actual.get(k, "n") != v]
     require(not errors, "\n".join(errors))

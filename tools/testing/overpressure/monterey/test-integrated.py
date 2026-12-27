@@ -41,6 +41,8 @@ class Fixtures(unittest.TestCase):
         for key, bad in (("SCSI_UFS_QCOM", "m"), ("USB_CONFIGFS_NCM", "n"),
                          ("ANDROID_BINDER_DEVICES", '"binder"'), ("CPUSETS_V1", "n"),
                          ("SECURITY_SELINUX", "n"), ("HIGH_RES_TIMERS", "n"),
+                         ("BT_HCIUART", "y"), ("UHID", "n"), ("INPUT_EVDEV", "n"),
+                         ("HID_APPLE", "n"), ("HID_MICROSOFT", "n"), ("PLAYSTATION_FF", "n"),
                          ("DRM_MSM_A540_PRIVATE_VM", "n"), ("SYNCBOSS", "n")):
             with self.subTest(symbol=key):
                 prefix = "CONFIG_" + key + "="
