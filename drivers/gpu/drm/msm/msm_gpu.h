@@ -649,6 +649,7 @@ struct msm_gpu_submitqueue {
 	wait_queue_head_t waitqueue;
 	u32 kgsl_flags;
 	int kgsl_faults;
+	bool kgsl_lost;
 	struct msm_gpu *gpu; // XXX
 
 	/** @private_entity: dedicated entity for VM_BIND or A540 KGSL */
@@ -798,7 +799,7 @@ void msm_devfreq_idle(struct msm_gpu *gpu);
 int msm_gpu_hw_init(struct msm_gpu *gpu);
 
 void msm_gpu_retire(struct msm_gpu *gpu);
-void msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit);
+int msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit);
 
 int msm_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 		struct msm_gpu *gpu, const struct msm_gpu_funcs *funcs,

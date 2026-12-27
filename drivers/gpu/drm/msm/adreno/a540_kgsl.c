@@ -516,7 +516,10 @@ static struct dma_fence *timestamp_fence(struct msm_context *ctx, u32 id, u32 ts
 	f->timestamp = ts;
 	dma_fence_init(&f->base, &timestamp_ops, &f->lock, dma_fence_context_alloc(1), ts);
 	spin_lock_irqsave(&q->fence_lock, flags);
-	if (fence_after(ts, q->timestamp_retired)) {
+	if (q->kgsl_lost) {
+		dma_fence_set_error(&f->base, -EIO);
+		dma_fence_signal(&f->base);
+	} else if (fence_after(ts, q->timestamp_retired)) {
 		dma_fence_get(&f->base);
 		list_add_tail(&f->node, &q->fences);
 	} else {
@@ -656,6 +659,10 @@ static int submit_command(struct drm_file *client, struct kgsl_gpu_command *cmd)
 	q = msm_submitqueue_get(ctx, cmd->context_id);
 	if (!q)
 		return -EINVAL;
+	if (READ_ONCE(q->kgsl_lost)) {
+		msm_submitqueue_put(q);
+		return -EIO;
+	}
 	submit = submit_create(client->minor->dev, q->gpu, q, 0, cmd->numcmds, client->client_id);
 	if (IS_ERR(submit)) {
 		msm_submitqueue_put(q);
@@ -749,8 +756,11 @@ static int wait_timestamp(struct msm_context *ctx, struct kgsl_device_waittimest
 	if (!q)
 		return -EINVAL;
 	ret = wait_event_interruptible_timeout(q->waitqueue,
+			READ_ONCE(q->kgsl_lost) ||
 			!fence_before(READ_ONCE(q->timestamp_retired), w->timestamp),
 			msecs_to_jiffies(w->timeout));
+	if (READ_ONCE(q->kgsl_lost))
+		ret = -EIO;
 	msm_submitqueue_put(q);
 	return ret > 0 ? 0 : ret ?: -ETIMEDOUT;
 }

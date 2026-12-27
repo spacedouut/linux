@@ -737,7 +737,12 @@ void adreno_recover(struct msm_gpu *gpu)
 
 	msm_perfcntr_suspend(gpu);
 	gpu->funcs->pm_suspend(gpu);
-	gpu->funcs->pm_resume(gpu);
+	ret = gpu->funcs->pm_resume(gpu);
+	if (ret && (gpu->init_client_vm || a540_gpmu_enabled(gpu))) {
+		gpu->needs_hw_init = true;
+		DRM_DEV_ERROR(dev->dev, "A540 recovery resume failed: %d\n", ret);
+		return;
+	}
 	msm_perfcntr_resume(gpu);
 
 	ret = msm_gpu_hw_init(gpu);
