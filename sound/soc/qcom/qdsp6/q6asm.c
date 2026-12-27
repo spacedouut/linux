@@ -12,6 +12,7 @@
 #include <linux/of_platform.h>
 #include <linux/spinlock.h>
 #include <linux/kref.h>
+#include <linux/completion.h>
 #include <linux/of.h>
 #include <uapi/sound/asound.h>
 #include <uapi/sound/compress_params.h>
@@ -270,6 +271,7 @@ struct audio_client {
 	struct mutex cmd_lock;
 	spinlock_t lock;
 	struct kref refcount;
+	struct completion released;
 	/* idx:1 out port, 0: in port */
 	struct audio_port_data port[2];
 	wait_queue_head_t cmd_wait;
@@ -540,28 +542,29 @@ EXPORT_SYMBOL_GPL(q6asm_map_memory_regions);
 
 static void q6asm_audio_client_release(struct kref *ref)
 {
-	struct audio_client *ac;
-	struct q6asm *a;
-	unsigned long flags;
+	struct audio_client *ac = container_of(ref, struct audio_client, refcount);
 
-	ac = container_of(ref, struct audio_client, refcount);
-	a = ac->q6asm;
-
-	spin_lock_irqsave(&a->slock, flags);
-	a->session[ac->session] = NULL;
-	spin_unlock_irqrestore(&a->slock, flags);
-
-	kfree(ac);
+	complete(&ac->released);
 }
 
 /**
- * q6asm_audio_client_free() - Freee allocated audio client
+ * q6asm_audio_client_free() - Detach a client and wait for APR callbacks
  *
  * @ac: audio client to free
+ *
+ * The caller owns the callback data and can free it as soon as we return.
+ * Must be called in process context, outside the APR receive worker.
  */
 void q6asm_audio_client_free(struct audio_client *ac)
 {
+	struct q6asm *a = ac->q6asm;
+
+	scoped_guard(spinlock_irqsave, &a->slock)
+		a->session[ac->session] = NULL;
+
 	kref_put(&ac->refcount, q6asm_audio_client_release);
+	wait_for_completion(&ac->released);
+	kfree(ac);
 }
 EXPORT_SYMBOL_GPL(q6asm_audio_client_free);
 
@@ -859,6 +862,7 @@ struct audio_client *q6asm_audio_client_alloc(struct device *dev, q6asm_cb cb,
 	ac->perf_mode = perf_mode;
 	ac->adev = a->adev;
 	kref_init(&ac->refcount);
+	init_completion(&ac->released);
 
 	init_waitqueue_head(&ac->cmd_wait);
 	mutex_init(&ac->cmd_lock);
