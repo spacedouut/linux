@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/ {
+	aliases {
+		video32 = &{/soc@0/video-codec@cc00000/video-decoder};
+		video33 = &{/soc@0/video-codec@cc00000/video-encoder};
+	};
+};
+
+&venus {
+	firmware-name = "qcom/monterey/venus.mdt";
+	status = "okay";
+};

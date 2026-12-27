@@ -32,8 +32,12 @@ class Fixtures(unittest.TestCase):
 
     def test_config(self):
         check = board["check_config"]
-        check(args.fragment, args.config)
+        check(args.fragment, args.config, args.venus)
         original = args.config.read_text()
+        if args.venus:
+            bad = original.replace("CONFIG_VIDEO_QCOM_VENUS=y", "CONFIG_VIDEO_QCOM_VENUS=m")
+            with self.assertRaisesRegex(ValueError, "VIDEO_QCOM_VENUS"):
+                check(args.fragment, self.put("modular.config", bad.encode()), True)
         for key, bad in (("SCSI_UFS_QCOM", "m"), ("USB_CONFIGFS_NCM", "n"),
                          ("ANDROID_BINDER_DEVICES", '"binder"'), ("CPUSETS_V1", "n"),
                          ("SECURITY_SELINUX", "n"), ("HIGH_RES_TIMERS", "n"),
@@ -56,7 +60,28 @@ class Fixtures(unittest.TestCase):
         original = args.dtb.read_bytes()
         meta = libfdt.Fdt(args.reference.read_bytes())
         check = board["check_dt"]
-        check(libfdt.Fdt(original), meta, Parser, args.usb3)
+        check(libfdt.Fdt(original), meta, Parser, args.usb3, venus=args.venus)
+        if args.venus:
+            with self.assertRaisesRegex(ValueError, "unexpected active"):
+                check(libfdt.Fdt(original), meta, Parser, args.usb3)
+            video = "/soc@0/video-codec@cc00000"
+            tree = libfdt.Fdt(original)
+            tree.resize(len(original) + 128)
+            firmware = tree.add_subnode(tree.path_offset(video), "video-firmware")
+            tree.setprop(firmware, "status", b"disabled\0")
+            with self.assertRaisesRegex(ValueError, "secure firmware"):
+                check(tree, meta, Parser, args.usb3, venus=True)
+            tree = libfdt.Fdt(original)
+            decoder = tree.path_offset(video + "/video-decoder")
+            for node, prop, bad in (
+                    (video, "firmware-name", b"venus.mbn\0"),
+                    (video, "power-domains", bytes(tree.getprop(decoder, "power-domains"))),
+                    (video, "iommus", bytes(8)),
+                    ("/aliases", "video32", (video + "/video-encoder\0").encode())):
+                tree = libfdt.Fdt(original)
+                tree.setprop(tree.path_offset(node), prop, bad)
+                with self.assertRaises((ValueError, libfdt.FdtException)):
+                    check(tree, meta, Parser, args.usb3, venus=True)
         soc = "/soc@0/"
         fdt = libfdt.Fdt(original)
         tlmm = fdt.get_phandle(fdt.path_offset(soc + "pinctrl@3400000"))
@@ -81,7 +106,7 @@ class Fixtures(unittest.TestCase):
                 tree.resize(len(original) + 128)
                 tree.setprop(tree.path_offset(node), prop, bad)
                 with self.assertRaisesRegex(ValueError, error):
-                    check(tree, meta, Parser, args.usb3)
+                    check(tree, meta, Parser, args.usb3, venus=args.venus)
 
     def firmware(self):
         for name in fw["REQUIRED"]:
@@ -121,6 +146,23 @@ class Fixtures(unittest.TestCase):
         (root / "adsp.b02").unlink()
         with self.assertRaisesRegex(ValueError, "missing"):
             check(root, None)
+
+    def test_venus_firmware(self):
+        root = self.firmware()
+        check = fw["check"]
+        with self.assertRaisesRegex(ValueError, "venus.mdt"):
+            check(root, None, venus=True)
+        image = root / "qcom/monterey/venus.mdt"
+        data = bytearray((root / "adsp.mdt").read_bytes())
+        image.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "venus.b02"):
+            check(root, None, venus=True)
+        image.with_suffix(".b02").write_bytes(b"test")
+        check(root, None, venus=True)
+        struct.pack_into("<I", data, 136, 0x500001)
+        image.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "reserved memory"):
+            check(root, None, venus=True)
 
     def test_deferred_radio(self):
         root = self.firmware()
@@ -201,6 +243,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("config", "fragment", "dtb", "reference"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--venus", action="store_true")
     parser.add_argument("--usb3", action="store_true")
     args = parser.parse_args()
     unittest.main(argv=[__file__], verbosity=2)
