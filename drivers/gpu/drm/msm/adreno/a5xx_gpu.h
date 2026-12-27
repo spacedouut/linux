@@ -32,13 +32,16 @@ struct a5xx_gpu {
 
 	uint32_t lm_leakage;
 
-	/* Resume and idle always select an empty TTBR0. */
+	/* The probe TTBR0 is empty. The idle TTBR0 belongs to memptrs_vm. */
 	struct msm_mmu *probe_pt;
 	phys_addr_t probe_ttbr0;
-	struct msm_mmu *idle_pt;
 	phys_addr_t idle_ttbr0;
 	struct drm_gem_object *nop_bo;
 	u64 nop_iova;
+	/* A540 single-ring page table record, written with CP_CNTL.APRIV. */
+	struct drm_gem_object *pt_desc_bo;
+	u32 *pt_desc;
+	u64 pt_desc_iova;
 	u64 client_va_size;
 
 	struct msm_ringbuffer *cur_ring;

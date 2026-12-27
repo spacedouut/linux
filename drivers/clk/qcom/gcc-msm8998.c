@@ -2871,6 +2871,8 @@ static struct clk_branch gcc_pcie_clkref_clk = {
 
 static struct clk_branch gcc_rx1_usb2_clkref_clk = {
 	.halt_reg = 0x88014,
+	/* As on SDM660, dropping our RX1 vote need not stop CLKREF. */
+	.halt_check = BRANCH_HALT_VOTED,
 	.clkr = {
 		.enable_reg = 0x88014,
 		.enable_mask = BIT(0),

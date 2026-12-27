@@ -22,6 +22,7 @@ static int msm_devfreq_target(struct device *dev, unsigned long *freq,
 {
 	struct msm_gpu *gpu = dev_to_gpu(dev);
 	struct msm_gpu_devfreq *df = &gpu->devfreq;
+	bool kgsl = IS_ENABLED(CONFIG_DRM_MSM_A540_KGSL) && adreno_is_a540(to_adreno_gpu(gpu));
 	struct dev_pm_opp *opp;
 	int ret = 0;
 
@@ -32,6 +33,23 @@ static int msm_devfreq_target(struct device *dev, unsigned long *freq,
 	opp = devfreq_recommended_opp(dev, freq, flags);
 	if (IS_ERR(opp))
 		return PTR_ERR(opp);
+
+	/*
+	 * A ceiling rounded up to kHz can fall just above an exact OPP.
+	 * A governor request in that gap, or a saved idle target, must
+	 * not round up again to the next performance level.
+	 */
+	if (kgsl) {
+		s32 max_khz = dev_pm_qos_read_value(dev, DEV_PM_QOS_MAX_FREQUENCY);
+
+		if (max_khz >= 0 && max_khz < DIV_ROUND_UP(*freq, HZ_PER_KHZ)) {
+			dev_pm_opp_put(opp);
+			*freq = max_khz * HZ_PER_KHZ;
+			opp = devfreq_recommended_opp(dev, freq, DEVFREQ_FLAG_LEAST_UPPER_BOUND);
+			if (IS_ERR(opp))
+				return PTR_ERR(opp);
+		}
+	}
 
 	trace_msm_gpu_freq_change(dev_pm_opp_get_freq(opp));
 
@@ -49,8 +67,16 @@ static int msm_devfreq_target(struct device *dev, unsigned long *freq,
 		mutex_lock(&df->lock);
 		gpu->funcs->gpu_set_freq(gpu, opp, df->suspended);
 		mutex_unlock(&df->lock);
-	} else if (a540_gpmu_enabled(gpu)) {
-		ret = a540_gpmu_set_rate(gpu, *freq);
+	} else if (kgsl || a540_gpmu_enabled(gpu)) {
+		guard(mutex)(&df->lock);
+
+		/* A QoS write can precede first open or arrive after collapse. */
+		if (df->suspended)
+			df->idle_freq = *freq;
+		else if (a540_gpmu_enabled(gpu))
+			ret = a540_gpmu_set_rate(gpu, *freq);
+		else
+			ret = dev_pm_opp_set_rate(dev, *freq);
 	} else {
 		ret = dev_pm_opp_set_rate(dev, *freq);
 	}
@@ -94,7 +120,9 @@ static int msm_devfreq_get_dev_status(struct device *dev,
 	status->total_time = ktime_us_delta(time, df->time);
 	df->time = time;
 
-	if (df->suspended) {
+	/* Back-to-back KGSL limit updates can sample in the same microsecond. */
+	if (df->suspended || (!status->total_time && IS_ENABLED(CONFIG_DRM_MSM_A540_KGSL) &&
+			      adreno_is_a540(to_adreno_gpu(gpu)))) {
 		mutex_unlock(&df->lock);
 		status->busy_time = 0;
 		return 0;
