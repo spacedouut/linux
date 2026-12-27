@@ -152,6 +152,7 @@ struct camss_video_ops {
 };
 
 struct camss_video {
+	bool ispif_idle;
 	struct camss *camss;
 	struct vb2_queue vb2_q;
 	struct video_device vdev;

@@ -1280,6 +1280,62 @@ static bool csiphy_is_gen2(u32 version)
 	return ret;
 }
 
+/*
+ * MSM8998 v2 D-PHY 5.01. Data lanes use even banks. In combo mode
+ * bank 6 becomes a second clock and bank 4 belongs to that clock.
+ * Both inputs share a reset and are configured on the first STREAMON.
+ */
+static void csiphy_config_5_01(struct csiphy_device *phy, u8 settle)
+{
+	struct csiphy_lanes_cfg *lanes = &phy->cfg.csi2->lane_cfg;
+	void __iomem *base = phy->base;
+	unsigned int clocks = BIT(7);
+	unsigned int active = 0;
+	unsigned int n;
+
+	for (n = 0; n < lanes->num_data; n++)
+		active |= BIT(lanes->data[n].pos * 2);
+	if (phy->combo_mode) {
+		lanes = &phy->cfg2.csi2->lane_cfg;
+		clocks |= BIT(6);
+		for (n = 0; n < lanes->num_data; n++)
+			active |= BIT(lanes->data[n].pos * 2);
+	}
+
+	active |= clocks;
+	writel_relaxed(active, base + 0x814);
+	writel_relaxed(1, base + 0x818);
+	writel_relaxed(2, base + 0x81c);
+	for (n = 0; n < 8; n++) {
+		void __iomem *bank = base + n * 0x100;
+		bool clock = clocks & BIT(n);
+
+		if (!(active & BIT(n)))
+			continue;
+
+		writel_relaxed(clock ? 0x80 : 0x91, bank);
+		writel_relaxed(0x0c, bank + 0x04);
+		writel_relaxed(settle, bank + 0x08);
+		if (clock)
+			writel_relaxed(0xa5, bank + 0x0c);
+		writel_relaxed(0x52, bank + 0x10);
+		writel_relaxed(0x60, bank + 0x14);
+		writel_relaxed(0x0a, bank + 0x1c);
+		if (!phy->combo_mode)
+			writel_relaxed(4, bank + 0x24);
+		writel_relaxed(1, bank + 0x2c);
+		writel_relaxed(0x0f, bank + 0x34);
+		writel_relaxed(clock ? 0x1f : 0xfe, bank + 0x38);
+		writel_relaxed(0xb8, bank + 0x3c);
+	}
+
+	writel_relaxed(4, base + 0x728);
+	if (phy->combo_mode) {
+		writel_relaxed(0x0a, base + 0x428);
+		writel_relaxed(0x0e, base + 0x628);
+	}
+}
+
 static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 				struct csiphy_config *cfg,
 				s64 link_freq, u8 lane_mask)
@@ -1294,6 +1350,12 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 
 	writel_relaxed(0, csiphy->base + CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 33));
 	writel_relaxed(0, csiphy->base + CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 34));
+
+	if (csiphy->camss->res->version == CAMSS_8998) {
+		/* v5.01 subtracts five timer cycles from T_HS_SETTLE. */
+		csiphy_config_5_01(csiphy, settle_cnt + 1);
+		goto disable_irqs;
+	}
 
 	val = CSIPHY_3PH_CMN_CSI_COMMON_CTRL5_CLK_ENABLE;
 	for (i = 0; i < c->num_data; i++)
@@ -1322,6 +1384,7 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 	else
 		csiphy_gen1_config_lanes(csiphy, cfg, settle_cnt);
 
+disable_irqs:
 	/* IRQ_MASK registers - disable all interrupts */
 	for (i = 11; i < 22; i++) {
 		writel_relaxed(0, csiphy->base +

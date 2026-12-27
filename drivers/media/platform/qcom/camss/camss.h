@@ -86,6 +86,7 @@ enum camss_version {
 	CAMSS_8x39,
 	CAMSS_8x53,
 	CAMSS_8x96,
+	CAMSS_8998,
 	CAMSS_8250,
 	CAMSS_8280XP,
 	CAMSS_8300,
@@ -122,6 +123,7 @@ struct camss_resources {
 };
 
 struct camss {
+	struct mutex stream_lock;
 	struct v4l2_device v4l2_dev;
 	struct v4l2_async_notifier notifier;
 	struct media_device media_dev;
