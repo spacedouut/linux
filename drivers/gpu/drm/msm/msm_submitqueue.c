@@ -6,6 +6,7 @@
 #include <linux/uaccess.h>
 
 #include "msm_gpu.h"
+#include "adreno/a540_kgsl.h"
 
 int msm_context_set_sysprof(struct msm_context *ctx, struct msm_gpu *gpu, int sysprof)
 {
@@ -63,6 +64,7 @@ void __msm_context_destroy(struct kref *kref)
 		kfree(ctx->entities[i]);
 	}
 
+	a540_kgsl_close(ctx);
 	drm_gpuvm_put(ctx->vm);
 	kfree(ctx->comm);
 	kfree(ctx->cmdline);
@@ -102,13 +104,13 @@ void msm_submitqueue_retire_timestamp(struct msm_gpu_submitqueue *queue, u32 tim
 
 	spin_lock_irqsave(&queue->fence_lock, flags);
 	list_for_each_entry_safe(fence, tmp, &queue->fences, node) {
-		if (timestamp < fence->timestamp)
+		if (fence_before(timestamp, fence->timestamp))
 			continue;
+		list_del(&fence->node);
 		dma_fence_signal(&fence->base);
 		dma_fence_put(&fence->base);
-		list_del(&fence->node);
 	}
-	WARN_ON(timestamp < queue->timestamp_retired);
+	WARN_ON(fence_before(timestamp, queue->timestamp_retired));
 	queue->timestamp_retired = timestamp;
 	spin_unlock_irqrestore(&queue->fence_lock, flags);
 
@@ -306,10 +308,15 @@ int msm_submitqueue_create(struct drm_device *drm, struct msm_context *ctx,
 	queue->gpu = gpu;
 	spin_lock(&gpu->id_lock);
 	for (i = 0; i < ARRAY_SIZE(gpu->id_map); i++) {
-		if (gpu->id_map[i] == ~0ull)
+		u64 used = gpu->id_map[i];
+
+		/* Slot zero is the global timestamp in the KGSL memstore. */
+		if (ctx->kgsl && !i)
+			used |= BIT_ULL(63);
+		if (used == ~0ull)
 			continue;
 
-		queue->id = __builtin_clzll(~gpu->id_map[i]);
+		queue->id = __builtin_clzll(~used);
 		gpu->id_map[i] |= 1ull << (~queue->id & 63);
 		queue->id += i*64;
 		break;
@@ -319,11 +326,15 @@ int msm_submitqueue_create(struct drm_device *drm, struct msm_context *ctx,
 
 	if (queue->id == -1) {
 		write_unlock(&ctx->queuelock);
+		msm_context_put(queue->ctx);
 		kfree(queue);
 		return -ENOMEM;
 	}
 
-	a7xx_reset_memstore(gpu, queue->id);
+	if (ctx->kgsl)
+		a540_kgsl_reset(ctx, queue->id);
+	else
+		a7xx_reset_memstore(gpu, queue->id);
 
 	if (id)
 		*id = queue->id;

@@ -12,6 +12,7 @@
 #include "msm_gem.h"
 #include "msm_mmu.h"
 #include "a5xx_gpu.h"
+#include "a540_kgsl.h"
 
 extern bool hang_debug;
 static void a5xx_dump(struct msm_gpu *gpu);
@@ -194,6 +195,9 @@ static void a5xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 	if (gpu->nr_rings > 1)
 		a5xx_submit_preempt_start(a5xx_gpu, ring);
 
+	if (submit->queue->ctx->kgsl)
+		a540_kgsl_timestamp(submit, false);
+
 	/* Submit the commands */
 	for (i = 0; i < submit->nr_cmds; i++) {
 		switch (submit->cmd[i].type) {
@@ -225,6 +229,9 @@ static void a5xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 
 	if (gpu->nr_rings > 1)
 		a5xx_submit_preempt_end(ring);
+
+	if (submit->queue->ctx->kgsl)
+		a540_kgsl_timestamp(submit, true);
 
 	/* Write the fence to the scratch register */
 	OUT_PKT4(ring, REG_A5XX_CP_SCRATCH_REG(2), 1);

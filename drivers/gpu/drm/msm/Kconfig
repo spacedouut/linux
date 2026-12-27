@@ -32,6 +32,15 @@ config DRM_MSM
 	help
 	  DRM/KMS driver for MSM/snapdragon.
 
+config DRM_MSM_A540_KGSL
+	bool "Adreno 540 KGSL compatibility for bring-up"
+	depends on DRM_MSM=y && ARM64 && ARM64_4K_PAGES
+	help
+	  Expose the native 64-bit KGSL command interface on Adreno 540.
+	  The device uses the MSM scheduler, GEM buffers and sync files.
+	  The A5xx backend uses a shared GPU address space, so access
+	  requires CAP_SYS_RAWIO. Leave disabled for general use.
+
 config DRM_MSM_GPU_STATE
 	bool
 	depends on DRM_MSM && (DEBUG_FS || DEV_COREDUMP)

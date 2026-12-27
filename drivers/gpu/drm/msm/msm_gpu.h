@@ -418,6 +418,8 @@ msm_gpu_sysprof_no_ifpc(struct msm_gpu *gpu)
  * struct msm_context - per-drm_file context
  */
 struct msm_context {
+	/** @kgsl: Legacy A540 client, retained until its last job retires. */
+	struct a540_kgsl *kgsl;
 	/** @queuelock: synchronizes access to submitqueues list */
 	rwlock_t queuelock;
 	/** @submitqueues: list of &msm_gpu_submitqueue created by userspace */
@@ -641,6 +643,7 @@ struct msm_gpu_submitqueue {
 	struct list_head fences;
 	wait_queue_head_t waitqueue;
 	u32 kgsl_flags;
+	int kgsl_faults;
 	struct msm_gpu *gpu; // XXX
 
 	/** @_vm_bind_entity: used for @entity pointer for VM_BIND queues */

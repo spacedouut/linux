@@ -21,6 +21,7 @@
 #include "msm_gem.h"
 #include "msm_gpu.h"
 #include "msm_kms.h"
+#include "adreno/a540_kgsl.h"
 
 /*
  * MSM driver version:
@@ -103,6 +104,7 @@ static int msm_drm_uninit(struct device *dev, const struct component_ops *gpu_op
 	 * shutdown will be successful.
 	 */
 	if (ddev->registered) {
+		a540_kgsl_unregister(priv);
 		drm_dev_unregister(ddev);
 		if (priv->kms)
 			msm_drm_kms_unregister(dev);
@@ -202,6 +204,10 @@ static int msm_drm_init(struct device *dev, const struct drm_driver *drv,
 		msm_drm_kms_post_init(dev);
 
 	msm_gem_thp_init(ddev);
+
+	ret = a540_kgsl_register(priv);
+	if (ret)
+		goto err_msm_uninit;
 
 	return 0;
 

@@ -18,6 +18,7 @@
 #include "msm_gem.h"
 #include "msm_gpu_trace.h"
 #include "msm_syncobj.h"
+#include "adreno/a540_kgsl.h"
 
 /* For userspace errors, use DRM_UT_DRIVER.. so that userspace can enable
  * error msgs for debugging, but we don't spam dmesg by default
@@ -120,6 +121,7 @@ void __msm_gem_submit_destroy(struct kref *kref)
 	}
 
 	put_pid(submit->pid);
+	a540_kgsl_put_objects(submit);
 	msm_submitqueue_put(submit->queue);
 
 	for (i = 0; i < submit->nr_cmds; i++)
