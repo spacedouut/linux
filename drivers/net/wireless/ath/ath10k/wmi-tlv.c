@@ -221,6 +221,30 @@ static void ath10k_wmi_tlv_event_vdev_delete_resp(struct ath10k *ar,
 	complete(&ar->vdev_delete_done);
 }
 
+static void ath10k_wmi_tlv_key_complete(struct ath10k *ar, struct sk_buff *skb)
+{
+	const struct wmi_tlv_vdev_install_key_complete_ev *ev;
+	const struct wmi_tlv *tlv = (const void *)skb->data;
+
+	/* WCN3990 omits HTT security indications for pairwise key removal.
+	 * Use a single completion source, even when both events arrive.
+	 */
+	if (ar->hw_rev != ATH10K_HW_WCN3990)
+		return;
+
+	if (skb->len < sizeof(*tlv) + sizeof(*ev) ||
+	    le16_to_cpu(tlv->tag) != WMI_TLV_TAG_STRUCT_VDEV_INSTALL_KEY_COMPLETE_EVENT ||
+	    le16_to_cpu(tlv->len) < sizeof(*ev) ||
+	    le16_to_cpu(tlv->len) > skb->len - sizeof(*tlv)) {
+		ath10k_warn(ar, "invalid install key completion\n");
+		return;
+	}
+
+	ev = (const void *)tlv->value;
+	ar->install_key_result = ev->status ? -EIO : 0;
+	complete(&ar->install_key_done);
+}
+
 static int ath10k_wmi_tlv_parse_peer_stats_info(struct ath10k *ar, u16 tag, u16 len,
 						const void *ptr, void *data)
 {
@@ -756,6 +780,7 @@ static void ath10k_wmi_tlv_op_rx(struct ath10k *ar, struct sk_buff *skb)
 		break;
 	case WMI_TLV_VDEV_INSTALL_KEY_COMPLETE_EVENTID:
 		ath10k_wmi_event_vdev_install_key_complete(ar, skb);
+		ath10k_wmi_tlv_key_complete(ar, skb);
 		break;
 	case WMI_TLV_SERVICE_READY_EVENTID:
 		ath10k_wmi_event_service_ready(ar, skb);

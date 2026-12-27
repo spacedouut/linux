@@ -1869,6 +1869,14 @@ enum wmi_tlv_vdev_subtype {
 	WMI_TLV_VDEV_SUBTYPE_MESH_11S	= 6,
 };
 
+struct wmi_tlv_vdev_install_key_complete_ev {
+	__le32 vdev_id;
+	struct wmi_mac_addr peer_macaddr;
+	__le32 key_idx;
+	__le32 key_flags;
+	__le32 status;
+} __packed;
+
 struct wmi_tlv_vdev_start_cmd {
 	__le32 vdev_id;
 	__le32 requestor_id;
