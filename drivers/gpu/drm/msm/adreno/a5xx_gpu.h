@@ -36,6 +36,13 @@ struct a5xx_gpu {
 	uint64_t preempt_iova[MSM_GPU_MAX_RINGS];
 	uint32_t last_seqno[MSM_GPU_MAX_RINGS];
 
+	/* Only used while the A540 compatibility frontend is active. */
+	atomic_t kgsl_clients;
+	struct pid *max_priority_tid; /* protected by base.base.id_lock */
+	u64 waiting_since[MSM_GPU_MAX_RINGS];
+	struct msm_ringbuffer *slice;
+	u64 slice_end;
+
 	atomic_t preempt_state;
 	spinlock_t preempt_start_lock;
 	struct timer_list preempt_timer;

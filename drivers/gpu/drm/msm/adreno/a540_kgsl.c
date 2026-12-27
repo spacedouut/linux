@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* A540 KGSL 3.14 ABI, backed by the MSM render device. */
 #include <linux/file.h>
+#include <linux/sched/mm.h>
+#include <linux/sched/signal.h>
 #include <linux/dma-buf.h>
 #include <linux/miscdevice.h>
 #include <linux/sync_file.h>
@@ -11,13 +13,19 @@
 #include <drm/drm_prime.h>
 
 #include "a540_kgsl.h"
-#include "adreno_gpu.h"
+#include "a5xx_gpu.h"
 #include "msm_gem.h"
 #include "msm_kgsl.h"
 
 #define STORE_SIZE SZ_32K
+#define A540_ALLOW_TID_MAXIMUM_PRIORITY _IOW(KGSL_IOC_TYPE, 0x57, s32)
+#define A540_PRIORITY_HIGH 4
+#define A540_PRIORITY_MED 8
 
 struct a540_kgsl {
+	struct a5xx_gpu *gpu;
+	struct pid *owner;
+	struct mm_struct *mm;
 	struct drm_gem_object *store_bo;
 	struct kgsl_devmemstore *store;
 	u64 store_iova;
@@ -99,6 +107,9 @@ void a540_kgsl_close(struct msm_context *ctx)
 		object_put(obj);
 	xa_destroy(&kgsl->objects);
 	msm_gem_kernel_put(kgsl->store_bo, ctx->vm);
+	atomic_dec(&kgsl->gpu->kgsl_clients);
+	put_pid(kgsl->owner);
+	mmdrop(kgsl->mm);
 	kfree(kgsl);
 }
 
@@ -177,11 +188,27 @@ static int kgsl_open(struct inode *inode, struct file *file)
 		goto err;
 	}
 	xa_init_flags(&kgsl->objects, XA_FLAGS_ALLOC1);
+	kgsl->owner = get_pid(task_tgid(current));
+	kgsl->mm = current->mm;
+	mmgrab(kgsl->mm);
+	kgsl->gpu = to_a5xx_gpu(to_adreno_gpu(priv->gpu));
+	atomic_inc(&kgsl->gpu->kgsl_clients);
 	ctx->kgsl = kgsl;
 	return 0;
 err:
 	drm_release(inode, file);
 	return ret;
+}
+
+/*
+ * A passed descriptor must not convey raw submission authority. Keep the
+ * open bound to the original thread group and address space across exec.
+ * This does not isolate GPU memory on the shared A5xx page table.
+ */
+static bool client_allowed(struct a540_kgsl *kgsl)
+{
+	return kgsl->owner == task_tgid(current) && kgsl->mm == current->mm &&
+		capable(CAP_SYS_RAWIO);
 }
 
 static int kgsl_map(struct file *file, struct vm_area_struct *vma)
@@ -193,6 +220,9 @@ static int kgsl_map(struct file *file, struct vm_area_struct *vma)
 	u64 addr = (u64)vma->vm_pgoff << PAGE_SHIFT;
 	int ret;
 
+	if (!client_allowed(kgsl))
+		return -EPERM;
+	vm_flags_set(vma, VM_DONTCOPY);
 	if (addr == kgsl->store_iova) {
 		if (vma->vm_flags & VM_WRITE || vma->vm_end - vma->vm_start != STORE_SIZE)
 			return -EINVAL;
@@ -411,28 +441,45 @@ static int import_object(struct drm_device *dev, struct msm_context *ctx,
 	return map_object(ctx, bo, arg->flags, &arg->id, &addr);
 }
 
+/* Meta's grant survives the short-lived control fd used by the compositor. */
+static int set_max_priority_tid(struct a5xx_gpu *gpu, s32 tid)
+{
+	struct pid *old, *pid = NULL;
+
+	if (!capable(CAP_SYS_NICE))
+		return -EPERM;
+	if (tid > 0) {
+		pid = find_get_pid(tid);
+		if (!pid)
+			return -ESRCH;
+	}
+
+	spin_lock(&gpu->base.base.id_lock);
+	old = gpu->max_priority_tid;
+	gpu->max_priority_tid = pid;
+	spin_unlock(&gpu->base.base.id_lock);
+	put_pid(old);
+	return 0;
+}
+
 static int create_context(struct drm_device *dev, struct msm_context *ctx,
 			  struct kgsl_drawctxt_create *arg)
 {
-	struct msm_drm_private *priv = dev->dev_private;
-	struct msm_gpu_submitqueue *q;
+	struct a5xx_gpu *gpu = ctx->kgsl->gpu;
 	u32 prio = FIELD_GET(KGSL_CONTEXT_PRIORITY_MASK, arg->flags);
-	int ret;
 
 	if (arg->flags & (KGSL_CONTEXT_SECURE | KGSL_CONTEXT_SPARSE | KGSL_CONTEXT_LPAC))
 		return -EOPNOTSUPP;
 	if (!prio)
-		prio = 8;
-	prio = prio * priv->gpu->nr_rings * NR_SCHED_PRIORITIES / 16;
-	ret = msm_submitqueue_create(dev, ctx, prio, 0, &arg->drawctxt_id);
-	if (ret)
-		return ret;
-	q = msm_submitqueue_get(ctx, arg->drawctxt_id);
-	if (!q)
-		return -EINVAL;
-	q->kgsl_flags = arg->flags;
-	msm_submitqueue_put(q);
-	return 0;
+		prio = A540_PRIORITY_MED;
+	spin_lock(&gpu->base.base.id_lock);
+	if (prio == A540_PRIORITY_HIGH && gpu->max_priority_tid == task_pid(current))
+		prio = 0;
+	spin_unlock(&gpu->base.base.id_lock);
+
+	arg->flags &= ~KGSL_CONTEXT_PRIORITY_MASK;
+	arg->flags |= FIELD_PREP(KGSL_CONTEXT_PRIORITY_MASK, prio);
+	return msm_submitqueue_create_kgsl(dev, ctx, prio, arg->flags, &arg->drawctxt_id);
 }
 
 static const char *fence_name(struct dma_fence *fence)
@@ -711,6 +758,7 @@ static long a540_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	void __user *ptr = (void __user *)arg;
 	struct a540_object *obj;
 	union {
+		s32 tid;
 		struct kgsl_device_getproperty prop;
 		struct kgsl_drawctxt_create create;
 		struct kgsl_drawctxt_destroy destroy;
@@ -729,6 +777,8 @@ static long a540_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	u64 addr;
 	int ret;
 
+	if (!client_allowed(ctx->kgsl))
+		return -EPERM;
 	if (drm_dev_is_unplugged(dev))
 		return -ENODEV;
 	if (_IOC_TYPE(cmd) != KGSL_IOC_TYPE || _IOC_SIZE(cmd) > sizeof(u))
@@ -738,6 +788,8 @@ static long a540_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 	/* Use the complete command word. Meta and newer KGSL reuse numbers. */
 	switch (cmd) {
+	case A540_ALLOW_TID_MAXIMUM_PRIORITY:
+		return set_max_priority_tid(ctx->kgsl->gpu, u.tid);
 	case IOCTL_KGSL_DEVICE_GETPROPERTY:
 		return get_property(priv->gpu, ctx, &u.prop);
 	case IOCTL_KGSL_DRAWCTXT_CREATE:

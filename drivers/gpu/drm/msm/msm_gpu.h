@@ -646,8 +646,8 @@ struct msm_gpu_submitqueue {
 	int kgsl_faults;
 	struct msm_gpu *gpu; // XXX
 
-	/** @_vm_bind_entity: used for @entity pointer for VM_BIND queues */
-	struct drm_sched_entity _vm_bind_entity[0];
+	/** @private_entity: dedicated entity for VM_BIND or A540 KGSL */
+	struct drm_sched_entity private_entity[];
 };
 
 struct msm_gpu_state_bo {
@@ -753,6 +753,8 @@ void msm_gpu_show_fdinfo(struct msm_gpu *gpu, struct msm_context *ctx,
 int msm_submitqueue_init(struct drm_device *drm, struct msm_context *ctx);
 struct msm_gpu_submitqueue *msm_submitqueue_get(struct msm_context *ctx,
 		u32 id);
+int msm_submitqueue_create_kgsl(struct drm_device *drm, struct msm_context *ctx,
+				u32 prio, u32 kgsl_flags, u32 *id);
 int msm_submitqueue_create(struct drm_device *drm,
 		struct msm_context *ctx,
 		u32 prio, u32 flags, u32 *id);

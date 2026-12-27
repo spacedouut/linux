@@ -1063,6 +1063,7 @@ static void a5xx_destroy(struct msm_gpu *gpu)
 	DBG("%s", gpu->name);
 
 	a5xx_preempt_fini(gpu);
+	put_pid(a5xx_gpu->max_priority_tid);
 
 	if (a5xx_gpu->pm4_bo) {
 		msm_gem_unpin_iova(a5xx_gpu->pm4_bo, gpu->vm);
