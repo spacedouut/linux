@@ -209,3 +209,49 @@ IOVA zero on stream 0x1900 during firmware startup and WLAN power-down.
 Keep translation enabled and check for faults during traffic separately.
 Verify negotiated SAE, gateway traffic, reassociation with WPA2 and
 explicit disconnect and reconnect. QEMU cannot exercise this radio.
+
+## Optional PVT and PVT B CPU scaling and fan test
+
+Use only the matching Samsung cooling DTB, the cooling fragment and a
+RAM-only initramfs. These variants enable OSM, CPRh and both cluster
+power managers. They leave UFS, display takeover and the radio disabled.
+Build the 4.4 reference DTBs as above.
+
+```bash
+cat arch/arm64/configs/monterey{,-cooling}.config > "$KBUILD_OUTPUT/cooling.inputs"
+make KCONFIG_ALLCONFIG="$KBUILD_OUTPUT/cooling.inputs" alldefconfig
+for opt in ARM_QCOM_CPUFREQ_OSM QCOM_CPRH CPU_FREQ_THERMAL QCOM_TSENS \
+           QCOM_PMI8998_BATT_INFO LEDS_QCOM_LPG SENSORS_PWM_FAN MONTEREY_THERMAL; do
+    grep -Fx "CONFIG_$opt=y" "$KBUILD_OUTPUT/.config" || exit 1
+done
+make -j4 Image.gz qcom/msm8998-oculus-monterey-pvt-{b-sdc,sdc}{,-cooling}.dtb
+tests=tools/testing/overpressure/monterey
+for variant in pvt-b-sdc pvt-sdc; do
+    ref="$KBUILD_OUTPUT/vs1-$variant.dtb"
+    prefix="$KBUILD_OUTPUT/arch/arm64/boot/dts/qcom/msm8998-oculus-monterey-$variant"
+    "$tests/check-board.py" "$ref" "$prefix-cooling.dtb"
+    "$tests/check-cooling.py" "$ref" "$prefix-cooling.dtb"
+    "$tests/check-cooling.py" --inactive "$ref" "$prefix.dtb"
+done
+```
+
+The checker compares the four-core rows for every speed bin with
+Meta's frequency and voltage corner tables. It also checks the CPU
+cooling maps, PMIC pin, PWM period, tachometer and L19 supply. It
+cannot verify the actual fuse values, clock transitions or airflow.
+
+The fan uses Meta's running levels 120 and 255 and stays on when the
+display blanks. The high trips are 85 °C on all eight CPUs, both GPU
+sensors and memory, and 48 °C on the battery. The kernel requests full
+duty and caps both CPU policies at 300 MHz until five distinct good
+tachometer samples and valid cooling bindings permit scaling. The
+ceilings then rise to 1900800 and 2208000 kHz, subject to thermal and
+other policy limits. A missing sensor or stalled fan reinstates the cap.
+
+On an authorized off-head bench, verify airflow first. Check the
+`pwmfan` hwmon device's `pwm1` and `fan1_input`, the twelve thermal
+zones in millidegrees Celsius and both CPUFreq policies. Compare pack
+temperature with the same unit's 4.4 readings. The driver reads the
+existing battery gauge without starting the charger. Do not run the
+legacy fan override scripts. Stop on implausible feedback or unexpected
+heating. Test loss of cooling only in simulation.
