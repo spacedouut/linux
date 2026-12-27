@@ -205,6 +205,9 @@ zstd zram selection and v1 cpuset and CPU mounts. The systemd file is an empty
 executable marker. This stops before starting PID 1 from disk. Actual UFS
 discovery, the installed OS and headset peripherals still need separate tests.
 
+For a separate RAM test with delayed Qualcomm host discovery, see the
+[staged UFS probe](ufs-probe.md).
+
 ### QEMU UFS discovery
 
 For a virtual controller test, add the following three test-only settings
