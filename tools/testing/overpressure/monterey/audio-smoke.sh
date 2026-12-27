@@ -109,11 +109,21 @@ overlap() {
 	fi
 }
 progress() {
+	# A mismatched slot width can leave both PCMs running at double speed.
+	read -r start _ </proc/uptime
 	before=$(position "$1")
-	sleep 0.2
+	sleep 0.5
 	after=$(position "$1")
-	echo "PCM 0$1 after peer close: $before -> $after"
-	[ "$after" -gt "$before" ]
+	read -r end _ </proc/uptime
+	awk -v side="$1" -v frames="$((after - before))" -v dt="$end" -v start="$start" '
+		BEGIN {
+			dt -= start
+			if (dt <= 0) exit 1
+			rate = frames / dt
+			printf "PCM 0%s after peer close: %.0f frames/s\n", side, rate
+			# Allow for period granularity and scheduling at the boot CPU cap.
+			if (rate < 38400 || rate > 57600) exit 1
+		}'
 }
 
 if [ "$duplex" -eq 0 ]; then
