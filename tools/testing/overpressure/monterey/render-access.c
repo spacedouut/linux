@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <linux/capability.h>
+#include <linux/dma-buf.h>
 #include <linux/sync_file.h>
 #include <poll.h>
 #include <stdbool.h>
@@ -69,8 +70,9 @@ static void render(void)
 	puts("DRM A540 GEM mmap OK, raw submit denied");
 }
 
-static void ion(void)
+static void ion_buffer(unsigned int flags)
 {
+	struct dma_buf_sync sync = { .flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW };
 	struct ion_allocation_data a = { .len = 4096, .align = 4096, .heap_id_mask = 1U << 25 };
 	struct ion_fd_data share = {};
 	struct kgsl_gpuobj_import_dma_buf db;
@@ -83,22 +85,35 @@ static void ion(void)
 	int kgsl;
 
 	CHECK(fd >= 0);
+	a.flags = flags | (1U << 31);
+	CHECK(ioctl(fd, ION_IOC_ALLOC, &a) == -1 && errno == EOPNOTSUPP);
+	a.flags = flags;
 	CHECK(!ioctl(fd, ION_IOC_ALLOC, &a));
 	share.handle = a.handle;
 	CHECK(!ioctl(fd, ION_IOC_SHARE, &share));
 	CHECK(!ioctl(fd, ION_IOC_FREE, &a.handle));
-	close(fd);
-	check_page(share.fd, 0);
-	puts("ION system heap share and mmap OK");
+
 	kgsl = open(nodes[1], O_RDWR | O_CLOEXEC);
 	CHECK(kgsl >= 0);
 	db.fd = share.fd;
 	CHECK(!ioctl(kgsl, IOCTL_KGSL_GPUOBJ_IMPORT, &import));
+	CHECK(!ioctl(share.fd, DMA_BUF_IOCTL_SYNC, &sync));
+	check_page(share.fd, 0);
+	sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW;
+	CHECK(!ioctl(share.fd, DMA_BUF_IOCTL_SYNC, &sync));
+	CHECK(!ioctl(fd, ION_IOC_SYNC, &share));
+	close(fd);
 	close(share.fd);
 	info.id = import.id;
 	CHECK(!ioctl(kgsl, IOCTL_KGSL_GPUOBJ_INFO, &info) && info.size == 4096 && info.gpuaddr);
 	close(kgsl);
-	puts("ION to KGSL dma-buf import OK");
+	printf("ION flags %#x share, KGSL import, mmap and sync OK\n", flags);
+}
+
+static void ion(void)
+{
+	ion_buffer(0);
+	ion_buffer(ION_FLAG_CACHED);
 }
 
 /* Exercise the legacy mmap ABI without submitting work or changing clocks. */
