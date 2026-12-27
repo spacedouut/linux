@@ -31,6 +31,9 @@ struct monterey {
 	struct gpio_desc *speaker;
 	struct gpio_desc *headphone;
 	int irq[2];
+	atomic_t pending_edges;
+	struct snd_ctl_elem_id route_id;
+	struct snd_ctl_elem_id mic_id;
 	int plugged;
 	struct delayed_work jack_work;
 	struct delayed_work start_work;
@@ -43,6 +46,7 @@ struct monterey {
 	bool capturing;
 	bool settled;
 	bool blocked;
+	bool adsp_down;
 };
 
 static int monterey_off(struct monterey *m)
@@ -61,13 +65,32 @@ static int monterey_detect(struct monterey *m)
 
 	if (left < 0 || right < 0)
 		return -EIO;
-	return left || right;
+	/* Keep both bits for the interlock, even though ALSA reports one jack. */
+	return left | (right << 1);
 }
 
 static bool monterey_allowed(struct monterey *m, enum cm7104_output route)
 {
-	return bench_output && !m->blocked && m->plugged == (route == CM7104_HEADPHONE) &&
-	       monterey_detect(m) == m->plugged;
+	return bench_output && !m->blocked && m->plugged >= 0 &&
+	       !!m->plugged == (route == CM7104_HEADPHONE) &&
+	       monterey_detect(m) == m->plugged && !atomic_read(&m->pending_edges);
+}
+
+/* A second plug can clear the route without changing Headphone Jack. */
+static void monterey_clear_route(struct monterey *m)
+{
+	if (m->route == CM7104_OFF)
+		return;
+	m->route = CM7104_OFF;
+	snd_ctl_notify(m->card.snd_card, SNDRV_CTL_EVENT_MASK_VALUE, &m->route_id);
+}
+
+static void monterey_clear_mic(struct monterey *m)
+{
+	if (!m->mic)
+		return;
+	m->mic = false;
+	snd_ctl_notify(m->card.snd_card, SNDRV_CTL_EVENT_MASK_VALUE, &m->mic_id);
 }
 
 static int monterey_output(struct monterey *m)
@@ -78,8 +101,12 @@ static int monterey_output(struct monterey *m)
 	ret = monterey_off(m);
 	if (ret)
 		goto fail;
-	if (!m->playing || !m->settled || route == CM7104_OFF)
-		return cm7104_set_output(m->codec, CM7104_OFF);
+	if (!m->playing || !m->settled || route == CM7104_OFF) {
+		ret = cm7104_set_output(m->codec, CM7104_OFF);
+		if (ret)
+			monterey_clear_route(m);
+		return ret;
+	}
 	if (!monterey_allowed(m, route)) {
 		ret = -ENODEV;
 		goto fail;
@@ -95,12 +122,14 @@ static int monterey_output(struct monterey *m)
 	}
 	ret = gpiod_set_value_cansleep(route == CM7104_SPEAKER ?
 				       m->speaker : m->headphone, 1);
-	if (!ret)
+	if (!ret && !atomic_read(&m->pending_edges))
 		return 0;
+	if (!ret)
+		ret = -ENODEV;
 
 fail:
 	monterey_off(m);
-	m->route = CM7104_OFF;
+	monterey_clear_route(m);
 	cm7104_set_output(m->codec, CM7104_OFF);
 	return ret;
 }
@@ -123,7 +152,8 @@ static void monterey_jack(struct work_struct *work)
 	int plugged;
 
 	scoped_guard(mutex, &m->lock) {
-		if (m->blocked || delayed_work_pending(&m->jack_work))
+		if (m->blocked || atomic_read(&m->pending_edges) ||
+		    delayed_work_pending(&m->jack_work))
 			return;
 		plugged = monterey_detect(m);
 		m->plugged = plugged;
@@ -137,9 +167,18 @@ static void monterey_rescan(struct monterey *m)
 {
 	/* Break the connection on the first edge. Never select the other amp. */
 	monterey_off(m);
-	m->route = CM7104_OFF;
+	monterey_clear_route(m);
 	m->plugged = -1;
 	mod_delayed_work(system_percpu_wq, &m->jack_work, msecs_to_jiffies(150));
+}
+
+static irqreturn_t monterey_irq(int irq, void *data)
+{
+	struct monterey *m = data;
+
+	/* Invalidate an in-flight unmute before the thread can take the lock. */
+	atomic_inc(&m->pending_edges);
+	return IRQ_WAKE_THREAD;
 }
 
 static irqreturn_t monterey_edge(int irq, void *data)
@@ -148,9 +187,40 @@ static irqreturn_t monterey_edge(int irq, void *data)
 
 	guard(mutex)(&m->lock);
 	monterey_rescan(m);
+	atomic_dec(&m->pending_edges);
 	if (m->playing)
 		cm7104_set_output(m->codec, CM7104_OFF);
 	return IRQ_HANDLED;
+}
+
+static int monterey_capture(struct monterey *m, bool enable)
+{
+	int ret = cm7104_set_capture(m->codec, enable);
+
+	if (ret) {
+		/* A failed mute may leave a live microphone. Require a full restart. */
+		monterey_off(m);
+		cm7104_power_off(m->codec);
+		m->blocked = true;
+		m->playing = false;
+		m->capturing = false;
+		monterey_clear_route(m);
+		monterey_clear_mic(m);
+	}
+	return ret;
+}
+
+static void monterey_stop(struct monterey *m)
+{
+	m->blocked = true;
+	m->playing = false;
+	m->settled = false;
+	m->capturing = false;
+	monterey_off(m);
+	monterey_clear_route(m);
+	monterey_clear_mic(m);
+	if (m->codec && !monterey_capture(m, false))
+		cm7104_set_output(m->codec, CM7104_OFF);
 }
 
 static int monterey_quiesce(struct snd_soc_card *card)
@@ -158,17 +228,7 @@ static int monterey_quiesce(struct snd_soc_card *card)
 	struct monterey *m = snd_soc_card_get_drvdata(card);
 
 	guard(mutex)(&m->lock);
-	m->blocked = true;
-	m->playing = false;
-	m->settled = false;
-	m->capturing = false;
-	m->route = CM7104_OFF;
-	m->mic = false;
-	monterey_off(m);
-	if (m->codec) {
-		cm7104_set_capture(m->codec, false);
-		cm7104_set_output(m->codec, CM7104_OFF);
-	}
+	monterey_stop(m);
 	return 0;
 }
 
@@ -177,17 +237,23 @@ static int monterey_resume(struct snd_soc_card *card)
 	struct monterey *m = snd_soc_card_get_drvdata(card);
 
 	guard(mutex)(&m->lock);
-	m->blocked = false;
+	/* A system wake alone cannot recover an ADSP shutdown or failed codec boot. */
 	monterey_rescan(m);
-	return 0;
+	if (m->adsp_down)
+		return -EHOSTDOWN;
+	m->blocked = false;
+	return monterey_capture(m, false);
 }
 
 static int monterey_ssr(struct notifier_block *nb, unsigned long event, void *data)
 {
 	struct monterey *m = container_of(nb, struct monterey, ssr);
 
-	if (event == QCOM_SSR_BEFORE_SHUTDOWN)
-		monterey_quiesce(&m->card);
+	if (event == QCOM_SSR_BEFORE_SHUTDOWN) {
+		guard(mutex)(&m->lock);
+		m->adsp_down = true;
+		monterey_stop(m);
+	}
 	return NOTIFY_OK;
 }
 
@@ -214,6 +280,8 @@ static int monterey_link_init(struct snd_soc_pcm_runtime *rtd)
 	int i, ret;
 
 	m->blocked = true;
+	m->adsp_down = false;
+	atomic_set(&m->pending_edges, 0);
 	memset(&m->jack, 0, sizeof(m->jack));
 	memset(m->irq, 0, sizeof(m->irq));
 	ret = snd_soc_card_jack_new(rtd->card, "Headphone Jack", SND_JACK_HEADPHONE,
@@ -235,14 +303,16 @@ static int monterey_link_init(struct snd_soc_pcm_runtime *rtd)
 			ret = irq;
 			goto fail;
 		}
-		ret = request_threaded_irq(irq, NULL, monterey_edge,
+		ret = request_threaded_irq(irq, monterey_irq, monterey_edge,
 					   IRQF_ONESHOT | IRQF_TRIGGER_RISING |
 					   IRQF_TRIGGER_FALLING, "monterey-jack", m);
 		if (ret)
 			goto fail;
 		m->irq[i] = irq;
 	}
-	return monterey_resume(rtd->card);
+	ret = monterey_resume(rtd->card);
+	if (!ret)
+		return 0;
 
 fail:
 	monterey_link_exit(rtd);
@@ -276,6 +346,7 @@ static int route_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
 		return -ENODEV;
 	if (m->route == route)
 		return 0;
+	m->route_id = ctl->id;
 	m->route = route;
 	ret = monterey_output(m);
 	return ret ?: 1;
@@ -301,12 +372,11 @@ static int mic_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
 		return -EHOSTDOWN;
 	if (m->mic == enable)
 		return 0;
-	ret = cm7104_set_capture(m->codec, m->capturing && enable);
-	if (ret) {
-		monterey_off(m);
-		m->route = CM7104_OFF;
+	ret = monterey_capture(m, m->capturing && enable);
+	if (!ret) {
+		m->mic_id = ctl->id;
+		m->mic = enable;
 	}
-	m->mic = !ret && enable;
 	return ret ?: 1;
 }
 
@@ -340,14 +410,9 @@ static int monterey_trigger(struct snd_pcm_substream *substream, int cmd)
 	if (m->blocked)
 		return run ? -EHOSTDOWN : 0;
 	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
-		int ret = cm7104_set_capture(m->codec, run && m->mic);
+		int ret = monterey_capture(m, run && m->mic);
 
 		m->capturing = run && !ret;
-		if (ret) {
-			monterey_off(m);
-			m->route = CM7104_OFF;
-			m->mic = false;
-		}
 		return ret;
 	}
 

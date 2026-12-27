@@ -180,6 +180,18 @@ static int cm_download(struct cm7104 *cm, u32 addr, const u8 *data, u32 size)
 	return 0;
 }
 
+/* Check both channels before releasing either the mixers or the mic. */
+static int cm_check_gain(struct cm7104 *cm, u32 addr, u16 expected)
+{
+	u32 value;
+	int ret;
+
+	ret = cm_read(cm, addr, &value);
+	if (ret)
+		return ret;
+	return (value & 0xfefe) == expected ? 0 : -EIO;
+}
+
 static int cm_mix(struct cm7104 *cm, bool mute)
 {
 	int ret;
@@ -211,6 +223,9 @@ static int cm_output(struct cm7104 *cm, enum cm7104_output output)
 	ret = cm_update(cm, CM_HP_MIX, 0x2020, hp ? 0 : 0x2020);
 	if (ret || output == CM7104_OFF)
 		return ret;
+	ret = cm_check_gain(cm, speaker ? CM_SPK_GAIN : CM_HP_GAIN, 0);
+	if (ret)
+		return ret;
 	return cm_mix(cm, false);
 }
 
@@ -236,10 +251,16 @@ int cm7104_set_capture(struct snd_soc_component *component, bool enable)
 	ret = cm_update(cm, CM_MIC_GAIN, 0x8080, 0x8080);
 	if (ret)
 		return ret;
+	ret = cm_check_gain(cm, CM_MIC_GAIN, 0x8080);
+	if (ret)
+		return ret;
 	ret = cm_write(cm, CM_ARRAY, enable);
 	if (ret || !enable)
 		return ret;
-	return cm_update(cm, CM_MIC_GAIN, 0x8080, 0);
+	ret = cm_update(cm, CM_MIC_GAIN, 0xfefe, 0);
+	if (ret)
+		return ret;
+	return cm_check_gain(cm, CM_MIC_GAIN, 0);
 }
 EXPORT_SYMBOL_GPL(cm7104_set_capture);
 
@@ -350,6 +371,16 @@ static void cm_power_off(struct cm7104 *cm)
 	for (i = ARRAY_SIZE(cm->supplies) - 1; i >= 0; i--)
 		regulator_disable(cm->supplies[i].consumer);
 }
+
+/* The machine has disconnected both amplifiers after a capture fault. */
+void cm7104_power_off(struct snd_soc_component *component)
+{
+	struct cm7104 *cm = snd_soc_component_get_drvdata(component);
+
+	guard(mutex)(&cm->lock);
+	cm_power_off(cm);
+}
+EXPORT_SYMBOL_GPL(cm7104_power_off);
 
 static int cm_resume(struct device *dev)
 {
