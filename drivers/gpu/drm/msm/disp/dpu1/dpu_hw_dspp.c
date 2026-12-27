@@ -14,6 +14,9 @@
 /* DSPP_PCC */
 #define PCC_EN BIT(0)
 #define PCC_DIS 0
+#define PCC_V17_CONST_OFF 0x04
+#define PCC_V17_RG_OFF 0x34
+#define PCC_V17_RGB_LAST_OFF 0x60
 #define PCC_RED_R_OFF 0x10
 #define PCC_RED_G_OFF 0x1C
 #define PCC_RED_B_OFF 0x28
@@ -58,6 +61,20 @@ static void dpu_setup_dspp_pcc(struct dpu_hw_dspp *ctx,
 		DRM_DEBUG_DRIVER("disable pcc feature\n");
 		DPU_REG_WRITE(&ctx->hw, base, PCC_DIS);
 		return;
+	}
+
+	/*
+	 * A CTM defines only the linear terms. On MSM8998 a previous
+	 * owner can leave constant and product terms in the same PCC
+	 * bank. In particular, a nonzero constant lifts black.
+	 */
+	if (ctx->cap->sblk->pcc.version == 0x10007) {
+		u32 off;
+
+		for (off = PCC_V17_CONST_OFF; off < PCC_RED_R_OFF; off += 4)
+			DPU_REG_WRITE(&ctx->hw, base + off, 0);
+		for (off = PCC_V17_RG_OFF; off <= PCC_V17_RGB_LAST_OFF; off += 4)
+			DPU_REG_WRITE(&ctx->hw, base + off, 0);
 	}
 
 	DPU_REG_WRITE(&ctx->hw, base + PCC_RED_R_OFF, cfg->r.r);
