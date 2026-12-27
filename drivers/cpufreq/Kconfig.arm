@@ -165,11 +165,10 @@ config ARM_QCOM_CPUFREQ_HW
 	  Say Y if you want to support CPUFreq HW.
 
 config ARM_QCOM_CPUFREQ_OSM
-	tristate "Qualcomm OSM v1 CPUFreq driver"
+	bool "Qualcomm OSM v1 CPUFreq driver"
 	depends on ARCH_QCOM || COMPILE_TEST
 	depends on COMMON_CLK
-	depends on QCOM_CPRH
-	default MSM_GCC_8998
+	depends on QCOM_CPRH=y
 	select PM_OPP
 	select QCOM_SCM
 	help

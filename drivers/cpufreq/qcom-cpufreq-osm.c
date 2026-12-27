@@ -353,7 +353,8 @@ static int qcom_osm_target_index(struct cpufreq_policy *policy, unsigned int ind
 	struct qcom_osm_data *data = policy->driver_data;
 	unsigned long freq = policy->freq_table[index].frequency;
 
-	writel_relaxed(index, data->base + REG_PERF_STATE);
+	writel(index, data->base + REG_PERF_STATE);
+	readl(data->base + REG_PERF_STATE);
 	qcom_osm_set_bw(policy, freq);
 
 	return 0;
@@ -437,12 +438,10 @@ static int qcom_osm_set_supported_hw(struct device *cpu_dev)
 	int ret;
 
 	ret = nvmem_cell_read_variable_le_u32(dev, "speed_bin", &speed_bin);
-	if (ret == -ENOENT)
-		return 0;
 	if (ret)
 		return dev_err_probe(dev, ret, "Couldn't read the speed bin\n");
 
-	if (speed_bin >= BITS_PER_TYPE(versions))
+	if (speed_bin > 3)
 		return dev_err_probe(dev, -ERANGE, "Speed bin %u out of range\n",
 				     speed_bin);
 
@@ -639,8 +638,7 @@ static int qcom_osm_acd_write_xfer(void __iomem *acd_base, u8 reg, u32 val)
  *
  * On some SoCs it is required to send the ACD configuration parameters
  * to the OSM. This function takes the parameters from the SoC specific
- * configuration and writes them only if a "osm-acdN" iospace has been
- * declared (hence, it's present).
+ * configuration and writes them to the required "osm-acdN" region.
  *
  * Returns: Zero for success, otherwise negative number on error.
  */
@@ -655,11 +653,6 @@ static int qcom_osm_acd_init(struct device *cpu_dev,
 	int ret;
 
 	snprintf(acd_resname, sizeof(acd_resname), "osm-acd%d", index);
-
-	if (!platform_get_resource_byname(pdev, IORESOURCE_MEM, acd_resname)) {
-		dev_vdbg(cpu_dev, "Skipping ACD initialization.\n");
-		return 0;
-	}
 
 	acd_base = devm_platform_ioremap_resource_byname(pdev, acd_resname);
 	if (IS_ERR(acd_base))
@@ -1190,7 +1183,7 @@ static struct cpufreq_driver qcom_osm_cpufreq_driver = {
 	.init		= qcom_osm_cpu_init,
 	.exit		= qcom_osm_cpu_exit,
 	.register_em	= cpufreq_register_em_with_opp,
-	.name		= "qcom-cpufreq-osm",
+	.name		= "qcom-osm",
 };
 
 /*
@@ -1201,9 +1194,6 @@ static int qcom_osm_clk_init(struct platform_device *pdev)
 {
 	void __iomem *rcg;
 	u32 val;
-
-	if (!platform_get_resource_byname(pdev, IORESOURCE_MEM, "osm-rcg"))
-		return 0;
 
 	rcg = devm_platform_ioremap_resource_byname(pdev, "osm-rcg");
 	if (IS_ERR(rcg))
@@ -1249,7 +1239,6 @@ static int qcom_osm_probe(struct platform_device *pdev)
 	struct device_node *pd_node;
 	struct device *cpu_dev;
 	struct clk *clk;
-	unsigned long enabled = 0;
 	bool bound;
 	int i, ret;
 
@@ -1298,6 +1287,9 @@ static int qcom_osm_probe(struct platform_device *pdev)
 		return PTR_ERR(clk);
 
 	cpu_hw_rate = clk_get_rate(clk);
+	if (xo_rate != 19200000 || cpu_hw_rate != 300000000)
+		return dev_err_probe(dev, -EINVAL, "Unexpected OSM clock rates %lu/%lu\n",
+				     xo_rate, cpu_hw_rate);
 
 	qcom_osm.pdev = pdev;
 
@@ -1327,6 +1319,10 @@ static int qcom_osm_probe(struct platform_device *pdev)
 			return PTR_ERR(base);
 		}
 
+		/* Never rewrite a live voltage table. */
+		if (readl(base + REG_ENABLE) & BIT(0))
+			return dev_err_probe(dev, -EBUSY, "OSM domain %d already enabled\n", i);
+
 		data->base = base;
 
 		/* Register CPU clock for each frequency domain */
@@ -1351,10 +1347,8 @@ static int qcom_osm_probe(struct platform_device *pdev)
 
 		cpumask_clear(&cpus);
 		cpu_count = qcom_get_related_cpus(i, &cpus);
-		if (cpu_count < 0) {
-			dev_info(dev, "No CPUs in domain %d\n", i);
-			continue;
-		}
+		if (cpu_count != 4)
+			return dev_err_probe(dev, -EINVAL, "Incomplete OSM domain %d\n", i);
 
 		cpu_dev = get_cpu_device(cpumask_first(&cpus));
 		ret = qcom_osm_setup(cpu_dev, &qcom_osm.data[i], cpu_count, i);
@@ -1364,38 +1358,34 @@ static int qcom_osm_probe(struct platform_device *pdev)
 		ret = dev_pm_opp_set_sharing_cpus(cpu_dev, &cpus);
 		if (ret)
 			return ret;
-
-		enabled |= BIT(i);
 	}
 
-	for (i = 0; i < OSM_NUM_DOMAINS; i++)
-		if (enabled & BIT(i))
-			writel(1, qcom_osm.data[i].base + REG_ENABLE);
+	for (i = 0; i < OSM_NUM_DOMAINS; i++) {
+		writel(1, qcom_osm.data[i].base + REG_ENABLE);
+		readl(qcom_osm.data[i].base + REG_ENABLE);
+	}
 	udelay(OSM_BOOT_TIME_US);
 
 	ret = devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get, clk_data);
 	if (ret < 0) {
-		dev_err(dev, "Failed to add clock provider\n");
-		return ret;
+		/* Keep the active controllers and their alternate clock pinned. */
+		dev_err(dev, "Failed to add clock provider: %d\n", ret);
+		return 0;
 	}
 
 	ret = cpufreq_register_driver(&qcom_osm_cpufreq_driver);
 	if (ret)
-		dev_err(dev, "CPUFreq OSM driver failed to register\n");
+		dev_err(dev, "CPUFreq OSM driver failed to register: %d\n", ret);
 
-	return ret;
-}
-
-static void qcom_osm_remove(struct platform_device *pdev)
-{
-	cpufreq_unregister_driver(&qcom_osm_cpufreq_driver);
+	/* Probe failure would release resources still in use by the CPUs. */
+	return 0;
 }
 
 static struct platform_driver qcom_osm_platform_driver = {
 	.probe = qcom_osm_probe,
-	.remove = qcom_osm_remove,
 	.driver = {
 		.name = "qcom-cpufreq-osm",
+		.suppress_bind_attrs = true,
 		.of_match_table = qcom_osm_match,
 	},
 };
@@ -1405,12 +1395,6 @@ static int __init qcom_osm_init(void)
 	return platform_driver_register(&qcom_osm_platform_driver);
 }
 postcore_initcall(qcom_osm_init);
-
-static void __exit qcom_osm_exit(void)
-{
-	platform_driver_unregister(&qcom_osm_platform_driver);
-}
-module_exit(qcom_osm_exit);
 
 MODULE_DESCRIPTION("Qualcomm OSM v1 CPUFreq driver");
 MODULE_LICENSE("GPL");
