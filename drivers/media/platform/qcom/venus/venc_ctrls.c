@@ -84,6 +84,34 @@ static int dynamic_bitrate_update(struct venus_inst *inst, u32 bitrate,
 	return ret;
 }
 
+static int venc_set_bitrate(struct venus_inst *inst, u32 bitrate, bool peak)
+{
+	struct venc_controls *ctr = &inst->controls.enc;
+	struct hfi_bitrate rate = { .bitrate = bitrate, .layer_id = 0 };
+	u32 property = peak ? HFI_PROPERTY_CONFIG_VENC_MAX_BITRATE :
+			      HFI_PROPERTY_CONFIG_VENC_TARGET_BITRATE;
+	int ret = 0;
+
+	mutex_lock(&inst->lock);
+	if (inst->streamon_out && inst->streamon_cap && !(peak && ctr->layer_bitrate)) {
+		if (peak && bitrate < ctr->bitrate)
+			ret = -EINVAL;
+		else
+			ret = hfi_session_set_property(inst, property, &rate);
+	}
+
+	/* Peak validation needs the last target accepted by firmware. */
+	if (!ret) {
+		if (peak)
+			ctr->bitrate_peak = bitrate;
+		else
+			ctr->bitrate = bitrate;
+	}
+	mutex_unlock(&inst->lock);
+
+	return ret;
+}
+
 static int venc_op_s_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct venus_inst *inst = ctrl_to_inst(ctrl);
@@ -100,12 +128,16 @@ static int venc_op_s_ctrl(struct v4l2_ctrl *ctrl)
 		ctr->bitrate_mode = ctrl->val;
 		break;
 	case V4L2_CID_MPEG_VIDEO_BITRATE:
+		if (inst->core->res->has_dynamic_peak_bitrate)
+			return venc_set_bitrate(inst, ctrl->val, false);
 		ctr->bitrate = ctrl->val;
 		ret = dynamic_bitrate_update(inst, ctr->bitrate, 0);
 		if (ret)
 			return ret;
 		break;
 	case V4L2_CID_MPEG_VIDEO_BITRATE_PEAK:
+		if (inst->core->res->has_dynamic_peak_bitrate)
+			return venc_set_bitrate(inst, ctrl->val, true);
 		ctr->bitrate_peak = ctrl->val;
 		break;
 	case V4L2_CID_MPEG_VIDEO_H264_ENTROPY_MODE:
@@ -216,7 +248,22 @@ static int venc_op_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MPEG_VIDEO_H264_LOOP_FILTER_MODE:
 		ctr->h264_loop_filter_mode = ctrl->val;
 		break;
+	case V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR:
+		/* HFI 3.x joins headers to sync frames. Make every I an IDR. */
+		mutex_lock(&inst->lock);
+		if (inst->streamon_out || inst->streamon_cap) {
+			ret = -EBUSY;
+		} else if (ctrl->val && ctr->header_mode == V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE) {
+			ret = -EINVAL;
+		} else {
+			ctr->prepend_spspps = ctrl->val;
+			ret = 0;
+		}
+		mutex_unlock(&inst->lock);
+		return ret;
 	case V4L2_CID_MPEG_VIDEO_HEADER_MODE:
+		if (ctr->prepend_spspps && ctrl->val == V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE)
+			return -EINVAL;
 		ctr->header_mode = ctrl->val;
 		mutex_lock(&inst->lock);
 		if (inst->streamon_out && inst->streamon_cap) {
@@ -505,6 +552,10 @@ int venc_ctrl_init(struct venus_inst *inst)
 		~((1 << V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE) |
 		(1 << V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME)),
 		V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME);
+
+	if (inst->core->res->has_prepend_spspps)
+		v4l2_ctrl_new_std(&inst->ctrl_handler, &venc_ctrl_ops,
+				  V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR, 0, 1, 1, 0);
 
 	v4l2_ctrl_new_std_menu(&inst->ctrl_handler, &venc_ctrl_ops,
 		V4L2_CID_MPEG_VIDEO_MULTI_SLICE_MODE,

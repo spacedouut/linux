@@ -76,6 +76,10 @@ static int enable_clk(struct msm_gpu *gpu)
 		struct device *dev = &gpu->pdev->dev;
 		unsigned long rate = gpu->fast_rate;
 
+		/* Level 6 until the new GPMU instance accepts its voltage table. */
+		if (a540_gpmu_enabled(gpu))
+			rate = 257000024;
+
 		/* Respect an existing thermal or userspace cap across runtime PM. */
 		if (to_adreno_gpu(gpu)->gfx_mem_acc ||
 		    (IS_ENABLED(CONFIG_DRM_MSM_A540_KGSL) && adreno_is_a540(to_adreno_gpu(gpu)))) {
