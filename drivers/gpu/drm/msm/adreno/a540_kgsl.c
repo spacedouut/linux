@@ -563,6 +563,13 @@ static const struct dma_fence_ops timestamp_ops = {
 	.get_timeline_name = fence_name,
 };
 
+/* Only contexts supplying their own timestamps can register future events. */
+static bool valid_event_timestamp(struct msm_gpu_submitqueue *q, u32 ts)
+{
+	return (q->kgsl_flags & KGSL_CONTEXT_USER_GENERATED_TS) ||
+	       !fence_after(ts, READ_ONCE(q->timestamp));
+}
+
 static struct dma_fence *timestamp_fence(struct msm_context *ctx, u32 id, u32 ts)
 {
 	struct msm_gpu_submitqueue *q;
@@ -572,6 +579,10 @@ static struct dma_fence *timestamp_fence(struct msm_context *ctx, u32 id, u32 ts
 	q = msm_submitqueue_get(ctx, id);
 	if (!q)
 		return ERR_PTR(-EINVAL);
+	if (!valid_event_timestamp(q, ts)) {
+		msm_submitqueue_put(q);
+		return ERR_PTR(-EINVAL);
+	}
 	f = kzalloc_obj(*f);
 	if (!f) {
 		msm_submitqueue_put(q);
@@ -829,9 +840,7 @@ static int wait_timestamp(struct msm_context *ctx, struct kgsl_device_waittimest
 
 	if (!q)
 		return -EINVAL;
-	/* Meta permits waits ahead of submission only for user timestamps. */
-	if (!(q->kgsl_flags & KGSL_CONTEXT_USER_GENERATED_TS) &&
-	    fence_after(w->timestamp, READ_ONCE(q->timestamp))) {
+	if (!valid_event_timestamp(q, w->timestamp)) {
 		msm_submitqueue_put(q);
 		return -EINVAL;
 	}
