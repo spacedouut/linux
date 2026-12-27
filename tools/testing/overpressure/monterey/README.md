@@ -337,3 +337,20 @@ temperature with the same unit's 4.4 readings. The driver reads the
 existing battery gauge without starting the charger. Do not run the
 legacy fan override scripts. Stop on implausible feedback or unexpected
 heating. Test loss of cooling only in simulation.
+
+## Optional battery diagnostics on a cooling image
+
+Append `arch/arm64/configs/monterey-battery.config` to the cooling inputs
+before alldefconfig. Verify POWER_SUPPLY and QCOM_PMI8998_BATT_DIAGNOSTICS
+are built in and CHARGER_QCOM_SMB2 is off. Run the same DT checks above.
+Use only a supervised RAM test with storage disabled and no standby or
+charger services. A missing charger status can look like unplugged power.
+
+Read `/sys/class/power_supply/battery/{capacity,temp}` repeatedly. Compare
+with the same headset under comparable conditions on 4.4. Capacity is the
+hardware monotonic percentage without software full or empty overrides.
+Temperature is in tenths of a degree Celsius, rounded from the existing
+quarter-degree sample. Compare with `battery-thermal` in millidegrees
+(allow 50 m°C for rounding between simultaneous samples). The 4.4 gauge
+rounds to whole kelvins first. Check for errors, stale values and jumps.
+A successful read proves neither profile validity nor safe charging.
