@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
+
+/ {
+	sound {
+		compatible = "oculus,monterey-sound";
+		model = "Quest 1";
+		pinctrl-0 = <&mi2s_default &jack_default>;
+		pinctrl-names = "default";
+		headphone-gpios = <&tlmm 51 GPIO_ACTIVE_HIGH>;
+		speaker-gpios = <&tlmm 54 GPIO_ACTIVE_HIGH>;
+		hp-det-gpios = <&tlmm 43 GPIO_ACTIVE_LOW>,
+			       <&tlmm 44 GPIO_ACTIVE_LOW>;
+
+		playback-dai-link {
+			link-name = "MultiMedia1";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		capture-dai-link {
+			link-name = "MultiMedia2";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		pri-rx-dai-link {
+			link-name = "Primary MI2S RX";
+
+			cpu {
+				sound-dai = <&q6afedai PRIMARY_MI2S_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&cm7104>;
+			};
+		};
+
+		pri-tx-dai-link {
+			link-name = "Primary MI2S TX";
+
+			cpu {
+				sound-dai = <&q6afedai PRIMARY_MI2S_TX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&cm7104>;
+			};
+		};
+	};
+};
+
+&adsp_apr {
+	status = "okay";
+};
+
+&blsp1_spi5 {
+	status = "okay";
+
+	cm7104: audio-codec@0 {
+		compatible = "cmedia,cm7104";
+		reg = <0>;
+		#sound-dai-cells = <0>;
+		pinctrl-0 = <&codec_default>;
+		pinctrl-names = "default";
+		spi-max-frequency = <20000000>;
+		spi-cpol;
+		spi-cpha;
+		clocks = <&rpmcc RPM_SMD_LN_BB_CLK2>;
+		cmedia,control = <&cm7104_control>;
+		dvdd-supply = <&vreg_l15a>;
+		avdd-supply = <&vreg_l18a>;
+		amic-supply = <&vreg_l28a>;
+		enable-gpios = <&tlmm 53 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 64 GPIO_ACTIVE_LOW>;
+	};
+};
+
+&blsp2_i2c2 {
+	status = "okay";
+
+	cm7104_control: audio-codec@2c {
+		compatible = "cmedia,cm7104-control";
+		reg = <0x2c>;
+	};
+};
+
+&lpass_q6_smmu {
+	status = "okay";
+};
+
+&q6afedai {
+	dai@10 {
+		reg = <PRIMARY_MI2S_RX>;
+		qcom,sd-lines = <1>;
+	};
+
+	dai@11 {
+		reg = <PRIMARY_MI2S_TX>;
+		qcom,sd-lines = <0>;
+	};
+};
+
+&q6asmdai {
+	dai@0 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
+		direction = <Q6ASM_DAI_RX>;
+	};
+
+	dai@1 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		direction = <Q6ASM_DAI_TX>;
+	};
+};
+
+&remoteproc_adsp {
+	status = "okay";
+};
+
+&rpm_requests {
+	regulators-0 {
+		vdd_l16_l28-supply = <&vreg_bob>;
+		vdd_l18_l22-supply = <&vreg_bob>;
+
+		vreg_l15a: l15 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-allow-set-load;
+		};
+
+		vreg_l18a: l18 {
+			regulator-min-microvolt = <3312000>;
+			regulator-max-microvolt = <3312000>;
+			regulator-allow-set-load;
+		};
+
+		vreg_l28a: l28 {
+			regulator-min-microvolt = <1808000>;
+			regulator-max-microvolt = <1808000>;
+			regulator-allow-set-load;
+		};
+	};
+};
+
+&tlmm {
+	/* Set the safe GPIO mux and levels even if either firmware is absent. */
+	pinctrl-0 = <&amps_off>;
+	pinctrl-names = "default";
+
+	amps_off: amps-off-state {
+		pins = "gpio51", "gpio54";
+		function = "gpio";
+		bias-pull-down;
+		drive-strength = <2>;
+		output-low;
+	};
+
+	codec_default: codec-default-state {
+		package-pins {
+			pins = "gpio42";
+			function = "gpio";
+			bias-disable;
+			drive-strength = <2>;
+			output-low;
+		};
+
+		input-pins {
+			pins = "gpio91", "gpio123", "gpio124";
+			function = "gpio";
+			bias-pull-down;
+			drive-strength = <2>;
+			output-disable;
+		};
+	};
+
+	jack_default: jack-default-state {
+		pins = "gpio43", "gpio44";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+		output-disable;
+	};
+
+	mi2s_default: mi2s-default-state {
+		clock-data-pins {
+			pins = "gpio65", "gpio67", "gpio68";
+			function = "pri_mi2s";
+			bias-disable;
+			drive-strength = <8>;
+		};
+
+		frame-pins {
+			pins = "gpio66";
+			function = "pri_mi2s_ws";
+			bias-disable;
+			drive-strength = <8>;
+		};
+	};
+};

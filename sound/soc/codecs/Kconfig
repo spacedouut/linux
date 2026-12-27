@@ -756,6 +756,11 @@ config SND_SOC_CHV3_CODEC
 	  This codec does not have a control interface, it always outputs
 	  8 channel S32_LE audio.
 
+config SND_SOC_CM7104
+	tristate
+	depends on I2C && SPI
+	select REGMAP_I2C
+
 config SND_SOC_CPCAP
 	tristate "Motorola CPCAP codec"
 	depends on MFD_CPCAP || COMPILE_TEST

@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef __SOUND_SOC_CM7104_H
+#define __SOUND_SOC_CM7104_H
+
+struct snd_soc_component;
+
+enum cm7104_output {
+	CM7104_OFF,
+	CM7104_SPEAKER,
+	CM7104_HEADPHONE,
+};
+
+int cm7104_set_output(struct snd_soc_component *component, enum cm7104_output output);
+int cm7104_set_capture(struct snd_soc_component *component, bool enable);
+
+#endif
