@@ -78,3 +78,40 @@ released all queues without timeouts. Verify that change after a live
 stream before relying on it. Sustained frame rate, long-running DMA,
 client death, simultaneous IMU, other variants and display coexistence
 remain untested. Reported clock rates are Linux clock framework readings.
+
+## Supervised restart test on Quest A
+
+Build the separate test executable with the same Linux userspace headers
+used for other ARM64 probes. No additional library or image change is needed.
+
+```bash
+aarch64-linux-gnu-gcc -std=gnu11 -O2 -Wall -Wextra -Werror -static \
+    tools/testing/overpressure/monterey/camera-cycles.c -o "$KBUILD_OUTPUT/camera-cycles"
+```
+
+Only after explicit capture permission, verify the physical unit, dark
+panels held in reset, storage disabled, BLSP12 access, recovery path,
+matching calibration and a fresh headless camera DTB as above. Use a
+private, isolated RAM session with no other camera or SyncBoss clients.
+Mount sysfs and debugfs and verify that CAMSS is /dev/media0. The program
+needs access to the device nodes, SPI settings, debugfs and /dev/kmsg.
+The DT checks cannot identify a physical unit or measure reset levels.
+
+The only active invocation is `camera-cycles --quest-a-headless-metadata-only`.
+Never autorun it. It arms four queues with four buffers each before
+starting the group. It requests a read-only mapping of the first 90 bytes
+of each buffer. The MMU maps a page, and DMA still writes full frames.
+The test accesses selected metadata bytes only. Keep output private.
+
+Three cycles alternate receiver order and open and close the entire
+group each time. Each must dequeue and requeue 303 buffers per sensor
+within eight seconds, align 300 sets with at most three leading skips,
+and match 150 successive type 224 pulses. Interrupting the test requests
+cleanup. The 45-second alarm requests the same cleanup and cannot bound
+an uninterruptible kernel operation. On any failure stop testing and
+review private kernel logs, clock and regulator state before a retry.
+
+Treat the reported rates as DMA completion rates. Frame IDs and tags link
+them to hub pulses. FIFO read time is only a matching window. Neither
+timestamp measures the start of exposure. No image quality or IMU
+synchronization result follows from a pass.
