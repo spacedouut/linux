@@ -830,7 +830,7 @@ EXPORT_SYMBOL_GPL(q6asm_get_session_id);
  * @dev: Pointer to asm child device.
  * @cb: event callback.
  * @priv: private data associated with this client.
- * @session_id: session id
+ * @session_id: preferred zero-based session index
  * @perf_mode: performace mode for this client
  *
  * Return: Will be an error pointer on error or a valid audio client
@@ -844,20 +844,13 @@ struct audio_client *q6asm_audio_client_alloc(struct device *dev, q6asm_cb cb,
 	struct audio_client *ac;
 	unsigned long flags;
 
-	ac = q6asm_get_audio_client(a, session_id + 1);
-	if (ac) {
-		dev_err(dev, "Audio Client already active\n");
-		return ac;
-	}
+	if (session_id < 0 || session_id >= MAX_SESSIONS)
+		return ERR_PTR(-EINVAL);
 
 	ac = kzalloc_obj(*ac);
 	if (!ac)
 		return ERR_PTR(-ENOMEM);
 
-	spin_lock_irqsave(&a->slock, flags);
-	a->session[session_id + 1] = ac;
-	spin_unlock_irqrestore(&a->slock, flags);
-	ac->session = session_id + 1;
 	ac->cb = cb;
 	ac->dev = dev;
 	ac->q6asm = a;
@@ -870,6 +863,22 @@ struct audio_client *q6asm_audio_client_alloc(struct device *dev, q6asm_cb cb,
 	init_waitqueue_head(&ac->cmd_wait);
 	mutex_init(&ac->cmd_lock);
 	spin_lock_init(&ac->lock);
+
+	/* A duplex DAI needs separate callbacks and buffers per direction. */
+	spin_lock_irqsave(&a->slock, flags);
+	if (a->session[session_id + 1]) {
+		for (session_id = 0; session_id < MAX_SESSIONS; session_id++)
+			if (!a->session[session_id + 1])
+				break;
+		if (session_id == MAX_SESSIONS) {
+			spin_unlock_irqrestore(&a->slock, flags);
+			kfree(ac);
+			return ERR_PTR(-EBUSY);
+		}
+	}
+	ac->session = session_id + 1;
+	a->session[ac->session] = ac;
+	spin_unlock_irqrestore(&a->slock, flags);
 
 	return ac;
 }

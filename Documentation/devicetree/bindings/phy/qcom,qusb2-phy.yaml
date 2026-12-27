@@ -65,6 +65,9 @@ properties:
     description:
       Phandle to 0.9V regulator supply to PHY digital circuit.
 
+  vdda12-supply:
+    description: 1.2 V analog supply for the MSM8998 PHY.
+
   vdda-pll-supply:
     description:
       Phandle to 1.8V regulator supply to PHY refclk pll block.
@@ -170,6 +173,16 @@ required:
   - resets
 
 allOf:
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: qcom,msm8998-qusb2-phy
+    then:
+      properties:
+        vdda12-supply: false
+
   - if:
       not:
         properties:
