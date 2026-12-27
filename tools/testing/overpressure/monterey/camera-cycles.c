@@ -638,7 +638,7 @@ static int run_cycle(int media, int index)
 done:
 	if (ret)
 		fprintf(stderr, "cycle=%d failed at %s\n", index + 1, step);
-	if (finish(&s, !(index & 1))) {
+	if (finish(&s, index != 2)) {
 		fprintf(stderr, "cycle=%d release failure\n", index + 1);
 		ret = -1;
 	}
