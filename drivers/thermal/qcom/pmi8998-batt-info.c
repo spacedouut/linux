@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/power/monterey.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
 #include <linux/thermal.h>
@@ -446,6 +447,62 @@ static int monterey_read_pack_id(struct regmap *map)
 	return monterey_pack_id(get_unaligned_le16(data), get_unaligned_le16(data + 2),
 				get_unaligned_le16(data + 4));
 }
+
+#if IS_ENABLED(CONFIG_CHARGER_MONTEREY)
+/*
+ * Apply only to a fresh, independently identified pack. Keep diagnostic
+ * history separate. Without a complete history require the smaller vote
+ * on either side of a hysteresis boundary.
+ */
+int monterey_pack_limits(struct regmap *map, bool v1, const struct monterey_permit *permit,
+			 struct monterey_limits *limits)
+{
+	struct pmi8998_pack pack = { .map = map, .v1 = v1 };
+	struct monterey_ranges ranges = {};
+	struct monterey_votes vote;
+	unsigned int val;
+	u8 jeita[4];
+	int temp, decic, capacity, uv;
+
+	if (regmap_read(map, BATT_SOC_SUBTYPE, &val) || val != 0x10 ||
+	    regmap_read(map, BATT_INFO_SUBTYPE, &val) || val != 0x11 ||
+	    regmap_read(map, BATT_SOC_BASE + 0x10, &val) || (val & BIT(5)) ||
+	    regmap_read(map, BATT_INFO_BASE + 0x09, &val) || (val & BIT(7)) ||
+	    regmap_read(map, BATT_INFO_INT_RT_STS, &val) ||
+	    (val & (BIT(5) | BIT(4) | BATT_MISSING | BIT(1))) ||
+	    regmap_read(map, BATT_INFO_SYS_BATT, &val) || (val & (BIT(4) | GENMASK(2, 0))) ||
+	    regmap_read(map, BATT_INFO_TEMP_STS, &val) || (val & GENMASK(7, 4)) ||
+	    regmap_bulk_read(map, BATT_INFO_BASE + 0x62, jeita, sizeof(jeita)) ||
+	    pmi8998_read_capacity(map, &capacity) || !capacity ||
+	    pmi8998_read_temp(map, &temp) || pmi8998_measure(&pack, true, &uv) ||
+	    pmi8998_measure(&pack, false, &limits->current_ua) ||
+	    !permit->id_kohm || monterey_read_pack_id(map) != permit->id_kohm ||
+	    pmi8998_gauge_ready(map))
+		return -ENODATA;
+
+	/* VS1 hard/soft thresholds 1/11/50/50 C, 0.5 C steps from -30 C. */
+	if (jeita[0] < 62 || jeita[1] < 82 || jeita[2] > 160 || jeita[3] > 160 ||
+	    jeita[0] >= jeita[1] || jeita[1] >= jeita[2] || jeita[2] > jeita[3] ||
+	    temp <= jeita[1] * 500 - 30000 || temp >= jeita[2] * 500 - 30000 ||
+	    limits->current_ua <= 0 || limits->current_ua > 1900000 ||
+	    uv < 3600000 || uv >= 4300000 || permit->profile < 0 || permit->profile > 1)
+		return -EPERM;
+
+	decic = ((temp + 273000 + 500) / 1000 - 273) * 10;
+	ranges.fcc = decic > 150 ? 2 : 1;
+	ranges.fv = 2;
+	ranges.step = permit->profile ? 2 : 1;
+	monterey_update_ranges(&ranges, permit->profile, decic, uv);
+	vote = monterey_vote(&ranges, permit->cycles, permit->thermal_level);
+	if (vote.disabled || !ranges.step)
+		return -EPERM;
+
+	limits->fcc_ua = min(vote.fcc_ua, permit->fcc_ua);
+	limits->fv_uv = min(vote.fv_uv, permit->fv_uv);
+	limits->voltage_uv = uv;
+	return 0;
+}
+#endif
 
 static void monterey_sample(struct pmi8998_pack *pack, bool charging)
 {

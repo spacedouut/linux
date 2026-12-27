@@ -1179,6 +1179,26 @@ config CHARGER_QCOM_SMB2
 	  adds support for the SMB2 switch mode battery charger found
 	  in PMI8998 and related PMICs.
 
+config CHARGER_MONTEREY
+	bool "Experimental Quest 1 primary charge reduction"
+	depends on POWER_SUPPLY=y && QCOM_PMI8998_BATT_INFO=y
+	depends on MONTEREY_CHARGE_POLICY && CHARGER_QCOM_SMB2=n
+	select CRC32
+	help
+	  Allow a trusted in-kernel owner to reduce primary FCC and FV on
+	  a verified Quest PVT or PVT B. Requires exclusive gauge access
+	  and independent pack, input and safety supervision. Even profile
+	  checks issue MEM_IF writes. No automatic activation. Leave off.
+
+config TYPEC_MONTEREY_SINK
+	bool "Experimental Quest 1 fixed 5 V PD sink"
+	depends on CHARGER_MONTEREY && TYPEC_PMI8998_SINK_PHY
+	help
+	  Allow the same owner to negotiate PDO 1 and manage USB input
+	  current while charging. Requires independent VBUS measurement,
+	  fault shutdown and exclusive USBIN and PD PHY ownership. Never
+	  enable for firmware-managed charging. No automatic activation.
+
 config CHARGER_QCOM_PM8550B
 	tristate "Qualcomm PM8550B PMIC charger driver"
 	depends on MFD_SPMI_PMIC
