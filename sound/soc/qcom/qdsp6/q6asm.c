@@ -373,13 +373,14 @@ static int __q6asm_memory_unmap(struct audio_client *ac,
 static void q6asm_audio_client_free_buf(struct audio_client *ac,
 					struct audio_port_data *port)
 {
-	unsigned long flags;
+	struct audio_buffer *buf;
 
-	spin_lock_irqsave(&ac->lock, flags);
-	port->num_periods = 0;
-	spin_unlock_irqrestore(&ac->lock, flags);
-	kfree(port->buf);
-	port->buf = NULL;
+	scoped_guard(spinlock_irqsave, &ac->lock) {
+		buf = port->buf;
+		port->buf = NULL;
+		port->num_periods = 0;
+	}
+	kfree(buf);
 }
 
 /**
@@ -516,6 +517,8 @@ int q6asm_map_memory_regions(unsigned int dir, struct audio_client *ac,
 
 
 	ac->port[dir].buf = buf;
+	ac->port[dir].dsp_buf = 0;
+	atomic_set(&ac->port[dir].hw_ptr, 0);
 
 	buf[0].phys = phys;
 	buf[0].size = period_sz;

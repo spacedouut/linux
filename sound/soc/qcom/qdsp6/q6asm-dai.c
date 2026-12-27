@@ -53,6 +53,7 @@ enum stream_state {
 struct q6asm_dai_rtd {
 	struct work_struct playback_work;
 	bool defer_playback;
+	bool refill_capture;
 	struct snd_pcm_substream *substream;
 	struct snd_compr_stream *cstream;
 	struct snd_codec codec;
@@ -211,13 +212,23 @@ static void event_handler(uint32_t opcode, uint32_t token,
 		break;
 	case ASM_CLIENT_EVENT_DATA_READ_DONE:
 		snd_pcm_period_elapsed(substream);
-		if (prtd->state == Q6ASM_STREAM_RUNNING)
-			q6asm_read(prtd->audio_client, prtd->stream_id);
-
+		scoped_guard(spinlock_irqsave, &prtd->lock) {
+			if (prtd->refill_capture)
+				q6asm_read(prtd->audio_client, prtd->stream_id);
+		}
 		break;
 	default:
 		break;
 	}
+}
+
+static int q6asm_close_pcm(struct q6asm_dai_rtd *prtd)
+{
+	/* The DSP can return pending READ buffers as part of CMD_CLOSE. */
+	scoped_guard(spinlock_irqsave, &prtd->lock)
+		prtd->refill_capture = false;
+
+	return q6asm_cmd(prtd->audio_client, prtd->stream_id, CMD_CLOSE);
 }
 
 static int q6asm_dai_prepare(struct snd_soc_component *component,
@@ -243,8 +254,7 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
 	prtd->pcm_count = snd_pcm_lib_period_bytes(substream);
 	/* rate and channels are sent to audio driver */
 	if (prtd->state == Q6ASM_STREAM_RUNNING) {
-		/* clear the previous setup if any  */
-		ret = q6asm_cmd(prtd->audio_client, prtd->stream_id, CMD_CLOSE);
+		ret = q6asm_close_pcm(prtd);
 		if (ret < 0) {
 			dev_err(dev, "Failed to close q6asm stream %d\n", prtd->stream_id);
 			return ret;
@@ -309,21 +319,29 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
 							   runtime->rate,
 							   runtime->channels,
 							   prtd->bits_per_sample);
-
-		/* Queue the buffers */
-		for (i = 0; i < runtime->periods; i++)
-			q6asm_read(prtd->audio_client, prtd->stream_id);
-
 	}
-	if (ret < 0)
+	if (ret < 0) {
 		dev_info(dev, "%s: CMD Format block failed\n", __func__);
-	else
-		prtd->state = Q6ASM_STREAM_RUNNING;
+		goto format_err;
+	}
 
-	return ret;
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		for (i = 0; i < runtime->periods; i++) {
+			ret = q6asm_read(prtd->audio_client, prtd->stream_id);
+			if (ret < 0)
+				goto format_err;
+		}
+		scoped_guard(spinlock_irqsave, &prtd->lock)
+			prtd->refill_capture = true;
+	}
+	prtd->queue_ptr = 0;
+	prtd->state = Q6ASM_STREAM_RUNNING;
+	return 0;
 
+format_err:
+	q6routing_stream_close(soc_prtd->dai_link->id, substream->stream);
 routing_err:
-	q6asm_cmd(prtd->audio_client, prtd->stream_id,  CMD_CLOSE);
+	q6asm_close_pcm(prtd);
 open_err:
 	q6asm_unmap_memory_regions(substream->stream, prtd->audio_client);
 
@@ -410,6 +428,7 @@ static int q6asm_dai_open(struct snd_soc_component *component,
 
 	prtd->substream = substream;
 	prtd->defer_playback = pdata->msm8998 && substream->pcm->nonatomic;
+	spin_lock_init(&prtd->lock);
 	INIT_WORK(&prtd->playback_work, q6asm_playback_work);
 	prtd->audio_client = q6asm_audio_client_alloc(dev,
 				(q6asm_cb)event_handler, prtd, stream_id,
@@ -488,8 +507,7 @@ static int q6asm_dai_close(struct snd_soc_component *component,
 	disable_work_sync(&prtd->playback_work);
 	if (prtd->audio_client) {
 		if (prtd->state == Q6ASM_STREAM_RUNNING) {
-			q6asm_cmd(prtd->audio_client, prtd->stream_id,
-				  CMD_CLOSE);
+			q6asm_close_pcm(prtd);
 			q6asm_unmap_memory_regions(substream->stream,
 					   prtd->audio_client);
 		}
