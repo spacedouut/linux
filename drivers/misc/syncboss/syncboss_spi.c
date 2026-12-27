@@ -114,7 +114,7 @@ static const struct of_device_id oculus_syncboss_table[] = {
 /* The version of the header the driver is currently using */
 #define SYNCBOSS_DRIVER_HEADER_CURRENT_VERSION SYNCBOSS_DRIVER_HEADER_VERSION_V1
 
-static void syncboss_on_camera_probe(struct syncboss_dev_data *devdata);
+static int syncboss_on_camera_probe(struct syncboss_dev_data *devdata);
 static void syncboss_on_camera_release(struct syncboss_dev_data *devdata);
 static ssize_t syncboss_write(struct file *filp, const char __user *buf,
 			      size_t count, loff_t *f_pos);
@@ -774,19 +774,18 @@ static inline u8 calculate_checksum(const struct syncboss_transaction *trans, si
  * This *MUST* be called atomically with enqueueing the snooped packed in queue_tx_packet()
  * (ie. before releasing msg_queue_lock).
  */
-static void syncboss_snoop_write_locked(struct syncboss_dev_data *devdata, u8 packet_type)
+static int syncboss_snoop_write_locked(struct syncboss_dev_data *devdata, u8 packet_type)
 {
 	switch (packet_type) {
 	case SYNCBOSS_CAMERA_PROBE_MESSAGE_TYPE:
-		syncboss_on_camera_probe(devdata);
-		break;
+		return syncboss_on_camera_probe(devdata);
 	case SYNCBOSS_CAMERA_RELEASE_MESSAGE_TYPE:
 		syncboss_on_camera_release(devdata);
 		break;
 	default:
-		/* Nothing to do for this message type */
 		break;
 	}
+	return 0;
 }
 
 static unsigned long copy_buffer(void *dest, const void *src, size_t count, bool from_user)
@@ -835,10 +834,14 @@ static ssize_t queue_tx_packet(struct syncboss_dev_data *devdata, const void *bu
 				mutex_unlock(&devdata->msg_queue_lock);
 				return -EINVAL;
 			}
-			smsg->transaction_bytes += count;
-
 			packet_type = ((struct syncboss_data *)dest)->type;
-			syncboss_snoop_write_locked(devdata, packet_type);
+			status = syncboss_snoop_write_locked(devdata, packet_type);
+			if (status) {
+				memset(dest, 0, count);
+				mutex_unlock(&devdata->msg_queue_lock);
+				return status;
+			}
+			smsg->transaction_bytes += count;
 
 			mutex_unlock(&devdata->msg_queue_lock);
 
@@ -892,11 +895,13 @@ static ssize_t queue_tx_packet(struct syncboss_dev_data *devdata, const void *bu
 		status = -EBUSY;
 		goto err_locked;
 	}
+	packet_type = ((struct syncboss_data *)dest)->type;
+	status = syncboss_snoop_write_locked(devdata, packet_type);
+	if (status)
+		goto err_locked;
+
 	list_add_tail(&smsg->list, &devdata->msg_queue_list);
 	devdata->msg_queue_item_count++;
-
-	packet_type = ((struct syncboss_data *)dest)->type;
-	syncboss_snoop_write_locked(devdata, packet_type);
 
 	/*
 	 * Wake the kthread if one has been started. If streaming is stopped
@@ -2113,7 +2118,7 @@ static int syncboss_probe(struct spi_device *spi)
 		}
 		status = devm_request_irq(&spi->dev, devdata->timesync_irq,
 				timesync_irq_handler,
-				IRQF_ONESHOT | IRQF_TRIGGER_RISING,
+				IRQF_TRIGGER_RISING,
 				devdata->misc.name, devdata);
 		if (status < 0) {
 			dev_err(dev, "%s failed to setup syncboss timesync, error %d",
@@ -2175,14 +2180,16 @@ static void syncboss_remove(struct spi_device *spi)
 		misc_deregister(&devdata->misc_nsync);
 }
 
-static void syncboss_on_camera_probe(struct syncboss_dev_data *devdata)
+static int syncboss_on_camera_probe(struct syncboss_dev_data *devdata)
 {
-	dev_info(&devdata->spi->dev, "Turning on cameras");
-
 #ifdef CONFIG_SYNCBOSS_CAMERA_CONTROL
-	enable_cameras();
+	int ret = enable_cameras();
+
+	if (ret)
+		return ret;
 #endif
 	devdata->cameras_enabled = true;
+	return 0;
 }
 
 static ssize_t syncboss_write(struct file *filp, const char __user *buf,

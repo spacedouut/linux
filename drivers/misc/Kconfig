@@ -665,6 +665,8 @@ config SYNCBOSS_CAMERA_CONTROL
 	depends on SYNCBOSS && COMMON_CLK
 	help
 	  Sequence camera regulators and MCLK on SyncBoss probe and release
-	  commands. This does not provide a camera capture driver.
+	  commands. With built-in Qualcomm CAMSS and a camera graph in
+	  the device tree, also expose the sensors as V4L2 subdevices.
+	  SyncBoss firmware controls synchronized start and stop.
 
 endmenu
