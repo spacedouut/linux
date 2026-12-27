@@ -25,8 +25,10 @@ static int pmi8998_pack_temp(struct thermal_zone_device *tz, int *temp)
 	ret = regmap_bulk_read(map, BATT_INFO_TEMP_STS, status, sizeof(status));
 	if (ret)
 		return ret;
-	if (!(status[0] & BATT_TEMP_AVAIL) || (status[1] & BATT_MISSING_HW))
+	if (status[1] & BATT_MISSING_HW)
 		return -ENODATA;
+	if (!(status[0] & BATT_TEMP_AVAIL))
+		return -EAGAIN;
 
 	ret = regmap_bulk_read(map, BATT_INFO_TEMP, sample, sizeof(sample));
 	if (ret)
