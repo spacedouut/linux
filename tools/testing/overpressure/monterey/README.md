@@ -126,7 +126,12 @@ The Quest 1 card still identifies as Monterey. Use `amixer -D hw:0`
 with the actual card number. Do not run the stock 4.4 startup sequence.
 The 7.2 card boots its own ADSP and has no legacy EQ or gain controls.
 
-While idle, set both `PRIM_MI2S_RX Format` and `PRIM_MI2S_TX Format`
+Use `audio-smoke.sh --steamos-mi2s CARD_NUMBER` separately on an idle,
+output-locked boot with the default S16_LE format. It checks both output
+lockouts and muted switches, changes the shared format, repeats duplex,
+rejects a live format change and restores S16_LE.
+
+For a manual test, set both `PRIM_MI2S_RX Format` and `PRIM_MI2S_TX Format`
 to `S24_3LE` and both matching `Channels` controls to `Two` to test the
 SteamOS bus settings. The format controls refer to a single clock. A
 change while open must fail with EBUSY. Check both directions again
