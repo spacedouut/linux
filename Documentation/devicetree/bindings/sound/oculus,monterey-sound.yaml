@@ -26,7 +26,7 @@ properties:
     description: Active-high speaker amplifier enable
 
 patternProperties:
-  "^(playback|capture|pri-rx|pri-tx)-dai-link$":
+  "^(multimedia|playback|capture|pri-rx|pri-tx)-dai-link$":
     type: object
     additionalProperties: false
     properties:
@@ -53,10 +53,21 @@ required:
   - hp-det-gpios
   - headphone-gpios
   - speaker-gpios
-  - playback-dai-link
-  - capture-dai-link
   - pri-rx-dai-link
   - pri-tx-dai-link
+
+# Use one duplex PCM or the original separate playback and capture PCMs.
+oneOf:
+  - required:
+      - multimedia-dai-link
+    properties:
+      playback-dai-link: false
+      capture-dai-link: false
+  - required:
+      - playback-dai-link
+      - capture-dai-link
+    properties:
+      multimedia-dai-link: false
 
 additionalProperties: false
 
