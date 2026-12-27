@@ -156,6 +156,18 @@ config SND_SOC_QDSP6
 	 audio drivers. This includes q6asm, q6adm,
 	 q6afe interfaces to DSP using apr.
 
+config SND_SOC_MONTEREY
+	tristate "Oculus Quest 1 audio"
+	depends on QCOM_APR && QCOM_Q6V5_PAS && COMMON_CLK && GPIOLIB && I2C && SPI
+	select SND_SOC_QCOM_COMMON
+	select SND_SOC_QDSP6
+	select SND_SOC_CM7104
+	help
+	  Enable the primary MI2S link between the APQ8998 audio DSP and
+	  the CM7104 on the original Oculus Quest. This uses separate
+	  DSP sessions for playback and microphone capture. The board
+	  needs both ADSP firmware and the CM7104 firmware image.
+
 config SND_SOC_MSM8996
 	tristate "SoC Machine driver for MSM8996 and APQ8096 boards"
 	depends on QCOM_APR

@@ -1,0 +1,486 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Oculus Quest 1 primary MI2S and external amplifier interlock
+
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <linux/gpio/consumer.h>
+#include <linux/interrupt.h>
+#include <linux/module.h>
+#include <linux/platform_device.h>
+#include <linux/remoteproc/qcom_rproc.h>
+#include <sound/jack.h>
+#include <sound/pcm_params.h>
+#include <sound/soc.h>
+
+#include "../codecs/cm7104.h"
+#include "common.h"
+#include "qdsp6/q6afe.h"
+
+/* Neither board revision has a measured acoustic limit for this driver. */
+static bool bench_output;
+module_param(bench_output, bool, 0400);
+MODULE_PARM_DESC(bench_output, "Permit explicit minimum-gain routes for off-head testing");
+
+#define MONTEREY_RATE	48000
+#define MONTEREY_BCLK	(MONTEREY_RATE * 2 * 16)
+
+struct monterey {
+	struct snd_soc_card card;
+	struct snd_soc_component *codec;
+	struct snd_soc_jack jack;
+	struct gpio_desc *detect[2];
+	struct gpio_desc *speaker;
+	struct gpio_desc *headphone;
+	int irq[2];
+	int plugged;
+	struct delayed_work jack_work;
+	struct delayed_work start_work;
+	struct notifier_block ssr;
+	void *notifier;
+	struct mutex lock; /* stream state, mixer requests and both enables */
+	enum cm7104_output route;
+	bool mic;
+	bool playing;
+	bool capturing;
+	bool settled;
+	bool blocked;
+};
+
+static int monterey_off(struct monterey *m)
+{
+	int ret, hp;
+
+	ret = gpiod_set_value_cansleep(m->speaker, 0);
+	hp = gpiod_set_value_cansleep(m->headphone, 0);
+	return ret ?: hp;
+}
+
+static int monterey_detect(struct monterey *m)
+{
+	int left = gpiod_get_value_cansleep(m->detect[0]);
+	int right = gpiod_get_value_cansleep(m->detect[1]);
+
+	if (left < 0 || right < 0)
+		return -EIO;
+	return left || right;
+}
+
+static bool monterey_allowed(struct monterey *m, enum cm7104_output route)
+{
+	return bench_output && !m->blocked && m->plugged == (route == CM7104_HEADPHONE) &&
+	       monterey_detect(m) == m->plugged;
+}
+
+static int monterey_output(struct monterey *m)
+{
+	enum cm7104_output route = m->route;
+	int ret;
+
+	ret = monterey_off(m);
+	if (ret)
+		goto fail;
+	if (!m->playing || !m->settled || route == CM7104_OFF)
+		return cm7104_set_output(m->codec, CM7104_OFF);
+	if (!monterey_allowed(m, route)) {
+		ret = -ENODEV;
+		goto fail;
+	}
+	ret = cm7104_set_output(m->codec, route);
+	if (ret)
+		goto fail;
+
+	/* The socket can change during the I2C sequence. */
+	if (!monterey_allowed(m, route)) {
+		ret = -ENODEV;
+		goto fail;
+	}
+	ret = gpiod_set_value_cansleep(route == CM7104_SPEAKER ?
+				       m->speaker : m->headphone, 1);
+	if (!ret)
+		return 0;
+
+fail:
+	monterey_off(m);
+	m->route = CM7104_OFF;
+	cm7104_set_output(m->codec, CM7104_OFF);
+	return ret;
+}
+
+static void monterey_start(struct work_struct *work)
+{
+	struct monterey *m = container_of(to_delayed_work(work), struct monterey, start_work);
+
+	guard(mutex)(&m->lock);
+	if (!m->playing || m->blocked || delayed_work_pending(&m->start_work))
+		return;
+	m->settled = true;
+	if (m->route && monterey_output(m))
+		dev_warn(m->card.dev, "Playback route unavailable, keeping amplifiers off\n");
+}
+
+static void monterey_jack(struct work_struct *work)
+{
+	struct monterey *m = container_of(to_delayed_work(work), struct monterey, jack_work);
+	int plugged;
+
+	scoped_guard(mutex, &m->lock) {
+		if (m->blocked || delayed_work_pending(&m->jack_work))
+			return;
+		plugged = monterey_detect(m);
+		m->plugged = plugged;
+	}
+	if (plugged >= 0)
+		snd_soc_jack_report(&m->jack, plugged ? SND_JACK_HEADPHONE : 0,
+				    SND_JACK_HEADPHONE);
+}
+
+static void monterey_rescan(struct monterey *m)
+{
+	/* Break the connection on the first edge. Never select the other amp. */
+	monterey_off(m);
+	m->route = CM7104_OFF;
+	m->plugged = -1;
+	mod_delayed_work(system_percpu_wq, &m->jack_work, msecs_to_jiffies(150));
+}
+
+static irqreturn_t monterey_edge(int irq, void *data)
+{
+	struct monterey *m = data;
+
+	guard(mutex)(&m->lock);
+	monterey_rescan(m);
+	if (m->playing)
+		cm7104_set_output(m->codec, CM7104_OFF);
+	return IRQ_HANDLED;
+}
+
+static int monterey_quiesce(struct snd_soc_card *card)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(card);
+
+	guard(mutex)(&m->lock);
+	m->blocked = true;
+	m->playing = false;
+	m->settled = false;
+	m->capturing = false;
+	m->route = CM7104_OFF;
+	m->mic = false;
+	monterey_off(m);
+	if (m->codec) {
+		cm7104_set_capture(m->codec, false);
+		cm7104_set_output(m->codec, CM7104_OFF);
+	}
+	return 0;
+}
+
+static int monterey_resume(struct snd_soc_card *card)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(card);
+
+	guard(mutex)(&m->lock);
+	m->blocked = false;
+	monterey_rescan(m);
+	return 0;
+}
+
+static int monterey_ssr(struct notifier_block *nb, unsigned long event, void *data)
+{
+	struct monterey *m = container_of(nb, struct monterey, ssr);
+
+	if (event == QCOM_SSR_BEFORE_SHUTDOWN)
+		monterey_quiesce(&m->card);
+	return NOTIFY_OK;
+}
+
+static void monterey_link_exit(struct snd_soc_pcm_runtime *rtd)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(rtd->card);
+	int i;
+
+	monterey_quiesce(rtd->card);
+	if (m->notifier)
+		qcom_unregister_ssr_notifier(m->notifier, &m->ssr);
+	m->notifier = NULL;
+	for (i = 0; i < ARRAY_SIZE(m->irq); i++)
+		if (m->irq[i] > 0)
+			free_irq(m->irq[i], m);
+	cancel_delayed_work_sync(&m->jack_work);
+	cancel_delayed_work_sync(&m->start_work);
+	m->codec = NULL;
+}
+
+static int monterey_link_init(struct snd_soc_pcm_runtime *rtd)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(rtd->card);
+	int i, ret;
+
+	m->blocked = true;
+	memset(&m->jack, 0, sizeof(m->jack));
+	memset(m->irq, 0, sizeof(m->irq));
+	ret = snd_soc_card_jack_new(rtd->card, "Headphone Jack", SND_JACK_HEADPHONE,
+				    &m->jack);
+	if (ret)
+		return ret;
+	m->codec = snd_soc_rtd_to_codec(rtd, 0)->component;
+	m->ssr.notifier_call = monterey_ssr;
+	m->notifier = qcom_register_ssr_notifier("lpass", &m->ssr);
+	if (IS_ERR(m->notifier)) {
+		m->codec = NULL;
+		return PTR_ERR(m->notifier);
+	}
+
+	for (i = 0; i < ARRAY_SIZE(m->irq); i++) {
+		int irq = gpiod_to_irq(m->detect[i]);
+
+		if (irq < 0) {
+			ret = irq;
+			goto fail;
+		}
+		ret = request_threaded_irq(irq, NULL, monterey_edge,
+					   IRQF_ONESHOT | IRQF_TRIGGER_RISING |
+					   IRQF_TRIGGER_FALLING, "monterey-jack", m);
+		if (ret)
+			goto fail;
+		m->irq[i] = irq;
+	}
+	return monterey_resume(rtd->card);
+
+fail:
+	monterey_link_exit(rtd);
+	return ret;
+}
+
+static const char * const outputs[] = { "Off", "Speaker", "Headphone" };
+static SOC_ENUM_SINGLE_EXT_DECL(output_enum, outputs);
+
+static int route_get(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
+
+	guard(mutex)(&m->lock);
+	val->value.enumerated.item[0] = m->route;
+	return 0;
+}
+
+static int route_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
+	unsigned int route = val->value.enumerated.item[0];
+	int ret;
+
+	guard(mutex)(&m->lock);
+	if (route >= ARRAY_SIZE(outputs))
+		return -EINVAL;
+	if (route && !bench_output)
+		return -EPERM;
+	if (route && !monterey_allowed(m, route))
+		return -ENODEV;
+	if (m->route == route)
+		return 0;
+	m->route = route;
+	ret = monterey_output(m);
+	return ret ?: 1;
+}
+
+static int mic_get(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
+
+	guard(mutex)(&m->lock);
+	val->value.integer.value[0] = m->mic;
+	return 0;
+}
+
+static int mic_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
+	bool enable = val->value.integer.value[0];
+	int ret;
+
+	guard(mutex)(&m->lock);
+	if (m->blocked)
+		return -EHOSTDOWN;
+	if (m->mic == enable)
+		return 0;
+	ret = cm7104_set_capture(m->codec, m->capturing && enable);
+	if (ret) {
+		monterey_off(m);
+		m->route = CM7104_OFF;
+	}
+	m->mic = !ret && enable;
+	return ret ?: 1;
+}
+
+static const struct snd_kcontrol_new monterey_controls[] = {
+	SOC_ENUM_EXT("Playback Route", output_enum, route_get, route_put),
+	SOC_SINGLE_BOOL_EXT("Mic Capture Switch", 0, mic_get, mic_put),
+};
+
+static int monterey_trigger(struct snd_pcm_substream *substream, int cmd)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct monterey *m = snd_soc_card_get_drvdata(rtd->card);
+	bool run;
+
+	switch (cmd) {
+	case SNDRV_PCM_TRIGGER_START:
+	case SNDRV_PCM_TRIGGER_RESUME:
+	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+		run = true;
+		break;
+	case SNDRV_PCM_TRIGGER_STOP:
+	case SNDRV_PCM_TRIGGER_SUSPEND:
+	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
+		run = false;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	guard(mutex)(&m->lock);
+	if (m->blocked)
+		return run ? -EHOSTDOWN : 0;
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		int ret = cm7104_set_capture(m->codec, run && m->mic);
+
+		m->capturing = run && !ret;
+		if (ret) {
+			monterey_off(m);
+			m->route = CM7104_OFF;
+			m->mic = false;
+		}
+		return ret;
+	}
+
+	m->playing = run;
+	m->settled = false;
+	if (!run) {
+		cancel_delayed_work(&m->start_work);
+		return monterey_output(m);
+	}
+	mod_delayed_work(system_percpu_wq, &m->start_work, msecs_to_jiffies(50));
+	return 0;
+}
+
+static int monterey_startup(struct snd_pcm_substream *substream)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu = snd_soc_rtd_to_cpu(rtd, 0);
+	int ret;
+
+	ret = snd_soc_dai_set_fmt(cpu, SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_BP_FP);
+	if (ret || snd_soc_dai_active(snd_soc_rtd_to_codec(rtd, 0)))
+		return ret;
+
+	return snd_soc_dai_set_sysclk(cpu, Q6AFE_LPASS_CLK_ID_PRI_MI2S_IBIT,
+				      MONTEREY_BCLK, SND_SOC_CLOCK_OUT);
+}
+
+static void monterey_shutdown(struct snd_pcm_substream *substream)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+
+	monterey_trigger(substream, SNDRV_PCM_TRIGGER_STOP);
+	/* Both directions use the same codec DAI and bit clock. */
+	if (!snd_soc_dai_active(snd_soc_rtd_to_codec(rtd, 0)))
+		snd_soc_dai_set_sysclk(snd_soc_rtd_to_cpu(rtd, 0),
+				       Q6AFE_LPASS_CLK_ID_PRI_MI2S_IBIT, 0, SND_SOC_CLOCK_OUT);
+}
+
+static int monterey_fixup(struct snd_soc_pcm_runtime *rtd, struct snd_pcm_hw_params *params)
+{
+	struct snd_interval *channels = hw_param_interval(params, SNDRV_PCM_HW_PARAM_CHANNELS);
+	struct snd_interval *rate = hw_param_interval(params, SNDRV_PCM_HW_PARAM_RATE);
+
+	channels->min = channels->max = 2;
+	rate->min = rate->max = MONTEREY_RATE;
+	params_set_format(params, SNDRV_PCM_FORMAT_S16_LE);
+	return 0;
+}
+
+static const struct snd_soc_ops monterey_ops = {
+	.startup = monterey_startup,
+	.shutdown = monterey_shutdown,
+	.trigger = monterey_trigger,
+};
+
+static int monterey_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct snd_soc_dai_link *link;
+	struct monterey *m;
+	bool found = false;
+	int i, ret;
+
+	m = devm_kzalloc(dev, sizeof(*m), GFP_KERNEL);
+	if (!m)
+		return -ENOMEM;
+	mutex_init(&m->lock);
+	INIT_DELAYED_WORK(&m->jack_work, monterey_jack);
+	INIT_DELAYED_WORK(&m->start_work, monterey_start);
+	m->speaker = devm_gpiod_get(dev, "speaker", GPIOD_OUT_LOW);
+	if (IS_ERR(m->speaker))
+		return PTR_ERR(m->speaker);
+	m->headphone = devm_gpiod_get(dev, "headphone", GPIOD_OUT_LOW);
+	if (IS_ERR(m->headphone))
+		return PTR_ERR(m->headphone);
+	for (i = 0; i < ARRAY_SIZE(m->detect); i++) {
+		m->detect[i] = devm_gpiod_get_index(dev, "hp-det", i, GPIOD_IN);
+		if (IS_ERR(m->detect[i]))
+			return PTR_ERR(m->detect[i]);
+	}
+
+	m->card.owner = THIS_MODULE;
+	m->card.dev = dev;
+	m->card.driver_name = "Monterey";
+	m->card.controls = monterey_controls;
+	m->card.num_controls = ARRAY_SIZE(monterey_controls);
+	m->card.suspend_pre = monterey_quiesce;
+	m->card.resume_post = monterey_resume;
+	snd_soc_card_set_drvdata(&m->card, m);
+	ret = qcom_snd_parse_of(&m->card);
+	if (ret)
+		return ret;
+	for_each_card_prelinks(&m->card, i, link) {
+		link->ignore_suspend = 0;
+		if (!link->no_pcm)
+			continue;
+		link->be_hw_params_fixup = monterey_fixup;
+		link->ops = &monterey_ops;
+		if (link->id == PRIMARY_MI2S_RX) {
+			if (found)
+				return -EINVAL;
+			found = true;
+			link->init = monterey_link_init;
+			link->exit = monterey_link_exit;
+		}
+	}
+	if (!found)
+		return -EINVAL;
+
+	return devm_snd_soc_register_card(dev, &m->card);
+}
+
+static void monterey_poweroff(struct platform_device *pdev)
+{
+	monterey_quiesce(platform_get_drvdata(pdev));
+}
+
+static const struct of_device_id monterey_match[] = {
+	{ .compatible = "oculus,monterey-sound" },
+	{}
+};
+MODULE_DEVICE_TABLE(of, monterey_match);
+
+static struct platform_driver monterey_driver = {
+	.driver = {
+		.name = "monterey-sound",
+		.pm = &snd_soc_pm_ops,
+		.of_match_table = monterey_match,
+	},
+	.probe = monterey_probe,
+	.shutdown = monterey_poweroff,
+};
+module_platform_driver(monterey_driver);
+
+MODULE_DESCRIPTION("Oculus Quest 1 sound card");
+MODULE_LICENSE("GPL");
