@@ -195,20 +195,37 @@ static int cm_download(struct cm7104 *cm, u32 addr, const u8 *data, u32 size)
 /* Reset invalidates the programmed width, even if the request is unchanged. */
 static int cm_configure_aif1(struct cm7104 *cm, bool wide)
 {
+	u16 word = wide ? 0x0008 : 0;
+	u16 slot = wide ? 0x0300 : 0;
 	u8 width = wide ? 24 : 16;
+	bool program = !cm->ready || cm->aif1_width != width;
+	u32 value;
 	int ret;
 
-	if (cm->ready && cm->aif1_width == width)
-		return 0;
-
 	cm->aif1_width = 0;
-	ret = cm_update(cm, CM_I2S1, 0x000c, wide ? 0x0008 : 0);
+	if (program) {
+		ret = cm_update(cm, CM_I2S1, 0x000c, word);
+		if (ret)
+			return ret;
+		ret = cm_update(cm, CM_TDM1, 0x0300, slot);
+		if (ret)
+			return ret;
+	}
+
+	/* Check the hardware even on a same-width reopen after DSP reset. */
+	ret = cm_read(cm, CM_I2S1, &value);
 	if (ret)
 		return ret;
-	ret = cm_update(cm, CM_TDM1, 0x0300, wide ? 0x0300 : 0);
-	if (!ret)
-		cm->aif1_width = width;
-	return ret;
+	if ((value & 0x000c) != word)
+		return -EIO;
+	ret = cm_read(cm, CM_TDM1, &value);
+	if (ret)
+		return ret;
+	if ((value & 0x0300) != slot)
+		return -EIO;
+
+	cm->aif1_width = width;
+	return 0;
 }
 
 /* Program the codec before the board starts the shared bit clock. */
@@ -445,7 +462,12 @@ static int cm_boot(struct cm7104 *cm)
 	ret = cm_write(cm, CM_CLEAR, BIT(31));
 	if (ret)
 		return ret;
-	return cm_output(cm, CM7104_OFF);
+	ret = cm_output(cm, CM7104_OFF);
+	if (ret)
+		return ret;
+
+	/* A reset invalidates the previous capture mute. Check both channels. */
+	return cm_check_gain(cm, CM_MIC_GAIN, 0x8080);
 }
 
 static void cm_power_off(struct cm7104 *cm)
