@@ -11,6 +11,7 @@
 #include <linux/unaligned.h>
 #include <linux/workqueue.h>
 #include <soc/qcom/qcom-spmi-pmic.h>
+#include "pmi8998-usbin.h"
 
 #define BATT_SOC_BASE		0x4000
 #define BATT_SOC_SUBTYPE	(BATT_SOC_BASE + 0x05)
@@ -137,6 +138,7 @@ struct pmi8998_pack {
 	struct power_supply *usb;
 	struct power_supply *dc;
 	struct delayed_work poll;
+	int last_usb_type;
 	int last_status;
 	int last_capacity;
 	unsigned int last_path;
@@ -206,11 +208,20 @@ static int pmi8998_input_property(struct power_supply *psy,
 				  union power_supply_propval *val)
 {
 	struct pmi8998_pack *pack = power_supply_get_drvdata(psy);
+	struct pmi8998_usbin in;
 	bool usb = psy->desc->type == POWER_SUPPLY_TYPE_USB;
 	unsigned int data;
 	int ret;
 
 	switch (prop) {
+	case POWER_SUPPLY_PROP_USB_TYPE:
+		if (!usb)
+			return -EINVAL;
+		ret = pmi8998_stable_usbin(pack->map, &in);
+		if (ret && ret != -EAGAIN)
+			return ret;
+		val->intval = ret ? POWER_SUPPLY_USB_TYPE_UNKNOWN : pmi8998_usb_type(&in);
+		return 0;
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
 		if (!usb)
 			return -EINVAL;
@@ -245,10 +256,13 @@ static const enum power_supply_property pmi8998_usb_props[] = {
 	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_CURRENT_MAX,
+	POWER_SUPPLY_PROP_USB_TYPE,
 };
 
 static const struct power_supply_desc pmi8998_usb_desc = {
 	.name = "usb",
+	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) | BIT(POWER_SUPPLY_USB_TYPE_SDP) |
+		     BIT(POWER_SUPPLY_USB_TYPE_CDP) | BIT(POWER_SUPPLY_USB_TYPE_DCP),
 	.type = POWER_SUPPLY_TYPE_USB,
 	.properties = pmi8998_usb_props,
 	.num_properties = ARRAY_SIZE(pmi8998_usb_props),
@@ -367,10 +381,13 @@ static void pmi8998_poll(struct work_struct *work)
 	path &= SMB2_USE_USB | SMB2_USE_DC | SMB2_VALID;
 	path |= (usb & SMB2_PLUGIN) << 8;
 	path |= (dc & SMB2_PLUGIN) << 16;
-	if (path != pack->last_path) {
+	if (pmi8998_input_property(pack->usb, POWER_SUPPLY_PROP_USB_TYPE, &val))
+		val.intval = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+	if (path != pack->last_path || val.intval != pack->last_usb_type)
 		power_supply_changed(pack->usb);
+	pack->last_usb_type = val.intval;
+	if (path != pack->last_path)
 		power_supply_changed(pack->dc);
-	}
 	if (path != pack->last_path || status != pack->last_status ||
 	    capacity != pack->last_capacity)
 		power_supply_changed(pack->battery);
