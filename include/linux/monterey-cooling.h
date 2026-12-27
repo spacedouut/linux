@@ -25,7 +25,24 @@ static inline bool monterey_cooling_enabled(void)
 		of_machine_is_compatible("oculus,monterey-pvt-sdc"));
 }
 
-int monterey_fan_update(struct thermal_cooling_device *cdev, bool safe, bool cool,
-			bool bench);
+struct monterey_sample {
+	unsigned long seen;
+	int fraction;
+	bool cool;
+	bool safe;
+	bool ready;
+	bool bench;
+	bool capped;
+	bool tripped;
+};
+
+#ifdef CONFIG_MONTEREY_THERMAL
+void monterey_poll_now(void);
+#else
+static inline void monterey_poll_now(void) {}
+#endif
+
+int monterey_fan_update(struct thermal_cooling_device *cdev,
+			const struct monterey_sample *sample);
 
 #endif

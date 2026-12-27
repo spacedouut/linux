@@ -66,6 +66,10 @@ struct pwm_fan_ctx {
 	u32 pwm_usec_from_stopped;
 	u8 pwm_shutdown;
 	bool guarded;
+	bool standby;
+	bool full;
+	bool hold_clocks;
+	unsigned long next_drop;
 	bool force_full;
 	bool pwm_failed;
 	bool stopped;
@@ -202,11 +206,17 @@ static int pwm_fan_power_off(struct pwm_fan_ctx *ctx, bool force_disable)
 	state->duty_cycle = 0;
 	ret = pwm_apply_might_sleep(ctx->pwm, state);
 	if (ret) {
+		if (ctx->guarded)
+			state->enabled = true;
 		dev_err(ctx->dev, "failed to disable PWM\n");
 		return ret;
 	}
 
-	pwm_fan_switch_power(ctx, enable_regulator);
+	ret = pwm_fan_switch_power(ctx, enable_regulator);
+	if (ret && ctx->guarded) {
+		ctx->enabled = false;
+		return ret;
+	}
 
 	ctx->enabled = false;
 
@@ -222,6 +232,12 @@ static int  __set_pwm(struct pwm_fan_ctx *ctx, unsigned long pwm)
 	int ret = 0;
 
 	if (pwm > 0) {
+		if (ctx->guarded && !ctx->pwm_value) {
+			ctx->force_full = true;
+			ctx->good_samples = 0;
+			/* Pair with sample_timer() to discard pre-start feedback. */
+			ctx->last_check = smp_load_acquire(&ctx->tach_stamp);
+		}
 		if (ctx->enable_mode == pwm_off_reg_off)
 			/* pwm-fan hard disabled */
 			return 0;
@@ -439,10 +455,17 @@ pwm_fan_set_cur_state(struct thermal_cooling_device *cdev, unsigned long state)
 	if (state == ctx->pwm_fan_state)
 		return 0;
 
-	ret = __set_pwm(ctx, ctx->force_full ? MAX_PWM : ctx->pwm_fan_cooling_levels[state]);
+	/* Dropping a thermal vote must not bypass the supervised curve. */
+	if (ctx->guarded && !state)
+		ret = 0;
+	else
+		ret = __set_pwm(ctx, ctx->pwm_fan_cooling_levels[state]);
 	if (ret) {
-		if (ctx->guarded)
+		if (ctx->guarded) {
+			ctx->force_full = true;
+			ctx->good_samples = 0;
 			ctx->pwm_failed = true;
+		}
 		dev_err(&cdev->device, "Cannot set pwm!\n");
 		return ret;
 	}
@@ -458,14 +481,85 @@ static const struct thermal_cooling_device_ops pwm_fan_cooling_ops = {
 	.set_cur_state = pwm_fan_set_cur_state,
 };
 
+static ssize_t standby_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct pwm_fan_ctx *ctx = dev_get_drvdata(dev);
+
+	guard(mutex)(&ctx->lock);
+	return sysfs_emit(buf, "%u\n", ctx->standby);
+}
+
+static ssize_t standby_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct pwm_fan_ctx *ctx = dev_get_drvdata(dev);
+	unsigned int on;
+
+	if (kstrtouint(buf, 10, &on) || on > 1)
+		return -EINVAL;
+
+	guard(mutex)(&ctx->lock);
+	if (ctx->stopped)
+		return -ENODEV;
+	if (ctx->standby != on) {
+		ctx->standby = on;
+		monterey_poll_now();
+	}
+	return count;
+}
+static DEVICE_ATTR_RW(standby);
+
+static ssize_t full_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct pwm_fan_ctx *ctx = dev_get_drvdata(dev);
+
+	guard(mutex)(&ctx->lock);
+	return sysfs_emit(buf, "%u\n", ctx->full);
+}
+
+static ssize_t full_store(struct device *dev, struct device_attribute *attr,
+			  const char *buf, size_t count)
+{
+	struct pwm_fan_ctx *ctx = dev_get_drvdata(dev);
+	unsigned int on;
+	int ret;
+
+	if (kstrtouint(buf, 10, &on) || on > 1)
+		return -EINVAL;
+
+	guard(mutex)(&ctx->lock);
+	if (ctx->stopped)
+		return -ENODEV;
+	ctx->full = on;
+	if (on) {
+		ret = __set_pwm(ctx, MAX_PWM);
+		if (ret) {
+			ctx->pwm_failed = true;
+			ctx->force_full = true;
+			ctx->good_samples = 0;
+			return ret;
+		}
+	}
+	return count;
+}
+static DEVICE_ATTR_RW(full);
+
+static struct attribute *monterey_attrs[] = {
+	&dev_attr_standby.attr,
+	&dev_attr_full.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(monterey);
+
 #ifdef CONFIG_MONTEREY_THERMAL
 /* Called with the thermal list locked, never from the tachometer timer. */
-int monterey_fan_update(struct thermal_cooling_device *cdev, bool safe, bool cool,
-			bool bench)
+int monterey_fan_update(struct thermal_cooling_device *cdev,
+			const struct monterey_sample *sample)
 {
 	struct pwm_fan_ctx *ctx = cdev->devdata;
 	unsigned long stamp;
 	unsigned int rpm, pwm;
+	bool sleep, off;
 	int ret;
 
 	if (cdev->ops != &pwm_fan_cooling_ops || !ctx->guarded)
@@ -478,22 +572,48 @@ int monterey_fan_update(struct thermal_cooling_device *cdev, bool safe, bool coo
 	/* Pair with sample_timer() to exclude an older RPM reading. */
 	stamp = smp_load_acquire(&ctx->tach_stamp);
 	rpm = ctx->tach_count == 1 ? READ_ONCE(ctx->tachs[0].rpm) : 0;
-	if (!safe || ctx->pwm_failed || rpm < (bench ? 1500 : 1000) || rpm > 8000 ||
-	    time_after(jiffies, stamp + 2 * HZ)) {
+	sleep = ctx->standby && sample->fraction < 0 && !ctx->full &&
+		!ctx->pwm_fan_state && !monterey_gpu_test();
+	off = !ctx->pwm_value;
+	/* Zero RPM is expected only during a deliberately unpowered stop. */
+	if (!sample->safe || ctx->pwm_failed || ctx->tach_count != 1 ||
+	    rpm > 8000 || time_after(jiffies, stamp + 2 * HZ) ||
+	    (off ? !sleep : rpm < (sample->bench ? 1500 : 1000))) {
 		ctx->good_samples = 0;
 		ctx->force_full = true;
-	} else if (!cool || (monterey_gpu_test() && rpm < 1500)) {
+	} else if (sample->tripped) {
+		ctx->hold_clocks = true;
 		ctx->good_samples = 0;
-	} else if (ctx->force_full && stamp != ctx->last_check) {
+	} else if (!sample->cool || (monterey_gpu_test() && rpm < 1500)) {
+		ctx->good_samples = 0;
+	} else if ((ctx->force_full || ctx->hold_clocks) && stamp != ctx->last_check) {
 		if (ctx->good_samples < 5)
 			ctx->good_samples++;
-		if (ctx->good_samples == 5 && !monterey_gpu_test())
+		if (ctx->good_samples == 5 && !monterey_gpu_test()) {
 			ctx->force_full = false;
+			ctx->hold_clocks = false;
+		}
 	}
 	ctx->last_check = stamp;
 
-	/* Keep the governor's request independent of the safety override. */
-	pwm = ctx->force_full ? MAX_PWM : ctx->pwm_fan_cooling_levels[ctx->pwm_fan_state];
+	if (sample->tripped || ctx->force_full || ctx->full || ctx->pwm_fan_state) {
+		pwm = MAX_PWM;
+	} else if (sleep && sample->capped) {
+		pwm = 0;
+	} else {
+		unsigned int lo = ctx->pwm_fan_cooling_levels[0];
+
+		pwm = lo + (MAX_PWM - lo) * max(sample->fraction, 0) / 256;
+		if (pwm < ctx->pwm_value) {
+			/* Standby writes can trigger additional polls. */
+			if (time_before(jiffies, ctx->next_drop))
+				pwm = ctx->pwm_value;
+			else {
+				pwm = max(pwm, ctx->pwm_value - 8);
+				ctx->next_drop = jiffies + HZ;
+			}
+		}
+	}
 	if (ctx->pwm_failed || pwm != ctx->pwm_value) {
 		ret = __set_pwm(ctx, pwm);
 		if (ret) {
@@ -507,7 +627,8 @@ int monterey_fan_update(struct thermal_cooling_device *cdev, bool safe, bool coo
 	}
 
 	/* A GPU-only trial still requires fresh feedback at full duty. */
-	return !ctx->force_full || (monterey_gpu_test() && ctx->good_samples == 5);
+	return (!sleep && !ctx->hold_clocks && !ctx->force_full) ||
+	       (monterey_gpu_test() && ctx->good_samples == 5);
 }
 #endif
 
@@ -638,8 +759,11 @@ static int pwm_fan_probe(struct platform_device *pdev)
 
 	ctx->guarded = monterey_cooling_enabled();
 	ctx->force_full = ctx->guarded;
-	if (ctx->guarded)
+	if (ctx->guarded) {
+		ctx->enable_mode = pwm_disable_reg_disable;
 		ctx->pwm_shutdown = MAX_PWM;
+		ctx->next_drop = jiffies;
+	}
 	if (ctx->guarded && (ctx->pwm_fan_max_state != 1 ||
 			     ctx->pwm_fan_cooling_levels[0] != 120 ||
 			     ctx->pwm_fan_cooling_levels[1] != MAX_PWM))
@@ -770,7 +894,8 @@ static int pwm_fan_probe(struct platform_device *pdev)
 	ctx->info.info = channels;
 
 	hwmon = devm_hwmon_device_register_with_info(dev, "pwmfan",
-						     ctx, &ctx->info, NULL);
+						     ctx, &ctx->info,
+						     ctx->guarded ? monterey_groups : NULL);
 	if (IS_ERR(hwmon)) {
 		dev_err(dev, "Failed to register hwmon device\n");
 		return PTR_ERR(hwmon);

@@ -1,0 +1,18 @@
+What:		/sys/class/hwmon/hwmonX/standby
+Date:		December 2026
+Contact:	Linux Hardware Monitoring <linux-hwmon@vger.kernel.org>
+Description:
+		Available on the monitored Monterey pwmfan. Write 1 to allow
+		the fan to stop when every zone is below the start of its
+		ramp and both CPU policies are capped. Thermal votes, faults
+		and full override this request. Write 0 to resume automatic
+		control. Reads return the request, which defaults to 0.
+
+What:		/sys/class/hwmon/hwmonX/full
+Date:		December 2026
+Contact:	Linux Hardware Monitoring <linux-hwmon@vger.kernel.org>
+Description:
+		Available on the monitored Monterey pwmfan. Write 1 to request
+		full duty immediately or 0 to return to automatic control at
+		the next sample. Reads return the request, which defaults to 0.
+		Read pwm1 for the actual duty command.
