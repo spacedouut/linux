@@ -345,7 +345,40 @@ int cm7104_set_output(struct snd_soc_component *component, enum cm7104_output ou
 }
 EXPORT_SYMBOL_GPL(cm7104_set_output);
 
-int cm7104_set_capture(struct snd_soc_component *component, bool enable)
+/* Five-bit stereo gain fields. Keep the two mute bits independent. */
+static int cm_mic_volume(struct cm7104 *cm, const u8 volume[2], bool mute,
+			 bool change_mute)
+{
+	u16 gain = volume[0] << 9 | volume[1] << 1;
+	u16 value = gain | (mute ? 0x8080 : 0);
+	int ret;
+
+	if (volume[0] > 31 || volume[1] > 31)
+		return -EINVAL;
+	if (change_mute)
+		ret = cm_update(cm, CM_MIC_GAIN, 0xfefe, value);
+	else
+		ret = cm_update(cm, CM_MIC_GAIN, 0x3e3e, gain);
+	if (ret)
+		return ret;
+	return cm_check_gain(cm, CM_MIC_GAIN, value);
+}
+
+/* A live level change must not restart the DSP microphone array. */
+int cm7104_set_mic_volume(struct snd_soc_component *component, const u8 volume[2],
+			  bool active)
+{
+	struct cm7104 *cm = snd_soc_component_get_drvdata(component);
+
+	guard(mutex)(&cm->lock);
+	if (!cm->ready)
+		return -EHOSTDOWN;
+	return cm_mic_volume(cm, volume, !active, false);
+}
+EXPORT_SYMBOL_GPL(cm7104_set_mic_volume);
+
+int cm7104_set_capture(struct snd_soc_component *component, bool enable,
+		       const u8 volume[2])
 {
 	struct cm7104 *cm = snd_soc_component_get_drvdata(component);
 	int ret;
@@ -353,19 +386,13 @@ int cm7104_set_capture(struct snd_soc_component *component, bool enable)
 	guard(mutex)(&cm->lock);
 	if (!cm->ready)
 		return -EHOSTDOWN;
-	ret = cm_update(cm, CM_MIC_GAIN, 0x8080, 0x8080);
-	if (ret)
-		return ret;
-	ret = cm_check_gain(cm, CM_MIC_GAIN, 0x8080);
+	ret = cm_mic_volume(cm, volume, true, true);
 	if (ret)
 		return ret;
 	ret = cm_write(cm, CM_ARRAY, enable);
 	if (ret || !enable)
 		return ret;
-	ret = cm_update(cm, CM_MIC_GAIN, 0xfefe, 0);
-	if (ret)
-		return ret;
-	return cm_check_gain(cm, CM_MIC_GAIN, 0);
+	return cm_mic_volume(cm, volume, false, true);
 }
 EXPORT_SYMBOL_GPL(cm7104_set_capture);
 
