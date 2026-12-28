@@ -196,7 +196,7 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 {
 	struct monterey_sample *sample = data;
 	struct thermal_trip_desc *td;
-	bool active = false, passive = false, critical = false, battery;
+	bool active = false, passive = false, critical = false, battery, gpu;
 	int temp, high, low, span;
 	unsigned int i;
 
@@ -216,6 +216,7 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 		return -ENODATA;
 
 	battery = i == ARRAY_SIZE(zones) - 1;
+	gpu = i == 8 || i == 9;
 	high = battery ? 48000 : 85000;
 	low = battery ? 46000 : 84000;
 	for_each_trip_desc(tz, td) {
@@ -230,7 +231,8 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 			const char *type = instance->cdev->type;
 
 			if (trip->type == THERMAL_TRIP_PASSIVE && trip->temperature > 0 &&
-			    trip->temperature <= 75000 && !strncmp(type, "cpufreq-", 8))
+			    trip->temperature <= (gpu ? 70000 : 75000) &&
+			    !strncmp(type, gpu ? "devfreq-" : "cpufreq-", 8))
 				passive = true;
 			if (trip->type == THERMAL_TRIP_ACTIVE && !strcmp(type, "pwm-fan") &&
 			    trip->temperature > 0 && trip->temperature <= high) {
@@ -240,7 +242,8 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 			}
 		}
 	}
-	if (!active || (i < 8 && (!passive || !critical)))
+	if (!active || (i < 8 && (!passive || !critical)) ||
+	    (gpu && auto_scale && monterey_gpu_test() && !passive))
 		return -ENODEV;
 	/* Linux reports both TSENS and battery in millidegrees Celsius. */
 	span = battery ? 12000 : 30000;

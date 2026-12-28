@@ -318,6 +318,15 @@ def check_dt(tree, meta, parser, usb3=False, gpu_calibration=None, *, venus=Fals
         link(gpu, "vdd-supply", rail)
         link(gpu, "qcom,gfx-mem-acc-syscon", SOC + "syscon@1fc0000")
         cells(gpu, "#cooling-cells", [2])
+        for side in ("bottom", "top"):
+            zone = f"/thermal-zones/gpu-{side}-thermal"
+            trip = zone + "/trips/gpu-passive"
+            cooling = zone + "/cooling-maps/map2"
+            require(prop(trip, "type").as_str() == "passive", f"{trip}: wrong trip type")
+            cells(trip, "temperature", [70000])
+            cells(trip, "hysteresis", [10000])
+            link(cooling, "trip", trip)
+            link(cooling, "cooling-device", gpu, 0, 0xffffffff)
         require(prop(rail, "regulator-always-on") == b"", "missing GFX hold")
         cells(rail, "regulator-enable-ramp-delay", [500])
         cells(rail, "regulator-min-microvolt", [rows[0][2]])
