@@ -15,6 +15,7 @@
 /* Keep initial OSM bring-up at row zero unless this boot opts into scaling. */
 static unsigned int monterey_max_khz __ro_after_init = 300000;
 static unsigned int cpu4_max_khz __ro_after_init;
+static bool auto_scale __ro_after_init;
 
 /*
  * Keep a single boot argument. An older kernel rejects a pair as an
@@ -27,6 +28,11 @@ static int set_ceiling(const char *val, const struct kernel_param *kp)
 
 	monterey_max_khz = 300000;
 	cpu4_max_khz = 0;
+	auto_scale = false;
+	if (!strcmp(val, "auto")) {
+		auto_scale = true;
+		return 0;
+	}
 	if (!strchr(val, ','))
 		return param_set_uint(val, kp);
 
@@ -44,6 +50,8 @@ static int set_ceiling(const char *val, const struct kernel_param *kp)
 
 static int get_ceiling(char *buf, const struct kernel_param *kp)
 {
+	if (auto_scale)
+		return scnprintf(buf, PAGE_SIZE, "auto\n");
 	if (!cpu4_max_khz)
 		return param_get_uint(buf, kp);
 
@@ -55,7 +63,7 @@ static const struct kernel_param_ops ceiling_ops = {
 	.get = get_ceiling,
 };
 module_param_cb(monterey_max_khz, &ceiling_ops, &monterey_max_khz, 0444);
-MODULE_PARM_DESC(monterey_max_khz, "Quest CPU test ceiling in kHz, common or CPU0,CPU4");
+MODULE_PARM_DESC(monterey_max_khz, "Quest CPU ceiling in kHz, common, CPU0,CPU4 or auto");
 
 /* The two policies share neither their clock nor their cap request. */
 static DEFINE_MUTEX(limits_lock);
@@ -188,7 +196,7 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 {
 	struct monterey_sample *sample = data;
 	struct thermal_trip_desc *td;
-	bool active = false, passive = false, critical = false, battery;
+	bool active = false, passive = false, critical = false, battery, gpu;
 	int temp, high, low, span;
 	unsigned int i;
 
@@ -208,6 +216,7 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 		return -ENODATA;
 
 	battery = i == ARRAY_SIZE(zones) - 1;
+	gpu = i == 8 || i == 9;
 	high = battery ? 48000 : 85000;
 	low = battery ? 46000 : 84000;
 	for_each_trip_desc(tz, td) {
@@ -222,7 +231,8 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 			const char *type = instance->cdev->type;
 
 			if (trip->type == THERMAL_TRIP_PASSIVE && trip->temperature > 0 &&
-			    trip->temperature <= 75000 && !strncmp(type, "cpufreq-", 8))
+			    trip->temperature <= (gpu ? 70000 : 75000) &&
+			    !strncmp(type, gpu ? "devfreq-" : "cpufreq-", 8))
 				passive = true;
 			if (trip->type == THERMAL_TRIP_ACTIVE && !strcmp(type, "pwm-fan") &&
 			    trip->temperature > 0 && trip->temperature <= high) {
@@ -232,7 +242,8 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 			}
 		}
 	}
-	if (!active || (i < 8 && (!passive || !critical)))
+	if (!active || (i < 8 && (!passive || !critical)) ||
+	    (gpu && auto_scale && monterey_gpu_test() && !passive))
 		return -ENODEV;
 	/* Linux reports both TSENS and battery in millidegrees Celsius. */
 	span = battery ? 12000 : 30000;
@@ -250,10 +261,10 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 	if (temp > low)
 		sample->cool = false;
 
-	/* Paired ceilings and GPU trials retain the early full-speed guard. */
+	/* Isolated trials stop at the start of the fan ramp. */
 	if (sample->bench && temp <= 0)
 		return -ERANGE;
-	if ((cpu4_max_khz || monterey_gpu_test()) && temp >= high - span)
+	if (!auto_scale && (cpu4_max_khz || monterey_gpu_test()) && temp >= high - span)
 		return -ERANGE;
 
 	return 0;
@@ -306,6 +317,10 @@ static void check_cooling(struct work_struct *work)
 	scoped_guard(mutex, &limits_lock) {
 		for (i = 0; i < ARRAY_SIZE(limits); i++)
 			sample.safe &= freq_qos_request_active(&limits[i]);
+#ifdef CONFIG_DRM_MSM_A540_KGSL
+		if (auto_scale && monterey_gpu_test())
+			sample.safe &= dev_pm_qos_request_active(&gpu_limit);
+#endif
 	}
 	allow = !for_each_thermal_cooling_device(check_fan, &sample) && sample.ready;
 
@@ -315,13 +330,16 @@ static void check_cooling(struct work_struct *work)
 #ifdef CONFIG_DRM_MSM_A540_KGSL
 	update_gpu_limit(allow && sample.safe && sample.cool);
 #endif
-	allow &= monterey_max_khz > 300000;
+	allow &= auto_scale || monterey_max_khz > 300000;
 	/* A standby stop must wait for both CPU votes to reach row zero. */
 	capped = !allow && sample.safe;
 
 	for (i = 0; i < ARRAY_SIZE(limits); i++) {
 		unsigned int requested = i && cpu4_max_khz ? cpu4_max_khz : monterey_max_khz;
-		unsigned int cap = allow ? min(max_khz[i], requested) : 300000;
+		unsigned int cap = auto_scale ? max_khz[i] : min(max_khz[i], requested);
+
+		if (!allow)
+			cap = 300000;
 
 		if (freq_qos_request_active(&limits[i]) &&
 		    freq_qos_update_request(&limits[i], cap) < 0) {
@@ -350,16 +368,20 @@ static int __init monterey_cooling_init(void)
 	if (!of_device_is_available(osm))
 		return 0;
 
-	if (cpu4_max_khz &&
+	if ((auto_scale || cpu4_max_khz) &&
 	    (!of_machine_is_compatible("oculus,monterey-pvt-b-sdc") ||
 	     of_property_read_variable_u32_array(of_root, "qcom,board-id", id, 2, 2) != 2 ||
 	     id[0] != 8 || id[1] != 0x0c)) {
-		pr_warn("paired ceilings require PVT B SDC, keeping row zero\n");
+		pr_warn("automatic or paired ceilings require PVT B SDC, keeping row zero\n");
+		auto_scale = false;
 		monterey_max_khz = 300000;
 		cpu4_max_khz = 0;
 	}
-	pr_info("requested ceilings %u/%u kHz\n", monterey_max_khz,
-		cpu4_max_khz ?: monterey_max_khz);
+	if (auto_scale)
+		pr_info("automatic CPU scaling after cooling checks\n");
+	else
+		pr_info("requested ceilings %u/%u kHz\n", monterey_max_khz,
+			cpu4_max_khz ?: monterey_max_khz);
 
 	/* Register before the OSM and before the fan can probe. */
 	ret = cpufreq_register_notifier(&monterey_nb, CPUFREQ_POLICY_NOTIFIER);

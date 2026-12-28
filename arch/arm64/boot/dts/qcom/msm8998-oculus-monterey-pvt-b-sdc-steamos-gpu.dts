@@ -10,3 +10,37 @@
 	qcom,gfx-mem-acc-syscon = <&tcsr_regs_2>;
 	#cooling-cells = <2>;
 };
+
+&{/thermal-zones/gpu-bottom-thermal} {
+	trips {
+		gpu_bottom_passive: gpu-passive {
+			temperature = <70000>;
+			hysteresis = <10000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map2 {
+			trip = <&gpu_bottom_passive>;
+			cooling-device = <&adreno_gpu 0 THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/gpu-top-thermal} {
+	trips {
+		gpu_top_passive: gpu-passive {
+			temperature = <70000>;
+			hysteresis = <10000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map2 {
+			trip = <&gpu_top_passive>;
+			cooling-device = <&adreno_gpu 0 THERMAL_NO_LIMIT>;
+		};
+	};
+};
