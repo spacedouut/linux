@@ -10,6 +10,7 @@
 #include <sound/jack.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
+#include <sound/tlv.h>
 
 #include "../codecs/cm7104.h"
 #include "common.h"
@@ -44,6 +45,7 @@ struct monterey {
 	void *notifier;
 	struct mutex lock; /* stream state, mixer requests and both enables */
 	unsigned int route;
+	u8 mic_volume[2];
 	bool mic;
 	bool playing;
 	bool capturing;
@@ -222,20 +224,24 @@ static irqreturn_t monterey_edge(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+static void monterey_capture_fault(struct monterey *m)
+{
+	/* A failed mute may leave a live microphone. Require a full restart. */
+	monterey_off(m);
+	cm7104_power_off(m->codec);
+	m->blocked = true;
+	m->playing = false;
+	m->capturing = false;
+	monterey_clear_route(m);
+	monterey_clear_mic(m);
+}
+
 static int monterey_capture(struct monterey *m, bool enable)
 {
-	int ret = cm7104_set_capture(m->codec, enable);
+	int ret = cm7104_set_capture(m->codec, enable, m->mic_volume);
 
-	if (ret) {
-		/* A failed mute may leave a live microphone. Require a full restart. */
-		monterey_off(m);
-		cm7104_power_off(m->codec);
-		m->blocked = true;
-		m->playing = false;
-		m->capturing = false;
-		monterey_clear_route(m);
-		monterey_clear_mic(m);
-	}
+	if (ret)
+		monterey_capture_fault(m);
 	return ret;
 }
 
@@ -392,6 +398,45 @@ static int route_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
 	return monterey_set_route(m, val->value.enumerated.item[0], 0);
 }
 
+static const DECLARE_TLV_DB_SCALE(mic_volume_tlv, -1725, 75, 0);
+
+static int mic_volume_get(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
+
+	guard(mutex)(&m->lock);
+	val->value.integer.value[0] = m->mic_volume[0];
+	val->value.integer.value[1] = m->mic_volume[1];
+	return 0;
+}
+
+static int mic_volume_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
+	u8 volume[2];
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(volume); i++) {
+		if (val->value.integer.value[i] < 0 || val->value.integer.value[i] > 31)
+			return -EINVAL;
+		volume[i] = val->value.integer.value[i];
+	}
+
+	guard(mutex)(&m->lock);
+	if (m->blocked)
+		return -EHOSTDOWN;
+	if (!memcmp(volume, m->mic_volume, sizeof(volume)))
+		return 0;
+
+	ret = cm7104_set_mic_volume(m->codec, volume, m->capturing && m->mic);
+	if (ret) {
+		monterey_capture_fault(m);
+		return ret;
+	}
+	memcpy(m->mic_volume, volume, sizeof(volume));
+	return 1;
+}
+
 static int mic_get(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
 {
 	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
@@ -531,6 +576,8 @@ static const struct snd_kcontrol_new monterey_controls[] = {
 	SOC_ENUM_EXT("PRIM_MI2S_TX Format", format_enum, format_get, format_put),
 	SOC_ENUM_EXT("PRIM_MI2S_RX Channels", channels_enum, channels_get, channels_put),
 	SOC_ENUM_EXT("PRIM_MI2S_TX Channels", channels_enum, channels_get, channels_put),
+	SOC_DOUBLE_EXT_TLV("MIC Volume", SND_SOC_NOPM, 9, 1, 31, 0,
+			   mic_volume_get, mic_volume_put, mic_volume_tlv),
 };
 
 /* Either spelling can be the first one written. Cache IDs after registration. */
