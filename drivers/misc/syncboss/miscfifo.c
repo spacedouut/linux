@@ -12,6 +12,17 @@
 #define MIN_FIFO_SIZE	(REC_MAX_LENGTH + REC_SIZE)
 #define CLIENT_NAME_SIZE 64
 
+/* Called with consumer_lock held. Producers use a different lock. */
+static bool miscfifo_record_ready(struct miscfifo_client *client)
+{
+	if (kfifo_is_empty(&client->fifo))
+		return false;
+
+	/* Pair with kfifo_copy_in() before reading the record length or data. */
+	smp_rmb();
+	return true;
+}
+
 ssize_t miscfifo_fop_read(struct file *file,
 	char __user *buf, size_t len, loff_t *off)
 {
@@ -20,7 +31,7 @@ ssize_t miscfifo_fop_read(struct file *file,
 	struct miscfifo_client *client = file->private_data;
 
 	mutex_lock(&client->consumer_lock);
-	while (kfifo_is_empty(&client->fifo)) {
+	while (!miscfifo_record_ready(client)) {
 		if (file->f_flags & O_NONBLOCK) {
 			rc = -EAGAIN;
 			goto exit_unlock;
@@ -53,7 +64,7 @@ ssize_t miscfifo_fop_read_many(struct file *file,
 	struct miscfifo_client *client = file->private_data;
 
 	mutex_lock(&client->consumer_lock);
-	while (kfifo_is_empty(&client->fifo)) {
+	while (!miscfifo_record_ready(client)) {
 		if (file->f_flags & O_NONBLOCK) {
 			rc = -EAGAIN;
 			goto exit_unlock;
@@ -86,7 +97,7 @@ ssize_t miscfifo_fop_read_many(struct file *file,
 		 * the fifo is empty, so that we don't copy out zero bytes
 		 * in kfifo_to_user.
 		 */
-		if (kfifo_is_empty(&client->fifo) || kfifo_peek_len(&client->fifo) > len)
+		if (!miscfifo_record_ready(client) || kfifo_peek_len(&client->fifo) > len)
 			break;
 		rc = kfifo_to_user(&client->fifo, buf, len, &copied);
 		if (rc != 0)
