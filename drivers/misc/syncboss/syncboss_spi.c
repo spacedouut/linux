@@ -1079,7 +1079,7 @@ static void maybe_sleep(u64 prev_transaction_start_time_ns, u64 prev_transaction
 {
 	u64 time_to_wait_us;
 	u64 period_requirement_ns = 0;
-	u64 setup_requirement_ns = 0;
+	u64 setup_us = 0;
 	u64 now_ns;
 	u64 time_since_prev_transaction_start_ns;
 	u64 time_since_prev_transaction_end_ns;
@@ -1095,9 +1095,11 @@ static void maybe_sleep(u64 prev_transaction_start_time_ns, u64 prev_transaction
 		period_requirement_ns = transaction_period_ns - time_since_prev_transaction_start_ns;
 
 	if (time_since_prev_transaction_end_ns < min_time_between_transactions_ns)
-		setup_requirement_ns = min_time_between_transactions_ns - time_since_prev_transaction_end_ns;
+		setup_us = DIV_ROUND_UP(min_time_between_transactions_ns -
+					time_since_prev_transaction_end_ns, NSEC_PER_USEC);
 
-	time_to_wait_us = max(period_requirement_ns, setup_requirement_ns) / NSEC_PER_USEC;
+	/* Only the polling period may use early wakeup slack. */
+	time_to_wait_us = max(period_requirement_ns / NSEC_PER_USEC, setup_us);
 
 	if (time_to_wait_us <= 0)
 		return;
@@ -1113,7 +1115,7 @@ static void maybe_sleep(u64 prev_transaction_start_time_ns, u64 prev_transaction
 		 * For longer delays sleep. Use usleep_range() to
 		 * allow wake-ups to be coalesced.
 		 */
-		usleep_range(time_to_wait_us - SYNCBOSS_SCHEDULING_SLOP_US,
+		usleep_range(max(setup_us, time_to_wait_us - SYNCBOSS_SCHEDULING_SLOP_US),
 			     time_to_wait_us + SYNCBOSS_SCHEDULING_SLOP_US);
 	}
 }

@@ -59,6 +59,21 @@ static int syncboss_enum_code(struct v4l2_subdev *sd, struct v4l2_subdev_state *
 	return 0;
 }
 
+static int syncboss_enum_frame_size(struct v4l2_subdev *sd,
+				    struct v4l2_subdev_state *state,
+				    struct v4l2_subdev_frame_size_enum *fse)
+{
+	struct v4l2_subdev_format fmt = { .pad = fse->pad };
+
+	if (fse->index || syncboss_format(sd, state, &fmt) ||
+	    fse->code != fmt.format.code)
+		return -EINVAL;
+
+	fse->min_width = fse->max_width = fmt.format.width;
+	fse->min_height = fse->max_height = fmt.format.height;
+	return 0;
+}
+
 static int syncboss_arm(struct v4l2_subdev *sd, int enable)
 {
 	/* Group start and stop use SyncBoss commands 44 and 45. */
@@ -71,6 +86,7 @@ static const struct v4l2_subdev_video_ops syncboss_video_ops = {
 
 static const struct v4l2_subdev_pad_ops syncboss_pad_ops = {
 	.enum_mbus_code = syncboss_enum_code,
+	.enum_frame_size = syncboss_enum_frame_size,
 	.get_fmt = syncboss_format,
 	.set_fmt = syncboss_format,
 };
