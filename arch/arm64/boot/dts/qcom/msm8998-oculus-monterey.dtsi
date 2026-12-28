@@ -16,6 +16,11 @@
 / {
 	qcom,msm-id = <319 0x20001>;
 
+	ipd-sensor {
+		compatible = "oculus,monterey-ipd";
+		io-channels = <&pm8998_adc ADC5_GPIO6>;
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 

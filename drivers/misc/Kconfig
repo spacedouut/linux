@@ -669,6 +669,15 @@ config SYNCBOSS_CAMERA_CONTROL
 	  the device tree, also expose the sensors as V4L2 subdevices.
 	  SyncBoss firmware controls synchronized start and stop.
 
+config MONTEREY_IPD
+	tristate "Oculus Quest lens separation slider compatibility"
+	depends on ARCH_QCOM && OF && IIO && SYSFS
+	help
+	  Expose the Monterey potentiometer at the legacy VADC sysfs path
+	  used by the Quest SteamVR driver. The PM8998 IIO driver performs
+	  the conversion and userspace applies the factory calibration.
+	  Say N if only the standard IIO voltage interface is needed.
+
 config MONTEREY_ASHMEM
 	tristate "Quest 1 ashmem tracking regions (EXPERIMENTAL)"
 	depends on ARM64 && !COMPAT && TMPFS && ANDROID_BINDER_IPC && SYNCBOSS && m
