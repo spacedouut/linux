@@ -34,6 +34,7 @@ struct a540_kgsl {
 	struct drm_gem_object *store_bo;
 	struct kgsl_devmemstore *store;
 	u64 store_iova;
+	atomic_t alwayson_users;
 	struct xarray objects;
 };
 
@@ -258,6 +259,8 @@ static bool nonraw_ioctl(struct msm_context *ctx, unsigned int cmd)
 	case IOCTL_KGSL_TIMESTAMP_EVENT:
 	case IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID:
 	case IOCTL_KGSL_CMDSTREAM_READTIMESTAMP_CTXTID:
+	case IOCTL_KGSL_PERFCOUNTER_GET:
+	case IOCTL_KGSL_PERFCOUNTER_PUT:
 		return a540_kgsl_render_allowed(ctx);
 	default:
 		return false;
@@ -893,6 +896,8 @@ static long a540_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		struct kgsl_gpu_command command;
 		struct kgsl_device_waittimestamp_ctxtid wait;
 		struct kgsl_cmdstream_readtimestamp_ctxtid read;
+		struct kgsl_perfcounter_get get;
+		struct kgsl_perfcounter_put put;
 	} u = {};
 	u32 new_id = 0;
 	u64 addr;
@@ -913,6 +918,27 @@ static long a540_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return set_max_priority_tid(ctx->kgsl->gpu, u.tid);
 	case IOCTL_KGSL_DEVICE_GETPROPERTY:
 		return get_property(priv->gpu, ctx, &u.prop);
+	case IOCTL_KGSL_PERFCOUNTER_GET:
+		/*
+		 * Vulkan timestamp queries use the same fixed counter as
+		 * a5xx_get_timestamp(). No selector or power change is needed.
+		 * Account for the lease on this file only after copyout.
+		 */
+		if (u.get.groupid != KGSL_PERFCOUNTER_GROUP_ALWAYSON)
+			return -EPERM;
+		if (u.get.countable)
+			return -EINVAL;
+		u.get.offset = REG_A5XX_RBBM_ALWAYSON_COUNTER_LO;
+		u.get.offset_hi = REG_A5XX_RBBM_ALWAYSON_COUNTER_HI;
+		if (copy_to_user(ptr, &u.get, sizeof(u.get)))
+			return -EFAULT;
+		return atomic_add_unless(&ctx->kgsl->alwayson_users, 1, INT_MAX) ? 0 : -EOVERFLOW;
+	case IOCTL_KGSL_PERFCOUNTER_PUT:
+		if (u.put.groupid != KGSL_PERFCOUNTER_GROUP_ALWAYSON)
+			return -EPERM;
+		if (u.put.countable)
+			return -EINVAL;
+		return atomic_dec_if_positive(&ctx->kgsl->alwayson_users) < 0 ? -EINVAL : 0;
 	case IOCTL_KGSL_DRAWCTXT_CREATE:
 		ret = create_context(dev, ctx, &u.create);
 		break;
