@@ -19,6 +19,10 @@ static struct dma_fence *msm_job_run(struct drm_sched_job *job)
 	unsigned nr_cmds = submit->nr_cmds;
 	int i, ret;
 
+	/* The scheduler has resolved the wait on this context's entity. */
+	if (submit->kgsl_sync_only)
+		return dma_fence_get_stub();
+
 	mutex_lock(&dev->gem_lru_mutex);
 
 	for (i = 0; i < submit->nr_bos; i++) {

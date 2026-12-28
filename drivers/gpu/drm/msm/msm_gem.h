@@ -469,6 +469,7 @@ struct msm_gem_submit {
 	bool fault_dumped:1;/* Limit devcoredump dumping to one per submit */
 	bool in_rb : 1;     /* "sudo" mode, copy cmds into RB */
 	bool has_exec : 1;  /* @exec is initialized. */
+	bool kgsl_sync_only : 1; /* A540 dependency without a GPU command */
 	struct msm_ringbuffer *ring;
 	unsigned int nr_cmds;
 	unsigned int nr_bos;
