@@ -261,7 +261,6 @@ static struct drm_framebuffer *mdss_import(struct drm_device *dev,
 static int mdss_modeset(struct mdss_display *d, struct drm_atomic_commit *state,
 			struct drm_framebuffer **fb, const struct mdss_layer *layers)
 {
-	struct drm_connector_state *conn;
 	struct drm_crtc_state *cs;
 	struct drm_plane *plane;
 	struct drm_plane_state *ps;
@@ -270,16 +269,26 @@ static int mdss_modeset(struct mdss_display *d, struct drm_atomic_commit *state,
 	cs = drm_atomic_get_crtc_state(state, d->crtc);
 	if (IS_ERR(cs))
 		return PTR_ERR(cs);
-	conn = drm_atomic_get_connector_state(state, d->connector);
-	if (IS_ERR(conn))
-		return PTR_ERR(conn);
-	ret = drm_atomic_set_crtc_for_connector(conn, fb ? d->crtc : NULL);
-	if (ret)
-		return ret;
-	ret = drm_atomic_set_mode_for_crtc(cs, fb ? &d->mode : NULL);
-	if (ret)
-		return ret;
-	cs->active = !!fb;
+
+	/*
+	 * Only blank and unblank change the fixed DSI route. Including the
+	 * connector on every flip makes the atomic helpers briefly clear
+	 * encoder->crtc while the DPU vblank IRQ can still read it.
+	 */
+	if (!fb || !mdss_active(d)) {
+		struct drm_connector_state *conn;
+
+		conn = drm_atomic_get_connector_state(state, d->connector);
+		if (IS_ERR(conn))
+			return PTR_ERR(conn);
+		ret = drm_atomic_set_crtc_for_connector(conn, fb ? d->crtc : NULL);
+		if (ret)
+			return ret;
+		ret = drm_atomic_set_mode_for_crtc(cs, fb ? &d->mode : NULL);
+		if (ret)
+			return ret;
+		cs->active = !!fb;
+	}
 
 	/*
 	 * A previous DRM master may have left a cursor or overlay above
