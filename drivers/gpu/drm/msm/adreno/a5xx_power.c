@@ -365,6 +365,9 @@ static void a5xx_pc_init(struct msm_gpu *gpu)
 	gpu_write(gpu, REG_A5XX_GPMU_PWR_COL_STAGGER_DELAY, 0x600040);
 }
 
+/* Downstream A540 waits once and retries up to 5000 times, 1 us per read. */
+#define A540_GPMU_START_POLLS 5001
+
 /* Enable the GPMU microcontroller */
 static int a5xx_gpmu_init(struct msm_gpu *gpu)
 {
@@ -407,8 +410,8 @@ static int a5xx_gpmu_init(struct msm_gpu *gpu)
 	 * Require a working GPMU when firmware throttling was requested.
 	 * Otherwise retain the legacy power collapse fallback.
 	 */
-	if (spin_usecs(gpu, 25, REG_A5XX_GPMU_GENERAL_0, 0xFFFFFFFF,
-		0xBABEFACE)) {
+	if (spin_usecs(gpu, adreno_is_a540(adreno_gpu) ? A540_GPMU_START_POLLS : 25,
+		       REG_A5XX_GPMU_GENERAL_0, 0xFFFFFFFF, 0xBABEFACE)) {
 		DRM_ERROR("%s: GPMU firmware initialization timed out\n",
 			gpu->name);
 		if (a540_gpmu_enabled(gpu))
