@@ -25,6 +25,10 @@
 #define EYE_WIDTH 1440
 #define EYE_HEIGHT 1600
 
+struct mdss_imports {
+	struct drm_gem_object *bo[2];
+};
+
 struct mdss_display {
 	struct mutex lock; /* Also covers sysfs blank outside info->lock. */
 	struct drm_connector *connector;
@@ -42,6 +46,9 @@ struct mdss_display {
 	atomic_t request;
 	struct monterey_pcc pcc;
 	struct drm_property_blob *gamma;
+	/* Protected by master_mutex, including native takeover. */
+	struct mdss_imports recent[3];
+	unsigned int next;
 	bool attrs_registered;
 	bool led_registered;
 	bool dead;
@@ -94,9 +101,24 @@ static void mdss_brightness_work(struct work_struct *work)
 		drm_err_ratelimited(dev, "Lightman brightness write failed\n");
 }
 
+static void mdss_drop_imports(struct mdss_imports *pair)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(pair->bo); i++) {
+		if (!pair->bo[i])
+			continue;
+		msm_gem_vma_put(pair->bo[i]);
+		drm_gem_object_put(pair->bo[i]);
+		pair->bo[i] = NULL;
+	}
+}
+
 /* Serialize all ownership transitions with the worker, including DRM open. */
 static void mdss_revoke(struct mdss_display *d)
 {
+	int i;
+
 	lockdep_assert_held(&d->crtc->dev->master_mutex);
 	if (atomic_xchg(&d->request, MDSS_OFF) == MDSS_OFF)
 		return;
@@ -105,6 +127,8 @@ static void mdss_revoke(struct mdss_display *d)
 	sysfs_notify(&d->info->dev->kobj, NULL, "show_blank_event");
 	if (backlight_device_set_brightness(d->bl, 0))
 		drm_err(d->crtc->dev, "Lightman blank write failed\n");
+	for (i = 0; i < ARRAY_SIZE(d->recent); i++)
+		mdss_drop_imports(&d->recent[i]);
 }
 
 void monterey_mdss_master_set(struct drm_device *dev, struct drm_file *file, bool from_open)
@@ -210,10 +234,83 @@ static struct drm_gem_object *mdss_solid(struct drm_device *dev, size_t size, u3
 	return bo;
 }
 
-static struct drm_framebuffer *mdss_import(struct drm_device *dev,
-					   const struct mdss_layer *l,
-					   struct dma_fence *release)
+/*
+ * The two pipes can fetch opposite halves of one DMA-BUF. Compare live
+ * buffer identities, never fd numbers. Each eye still owns its framebuffer
+ * and its reference to the replacement fence.
+ */
+static struct drm_gem_object *mdss_import_bo(struct mdss_display *d,
+					     struct dma_buf *buf,
+					     struct drm_framebuffer *first)
 {
+	struct drm_device *dev = d->crtc->dev;
+	struct drm_gem_object *bo = first ? first->obj[0] : NULL;
+	int i, j;
+
+	if (bo && drm_gem_is_imported(bo) && bo->import_attach->dmabuf == buf) {
+		drm_gem_object_get(bo);
+		return bo;
+	}
+
+	scoped_guard(mutex, &dev->master_mutex) {
+		for (i = 0; i < ARRAY_SIZE(d->recent); i++) {
+			for (j = 0; j < ARRAY_SIZE(d->recent[i].bo); j++) {
+				bo = d->recent[i].bo[j];
+				if (bo && bo->import_attach->dmabuf == buf) {
+					drm_gem_object_get(bo);
+					return bo;
+				}
+			}
+		}
+	}
+
+	return msm_gem_prime_import(dev, buf);
+}
+
+/*
+ * MDSS kept lazy SMMU mappings across the three rotating images. Retain
+ * just the PRIME objects and their KMS VMAs, never the framebuffers.
+ * Allow padding and UBWC metadata but bound retention to 20 MiB per pair.
+ */
+static void mdss_keep_imports(struct mdss_display *d, struct drm_framebuffer **fb)
+{
+	struct drm_gem_object *a = fb[0]->obj[0], *b = fb[1]->obj[0];
+	struct mdss_imports *pair;
+	int i;
+
+	lockdep_assert_held(&d->crtc->dev->master_mutex);
+	if (!drm_gem_is_imported(a) || !drm_gem_is_imported(b))
+		return;
+	if (a == b)
+		b = NULL;
+	if (a->size > 20 * SZ_1M || (b && b->size > 20 * SZ_1M - a->size))
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(d->recent); i++) {
+		pair = &d->recent[i];
+		if (pair->bo[0] == a && pair->bo[1] == b)
+			return;
+	}
+
+	pair = &d->recent[d->next];
+	d->next = (d->next + 1) % ARRAY_SIZE(d->recent);
+	mdss_drop_imports(pair);
+	pair->bo[0] = a;
+	pair->bo[1] = b;
+	for (i = 0; i < ARRAY_SIZE(pair->bo); i++) {
+		if (!pair->bo[i])
+			continue;
+		drm_gem_object_get(pair->bo[i]);
+		msm_gem_vma_get(pair->bo[i]);
+	}
+}
+
+static struct drm_framebuffer *mdss_import(struct mdss_display *d,
+					   const struct mdss_layer *l,
+					   struct dma_fence *release,
+					   struct drm_framebuffer *first)
+{
+	struct drm_device *dev = d->crtc->dev;
 	const struct mdss_buffer *b = &l->buffer;
 	struct drm_mode_fb_cmd2 cmd = {
 		.width = b->width,
@@ -247,7 +344,7 @@ static struct drm_framebuffer *mdss_import(struct drm_device *dev,
 			dma_buf_put(buf);
 			return ERR_PTR(-EINVAL);
 		}
-		bo = msm_gem_prime_import(dev, buf);
+		bo = mdss_import_bo(d, buf, first);
 		dma_buf_put(buf);
 	}
 	if (IS_ERR(bo))
@@ -391,6 +488,8 @@ static int mdss_present(struct mdss_display *d, struct drm_framebuffer **fb,
 		ret = -ENOMEM;
 	}
 	DRM_MODESET_LOCK_ALL_END(dev, ctx, ret);
+	if (!ret && fb)
+		mdss_keep_imports(d, fb);
 	/* An unsuccessful disable leaves the previous mode running. */
 	if ((!ret && unblank) || (ret && !fb)) {
 		atomic_set(&d->request, MDSS_IDLE);
@@ -408,7 +507,7 @@ static int mdss_submit(struct mdss_display *d, struct mdss_layer *layers,
 	int i, ret;
 
 	for (i = 0; i < 2; i++) {
-		fb[i] = mdss_import(d->crtc->dev, &layers[i], release);
+		fb[i] = mdss_import(d, &layers[i], release, i ? fb[0] : NULL);
 		if (IS_ERR(fb[i])) {
 			ret = PTR_ERR(fb[i]);
 			goto out;
