@@ -711,13 +711,11 @@ static int submit_command(struct drm_file *client, struct kgsl_gpu_command *cmd)
 	struct kgsl_command_object __user *objs = u64_to_user_ptr(cmd->objlist);
 	struct msm_gpu_submitqueue *q;
 	struct msm_gem_submit *submit;
+	u32 numcmds = cmd->numcmds, numobjs = cmd->numobjs, numsyncs = cmd->numsyncs;
 	unsigned int i;
 	int ret;
 
-	if ((cmd->numcmds && cmd->cmdsize != sizeof(*ibs)) ||
-	    (cmd->numobjs && cmd->objsize != sizeof(*objs)) ||
-	    (cmd->numsyncs && cmd->syncsize != sizeof(*syncs)) ||
-	    cmd->numcmds > 1024 || cmd->numobjs > 4096 || cmd->numsyncs > 32)
+	if (numcmds > 1024 || numobjs > 4096 || numsyncs > 32)
 		return -EINVAL;
 	/*
 	 * Accept only known 3.14 batch semantics. As in kgsl_ioctl_gpu_command(),
@@ -731,16 +729,22 @@ static int submit_command(struct drm_file *client, struct kgsl_gpu_command *cmd)
 				KGSL_CMDBATCH_PROFILING | KGSL_CMDBATCH_PROFILING_KTIME |
 				KGSL_CMDBATCH_END_OF_FRAME | KGSL_CMDBATCH_SYNC))
 		return -EOPNOTSUPP;
+	/* KGSL gives an explicit marker precedence over a sync request. */
 	if (cmd->flags & KGSL_CMDBATCH_MARKER) {
-		cmd->numcmds = 0;
-		cmd->numobjs = 0;
-		cmd->numsyncs = 0;
+		numcmds = 0;
+		numsyncs = 0;
 	} else if (cmd->flags & KGSL_CMDBATCH_SYNC) {
-		if (!cmd->numsyncs)
+		if (!numsyncs)
 			return -EINVAL;
-		cmd->numcmds = 0;
-		cmd->numobjs = 0;
+		numcmds = 0;
 	}
+	if (!numcmds)
+		numobjs = 0;
+	if ((numcmds && cmd->cmdsize != sizeof(*ibs)) ||
+	    (numobjs && cmd->objsize != sizeof(*objs)) ||
+	    (numsyncs && cmd->syncsize != sizeof(*syncs)))
+		return -EINVAL;
+
 	q = msm_submitqueue_get(ctx, cmd->context_id);
 	if (!q)
 		return -EINVAL;
@@ -748,22 +752,24 @@ static int submit_command(struct drm_file *client, struct kgsl_gpu_command *cmd)
 		msm_submitqueue_put(q);
 		return -EIO;
 	}
-	submit = submit_create(client->minor->dev, q->gpu, q, 0, cmd->numcmds, client->client_id);
+	submit = submit_create(client->minor->dev, q->gpu, q, 0, numcmds, client->client_id);
 	if (IS_ERR(submit)) {
 		msm_submitqueue_put(q);
 		return PTR_ERR(submit);
 	}
-	submit->kgsl_objects = kcalloc(cmd->numcmds + cmd->numobjs + 1,
-				       sizeof(*submit->kgsl_objects), GFP_KERNEL);
-	if (!submit->kgsl_objects) {
-		ret = -ENOMEM;
-		goto out;
+	if (numcmds) {
+		submit->kgsl_objects = kcalloc(numcmds + numobjs + 1,
+					       sizeof(*submit->kgsl_objects), GFP_KERNEL);
+		if (!submit->kgsl_objects) {
+			ret = -ENOMEM;
+			goto out;
+		}
 	}
-	for (i = 0; i < cmd->numcmds + cmd->numobjs; i++) {
+	for (i = 0; i < numcmds + numobjs; i++) {
 		struct kgsl_command_object obj;
-		bool ib = i < cmd->numcmds;
+		bool ib = i < numcmds;
 
-		if (copy_from_user(&obj, ib ? &ibs[i] : &objs[i - cmd->numcmds], sizeof(obj))) {
+		if (copy_from_user(&obj, ib ? &ibs[i] : &objs[i - numcmds], sizeof(obj))) {
 			ret = -EFAULT;
 			goto out;
 		}
@@ -771,7 +777,7 @@ static int submit_command(struct drm_file *client, struct kgsl_gpu_command *cmd)
 		if (ret)
 			goto out;
 	}
-	for (i = 0; i < cmd->numsyncs; i++) {
+	for (i = 0; i < numsyncs; i++) {
 		struct kgsl_command_syncpoint sync;
 
 		if (copy_from_user(&sync, &syncs[i], sizeof(sync))) {
@@ -783,8 +789,15 @@ static int submit_command(struct drm_file *client, struct kgsl_gpu_command *cmd)
 			goto out;
 	}
 
+	/*
+	 * A standalone wait orders later jobs but has no KGSL timestamp.
+	 * Keep this distinct from a marker, including at timestamp wrap.
+	 */
+	submit->kgsl_sync_only = !numcmds && numsyncs;
 	mutex_lock(&q->lock);
-	if (q->kgsl_flags & KGSL_CONTEXT_USER_GENERATED_TS) {
+	if (submit->kgsl_sync_only) {
+		cmd->timestamp = 0;
+	} else if (q->kgsl_flags & KGSL_CONTEXT_USER_GENERATED_TS) {
 		if (!fence_after(cmd->timestamp, q->timestamp)) {
 			mutex_unlock(&q->lock);
 			ret = -ERANGE;
@@ -797,7 +810,8 @@ static int submit_command(struct drm_file *client, struct kgsl_gpu_command *cmd)
 	drm_sched_job_arm(&submit->base);
 	submit->user_fence = dma_fence_get(&submit->base.s_fence->finished);
 	submit->timestamp = cmd->timestamp;
-	WRITE_ONCE(q->timestamp, cmd->timestamp);
+	if (!submit->kgsl_sync_only)
+		WRITE_ONCE(q->timestamp, cmd->timestamp);
 	msm_gem_submit_get(submit);
 	drm_sched_entity_push_job(&submit->base);
 	mutex_unlock(&q->lock);
