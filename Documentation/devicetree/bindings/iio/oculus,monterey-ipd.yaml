@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/iio/oculus,monterey-ipd.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Oculus Quest lens separation potentiometer
+
+maintainers:
+  - spaced <73479844+spacedouut@users.noreply.github.com>
+
+description: |
+  The mechanical slider moves both lens and display assemblies. Its
+  potentiometer is connected to the PM8998 voltage ADC. Calibration
+  endpoints for voltage and separation are specific to each headset.
+
+properties:
+  compatible:
+    const: oculus,monterey-ipd
+
+  io-channels:
+    maxItems: 1
+    description: Absolute voltage of the slider wiper on PM8998 AMUX 0x17.
+
+required:
+  - compatible
+  - io-channels
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/iio/adc/qcom,spmi-vadc.h>
+
+    ipd-sensor {
+        compatible = "oculus,monterey-ipd";
+        io-channels = <&pm8998_adc ADC5_GPIO6>;
+    };
