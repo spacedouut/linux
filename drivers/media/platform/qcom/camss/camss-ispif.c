@@ -390,8 +390,13 @@ static int ispif_set_power(struct v4l2_subdev *sd, int on)
 			goto exit;
 		}
 
-		ispif->intf_cmd[line->vfe_id].cmd_0 = CMD_ALL_NO_CHANGE;
-		ispif->intf_cmd[line->vfe_id].cmd_1 = CMD_ALL_NO_CHANGE;
+		/* Both VFEs share this first power reference. */
+		if (ispif->camss->res->version == CAMSS_8998) {
+			memset(ispif->intf_cmd, 0xff, sizeof(ispif->intf_cmd));
+		} else {
+			ispif->intf_cmd[line->vfe_id].cmd_0 = CMD_ALL_NO_CHANGE;
+			ispif->intf_cmd[line->vfe_id].cmd_1 = CMD_ALL_NO_CHANGE;
+		}
 
 		ispif->power_count++;
 	} else {
@@ -772,29 +777,38 @@ static void ispif_config_pack(struct ispif_device *ispif, u32 code,
 static void ispif_set_intf_cmd(struct ispif_device *ispif, u8 cmd,
 			       enum ispif_intf intf, u8 vfe, u8 vc)
 {
-	u32 *val;
-
-	/* Do not replay a sibling's start or stop when changing one RDI. */
-	if (ispif->camss->res->version == CAMSS_8998) {
-		ispif->intf_cmd[vfe].cmd_0 = CMD_ALL_NO_CHANGE;
-		ispif->intf_cmd[vfe].cmd_1 = CMD_ALL_NO_CHANGE;
-	}
+	u32 *cache, addr, shift, mask, val;
 
 	if (intf == RDI2) {
-		val = &ispif->intf_cmd[vfe].cmd_1;
-		*val &= ~(0x3 << (vc * 2 + 8));
-		*val |= (cmd << (vc * 2 + 8));
-		wmb();
-		writel_relaxed(*val, ispif->base + ISPIF_VFE_m_INTF_CMD_1(vfe));
-		wmb();
+		cache = &ispif->intf_cmd[vfe].cmd_1;
+		addr = ISPIF_VFE_m_INTF_CMD_1(vfe);
+		shift = vc * 2 + 8;
 	} else {
-		val = &ispif->intf_cmd[vfe].cmd_0;
-		*val &= ~(0x3 << (vc * 2 + intf * 8));
-		*val |= (cmd << (vc * 2 + intf * 8));
-		wmb();
-		writel_relaxed(*val, ispif->base + ISPIF_VFE_m_INTF_CMD_0(vfe));
-		wmb();
+		cache = &ispif->intf_cmd[vfe].cmd_0;
+		addr = ISPIF_VFE_m_INTF_CMD_0(vfe);
+		shift = vc * 2 + intf * 8;
 	}
+
+	mask = 0x3U << shift;
+	/*
+	 * MSM8998 can arm several RDIs before the first frame arrives.
+	 * Keep their pending enables in the same command word, but stop
+	 * only the requested VC and never replay a stop on a later start.
+	 */
+	if (ispif->camss->res->version == CAMSS_8998 &&
+	    cmd != CMD_ENABLE_FRAME_BOUNDARY) {
+		*cache |= mask;
+		val = ~mask | (cmd << shift);
+	} else {
+		*cache = (*cache & ~mask) | (cmd << shift);
+		val = *cache;
+	}
+
+	/* Program the input route and CID mask before issuing the command. */
+	wmb();
+	writel_relaxed(val, ispif->base + addr);
+	/* Keep subsequent configuration writes after this command. */
+	wmb();
 }
 
 /*
