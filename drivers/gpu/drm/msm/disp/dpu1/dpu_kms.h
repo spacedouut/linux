@@ -82,6 +82,7 @@ struct dpu_kms {
 
 	/* io/register spaces: */
 	void __iomem *mmio, *vbif;
+	void __iomem *mnoc_mode[2];
 
 	struct regulator *vdd;
 	struct regulator *mmagic;

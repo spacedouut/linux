@@ -1462,6 +1462,25 @@ static int dpu_kms_mmap_dpu(struct dpu_kms *dpu_kms)
 		return ret;
 	}
 
+	if (of_device_is_compatible(pdev->dev.of_node, "qcom,msm8998-dpu") &&
+	    platform_get_resource_byname(pdev, IORESOURCE_MEM, "mnoc0")) {
+		static const char * const ports[] = { "mnoc0", "mnoc1" };
+		unsigned int i;
+
+		if (!msm_clk_bulk_get_clock(dpu_kms->clocks, dpu_kms->num_clocks,
+					    "mnoc_cfg"))
+			return dev_err_probe(&pdev->dev, -EINVAL, "missing MNOC config clock\n");
+
+		for (i = 0; i < ARRAY_SIZE(ports); i++) {
+			void __iomem *mode;
+
+			mode = devm_platform_ioremap_resource_byname(pdev, ports[i]);
+			if (IS_ERR(mode))
+				return PTR_ERR(mode);
+			dpu_kms->mnoc_mode[i] = mode;
+		}
+	}
+
 	return 0;
 }
 
@@ -1535,6 +1554,32 @@ static int __maybe_unused dpu_runtime_suspend(struct device *dev)
 	return 0;
 }
 
+#define MSM8998_MNOC_MODE_MASK		GENMASK(1, 0)
+#define MSM8998_MNOC_MODE_BYPASS		2
+
+/*
+ * MSM8998 boots with fixed priority on both display masters. Let the
+ * fabric use the urgency sent by MDP instead. The mode can be lost when
+ * the domain powers down, so restore it before scanout on every resume.
+ */
+static void dpu_msm8998_restore_mnoc(struct dpu_kms *kms)
+{
+	unsigned int i;
+
+	if (!kms->mnoc_mode[0])
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(kms->mnoc_mode); i++) {
+		void __iomem *mode = kms->mnoc_mode[i];
+		u32 val = readl(mode);
+
+		if (val > MSM8998_MNOC_MODE_MASK || val == MSM8998_MNOC_MODE_BYPASS)
+			continue;
+
+		writel(MSM8998_MNOC_MODE_BYPASS, mode);
+	}
+}
+
 static int __maybe_unused dpu_runtime_resume(struct device *dev)
 {
 	int rc = -1;
@@ -1552,6 +1597,7 @@ static int __maybe_unused dpu_runtime_resume(struct device *dev)
 		return rc;
 	}
 
+	dpu_msm8998_restore_mnoc(dpu_kms);
 	dpu_vbif_init_memtypes(dpu_kms);
 
 	if (dpu_kms->cac_state_cur == CAC_ENABLED)
