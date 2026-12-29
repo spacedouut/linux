@@ -362,7 +362,17 @@ static void system_heap_dma_buf_release(struct dma_buf *dmabuf)
 	kfree(buffer);
 }
 
+static struct dma_heap *system_heap __ro_after_init;
+
+static bool system_heap_is_ordinary(struct dma_buf *dmabuf)
+{
+	struct system_heap_buffer *buffer = dmabuf->priv;
+
+	return buffer->heap && buffer->heap == system_heap && !buffer->cc_shared;
+}
+
 static const struct dma_buf_ops system_heap_buf_ops = {
+	.is_ordinary_allocation = system_heap_is_ordinary,
 	.attach = system_heap_attach,
 	.detach = system_heap_detach,
 	.map_dma_buf = system_heap_map_dma_buf,
@@ -513,8 +523,6 @@ static struct system_heap_priv system_heap_priv = {
 static struct system_heap_priv system_heap_cc_shared_priv = {
 	.cc_shared = true,
 };
-
-static struct dma_heap *system_heap __ro_after_init;
 
 /* Allocate from the normal cached heap, never the shared CoCo heap. */
 struct dma_buf *dma_heap_system_alloc(unsigned long len)
