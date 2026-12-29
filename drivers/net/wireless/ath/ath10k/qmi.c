@@ -55,8 +55,10 @@ static int ath10k_qmi_map_msa_permission(struct ath10k_qmi *qmi,
 
 	ret = qcom_scm_assign_mem(mem_info->addr, mem_info->size,
 				  &src_perms, dst_perms, perm_count);
-	if (ret < 0)
+	if (ret)
 		ath10k_err(ar, "failed to assign msa map permissions: %d\n", ret);
+	else
+		mem_info->assigned = true;
 
 	return ret;
 }
@@ -79,8 +81,10 @@ static int ath10k_qmi_unmap_msa_permission(struct ath10k_qmi *qmi,
 
 	ret = qcom_scm_assign_mem(mem_info->addr, mem_info->size,
 				  &src_perms, &dst_perms, 1);
-	if (ret < 0)
+	if (ret)
 		ath10k_err(ar, "failed to unmap msa permissions: %d\n", ret);
+	else
+		mem_info->assigned = false;
 
 	return ret;
 }
@@ -107,15 +111,18 @@ err_unmap:
 	return ret;
 }
 
-static void ath10k_qmi_remove_msa_permission(struct ath10k_qmi *qmi)
+static bool ath10k_qmi_remove_msa_permission(struct ath10k_qmi *qmi)
 {
+	bool released = true;
 	int i;
 
-	if (qmi->msa_fixed_perm)
-		return;
+	for (i = 0; i < qmi->nr_mem_region; i++) {
+		if (qmi->mem_region[i].assigned &&
+		    ath10k_qmi_unmap_msa_permission(qmi, &qmi->mem_region[i]))
+			released = false;
+	}
 
-	for (i = 0; i < qmi->nr_mem_region; i++)
-		ath10k_qmi_unmap_msa_permission(qmi, &qmi->mem_region[i]);
+	return released;
 }
 
 static int ath10k_qmi_msa_mem_info_send_sync_msg(struct ath10k_qmi *qmi)
@@ -127,6 +134,12 @@ static int ath10k_qmi_msa_mem_info_send_sync_msg(struct ath10k_qmi *qmi)
 	struct qmi_txn txn;
 	int ret;
 	int i;
+
+	/* Preserve the SCM ownership record across a failed rollback. */
+	for (i = 0; i < qmi->nr_mem_region; i++) {
+		if (qmi->mem_region[i].assigned)
+			return -EBUSY;
+	}
 
 	req.msa_addr = ar->msa.paddr;
 	req.size = ar->msa.mem_size;
@@ -164,13 +177,13 @@ static int ath10k_qmi_msa_mem_info_send_sync_msg(struct ath10k_qmi *qmi)
 	}
 
 	max_mapped_addr = ar->msa.paddr + ar->msa.mem_size;
-	qmi->nr_mem_region = resp.mem_region_info_len;
+	qmi->nr_mem_region = 0;
 	for (i = 0; i < resp.mem_region_info_len; i++) {
 		if (resp.mem_region_info[i].size > ar->msa.mem_size ||
-		    resp.mem_region_info[i].region_addr > max_mapped_addr ||
+		    resp.mem_region_info[i].region_addr >= max_mapped_addr ||
 		    resp.mem_region_info[i].region_addr < ar->msa.paddr ||
-		    resp.mem_region_info[i].size +
-		    resp.mem_region_info[i].region_addr > max_mapped_addr) {
+		    resp.mem_region_info[i].size >
+		    max_mapped_addr - resp.mem_region_info[i].region_addr) {
 			ath10k_err(ar, "received out of range memory region address 0x%llx with size 0x%x, aborting\n",
 				   resp.mem_region_info[i].region_addr,
 				   resp.mem_region_info[i].size);
@@ -187,6 +200,7 @@ static int ath10k_qmi_msa_mem_info_send_sync_msg(struct ath10k_qmi *qmi)
 			   qmi->mem_region[i].secure);
 	}
 
+	qmi->nr_mem_region = resp.mem_region_info_len;
 	ath10k_dbg(ar, ATH10K_DBG_QMI, "qmi msa mem info request completed\n");
 	return 0;
 
@@ -349,6 +363,14 @@ static int ath10k_qmi_send_cal_report_req(struct ath10k_qmi *qmi)
 		}
 	}
 	req.meta_data_len = j;
+
+	/* Match the instance-zero Quest release daemon for an empty
+	 * inventory without XO data. TLV 0x11 is a single zero byte.
+	 */
+	if (READ_ONCE(qmi->monterey_cal_report) && !j && !ar_snoc->xo_cal_supported) {
+		req.cal_report_11_valid = 1;
+		req.cal_report_11 = 0;
+	}
 
 	ret = qmi_send_request(&qmi->qmi_hdl, NULL, &txn,
 			       QMI_WLFW_CAL_REPORT_REQ_V01,
@@ -764,6 +786,11 @@ ath10k_qmi_ind_register_send_sync_msg(struct ath10k_qmi *qmi)
 	req.msa_ready_enable_valid = 1;
 	req.msa_ready_enable = 1;
 
+	if (READ_ONCE(qmi->monterey_pin_result)) {
+		req.pin_connect_result_enable_valid = 1;
+		req.pin_connect_result_enable = 1;
+	}
+
 	if (ar_snoc->xo_cal_supported) {
 		req.xo_cal_enable_valid = 1;
 		req.xo_cal_enable = 1;
@@ -822,8 +849,49 @@ static void ath10k_qmi_boot_timeout(struct work_struct *work)
 	struct ath10k_qmi *qmi = container_of(to_delayed_work(work),
 					      struct ath10k_qmi, boot_timeout);
 
+	qmi->boot_failed = true;
 	ath10k_warn(qmi->ar, "timed out waiting for WLAN firmware ready\n");
 	ath10k_qmi_release_boot_power(qmi);
+}
+
+static bool ath10k_qmi_service_current(struct ath10k_qmi *qmi)
+{
+	bool live;
+
+	if (!qmi->monterey)
+		return true;
+
+	spin_lock(&qmi->event_lock);
+	live = qmi->service_exit && qmi->generation == qmi->worker_generation &&
+	       qmi->state != ATH10K_QMI_STATE_DEINIT;
+	spin_unlock(&qmi->event_lock);
+	return live;
+}
+
+/* Reconnect only after the previous worker and its exit have finished.
+ * The receive callback must remain free to process transaction responses.
+ */
+static int ath10k_qmi_connect_service(struct ath10k_qmi *qmi)
+{
+	struct qmi_handle *hdl = &qmi->qmi_hdl;
+	struct sockaddr_qrtr sq;
+	int ret = -ENOTCONN;
+	int i;
+
+	qmi->boot_failed = true;
+	for (i = 0; i < qmi->nr_mem_region; i++)
+		if (qmi->mem_region[i].assigned)
+			return -EBUSY;
+
+	mutex_lock(&hdl->sock_lock);
+	spin_lock(&qmi->event_lock);
+	sq = qmi->sq;
+	spin_unlock(&qmi->event_lock);
+	if (hdl->sock && ath10k_qmi_service_current(qmi))
+		ret = kernel_connect(hdl->sock, (struct sockaddr_unsized *)&sq,
+				     sizeof(sq), 0);
+	mutex_unlock(&hdl->sock_lock);
+	return ret;
 }
 
 static void ath10k_qmi_event_msa_ready(struct ath10k_qmi *qmi);
@@ -834,6 +902,14 @@ static void ath10k_qmi_event_server_arrive(struct ath10k_qmi *qmi)
 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
 	int ret;
 
+	if (qmi->monterey) {
+		ret = ath10k_qmi_connect_service(qmi);
+		if (ret) {
+			ath10k_warn(ar, "WLFW restart blocked: %d\n", ret);
+			return;
+		}
+	}
+
 	/* MSM8998 calibrates before HIF power-up. Keep the rails and RF
 	 * clock voted until FW_READY, independently of the mission vote.
 	 */
@@ -842,6 +918,10 @@ static void ath10k_qmi_event_server_arrive(struct ath10k_qmi *qmi)
 		if (qmi->boot_powered)
 			return;
 
+		/* Only an accepted cold start may publish a ready indication.
+		 * The ordered event worker serializes this with FW_READY.
+		 */
+		qmi->boot_failed = true;
 		ret = ath10k_snoc_power_on(ar);
 		if (ret) {
 			ath10k_err(ar, "failed to power WLAN for calibration: %d\n", ret);
@@ -854,7 +934,11 @@ static void ath10k_qmi_event_server_arrive(struct ath10k_qmi *qmi)
 	if (ret)
 		goto err_power;
 
+	if (!ath10k_qmi_service_current(qmi))
+		goto err_power;
+
 	if (qmi->fw_ready) {
+		qmi->boot_failed = false;
 		ath10k_qmi_release_boot_power(qmi);
 		ath10k_snoc_fw_indication(ar, ATH10K_QMI_EVENT_FW_READY_IND);
 		return;
@@ -880,6 +964,9 @@ static void ath10k_qmi_event_server_arrive(struct ath10k_qmi *qmi)
 	 * violation, when running MPSS.AT.4.0.c2-01184-SDM845_GEN_PACK-1.
 	 */
 	msleep(20);
+
+	if (!ath10k_qmi_service_current(qmi))
+		goto err_power;
 
 	ret = ath10k_qmi_setup_msa_permissions(qmi);
 	if (ret)
@@ -927,22 +1014,61 @@ static int ath10k_qmi_fetch_board_file(struct ath10k_qmi *qmi)
 static int
 ath10k_qmi_driver_event_post(struct ath10k_qmi *qmi,
 			     enum ath10k_qmi_driver_event_type type,
-			     void *data)
+			     const struct sockaddr_qrtr *source,
+			     struct ath10k_qmi_driver_event *reserved)
 {
-	struct ath10k_qmi_driver_event *event;
+	struct ath10k_qmi_driver_event *event = NULL;
 
-	event = kzalloc_obj(*event, GFP_ATOMIC);
+	if (type == ATH10K_QMI_EVENT_SERVER_EXIT)
+		event = reserved;
 	if (!event)
+		event = kzalloc_obj(*event, GFP_ATOMIC);
+	if (!event) {
+		ath10k_err(qmi->ar, "failed to allocate QMI event %d\n", type);
 		return -ENOMEM;
+	}
 
 	event->type = type;
-	event->data = data;
 
 	spin_lock(&qmi->event_lock);
+	if (qmi->state == ATH10K_QMI_STATE_DEINIT) {
+		if (event == qmi->service_exit)
+			qmi->service_exit = NULL;
+		spin_unlock(&qmi->event_lock);
+		kfree(event);
+		return -ESHUTDOWN;
+	}
+	if (qmi->monterey) {
+		if (type == ATH10K_QMI_EVENT_SERVER_ARRIVE) {
+			if (qmi->service_exit) {
+				spin_unlock(&qmi->event_lock);
+				kfree(event);
+				return -EBUSY;
+			}
+			qmi->sq = *source;
+			qmi->generation++;
+			reserved->generation = qmi->generation;
+			qmi->service_exit = reserved;
+		} else if (type == ATH10K_QMI_EVENT_SERVER_EXIT) {
+			if (event != qmi->service_exit ||
+			    event->generation != qmi->generation) {
+				spin_unlock(&qmi->event_lock);
+				kfree(event);
+				return -ESTALE;
+			}
+			qmi->service_exit = NULL;
+		} else if (!qmi->service_exit ||
+			   source->sq_node != qmi->sq.sq_node ||
+			   source->sq_port != qmi->sq.sq_port) {
+			spin_unlock(&qmi->event_lock);
+			kfree(event);
+			return -ENOTCONN;
+		}
+		event->generation = qmi->generation;
+	}
 	list_add_tail(&event->list, &qmi->event_list);
-	spin_unlock(&qmi->event_lock);
-
 	queue_work(qmi->event_wq, &qmi->event_work);
+	spin_unlock(&qmi->event_lock);
 
 	return 0;
 }
@@ -951,11 +1077,23 @@ static void ath10k_qmi_event_server_exit(struct ath10k_qmi *qmi)
 {
 	struct ath10k *ar = qmi->ar;
 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
+	bool cold = ar_snoc->msm8998 && qmi->no_msa_ready_indicator &&
+		    !test_bit(ATH10K_SNOC_FLAG_REGISTERED, &ar_snoc->flags);
+	bool released;
 
+	qmi->fw_ready = false;
+	if (cold)
+		qmi->boot_failed = true;
 	ath10k_qmi_release_boot_power(qmi);
-	ath10k_qmi_remove_msa_permission(qmi);
+	released = ath10k_qmi_remove_msa_permission(qmi);
 	ath10k_core_free_board_files(ar);
-	if (!test_bit(ATH10K_SNOC_FLAG_UNREGISTERING, &ar_snoc->flags) &&
+
+	/* A failed calibration has no registered HIF to recover. */
+	if (cold)
+		return;
+
+	if (released &&
+	    !test_bit(ATH10K_SNOC_FLAG_UNREGISTERING, &ar_snoc->flags) &&
 	    !test_bit(ATH10K_SNOC_FLAG_MODEM_STOPPED, &ar_snoc->flags))
 		ath10k_snoc_fw_crashed_dump(ar);
 
@@ -976,9 +1114,18 @@ static void ath10k_qmi_event_msa_ready(struct ath10k_qmi *qmi)
 		goto out;
 
 	ret = ath10k_qmi_send_cal_report_req(qmi);
-	if (!ret && qmi->boot_powered)
+	if (ret) {
+		ath10k_err(qmi->ar, "WLAN calibration report failed: %d\n", ret);
+		goto out;
+	}
+
+	if (qmi->monterey || qmi->boot_powered)
+		qmi->boot_failed = false;
+
+	if (qmi->boot_powered) {
 		queue_delayed_work(qmi->event_wq, &qmi->boot_timeout,
 				   ATH10K_QMI_TIMEOUT * HZ);
+	}
 
 out:
 	if (ret)
@@ -988,6 +1135,12 @@ out:
 static int ath10k_qmi_event_fw_ready_ind(struct ath10k_qmi *qmi)
 {
 	struct ath10k *ar = qmi->ar;
+
+	/* A queued indication cannot override a rejected BDF or CAL_REPORT. */
+	if (qmi->boot_failed || !ath10k_qmi_service_current(qmi)) {
+		ath10k_warn(ar, "ignoring FW_READY after failed WLAN boot\n");
+		return -EINVAL;
+	}
 
 	ath10k_qmi_release_boot_power(qmi);
 	ath10k_dbg(ar, ATH10K_DBG_QMI, "wifi fw ready event received\n");
@@ -1002,7 +1155,7 @@ static void ath10k_qmi_fw_ready_ind(struct qmi_handle *qmi_hdl,
 {
 	struct ath10k_qmi *qmi = container_of(qmi_hdl, struct ath10k_qmi, qmi_hdl);
 
-	ath10k_qmi_driver_event_post(qmi, ATH10K_QMI_EVENT_FW_READY_IND, NULL);
+	ath10k_qmi_driver_event_post(qmi, ATH10K_QMI_EVENT_FW_READY_IND, sq, NULL);
 }
 
 static void ath10k_qmi_msa_ready_ind(struct qmi_handle *qmi_hdl,
@@ -1011,10 +1164,36 @@ static void ath10k_qmi_msa_ready_ind(struct qmi_handle *qmi_hdl,
 {
 	struct ath10k_qmi *qmi = container_of(qmi_hdl, struct ath10k_qmi, qmi_hdl);
 
-	ath10k_qmi_driver_event_post(qmi, ATH10K_QMI_EVENT_MSA_READY_IND, NULL);
+	ath10k_qmi_driver_event_post(qmi, ATH10K_QMI_EVENT_MSA_READY_IND, sq, NULL);
+}
+
+/* ICNSS treats these optional results as diagnostics, never a ready event. */
+static void ath10k_qmi_pin_result_ind(struct qmi_handle *qmi_hdl,
+				      struct sockaddr_qrtr *sq,
+				      struct qmi_txn *txn, const void *data)
+{
+	struct ath10k_qmi *qmi = container_of(qmi_hdl, struct ath10k_qmi, qmi_hdl);
+	const struct wlfw_pin_connect_result_ind_msg_v01 *ind = data;
+
+	if (!READ_ONCE(qmi->monterey_pin_result))
+		return;
+
+	if (ind->pwr_pin_result_valid)
+		ath10k_info(qmi->ar, "WLFW power pin result %#x\n", ind->pwr_pin_result);
+	if (ind->phy_io_pin_result_valid)
+		ath10k_info(qmi->ar, "WLFW PHY I/O pin result %#x\n", ind->phy_io_pin_result);
+	if (ind->rf_pin_result_valid)
+		ath10k_info(qmi->ar, "WLFW RF pin result %#x\n", ind->rf_pin_result);
 }
 
 static const struct qmi_msg_handler qmi_msg_handler[] = {
+	{
+		.type = QMI_INDICATION,
+		.msg_id = QMI_WLFW_PIN_CONNECT_RESULT_IND_V01,
+		.ei = wlfw_pin_connect_result_ind_msg_v01_ei,
+		.decoded_size = sizeof(struct wlfw_pin_connect_result_ind_msg_v01),
+		.fn = ath10k_qmi_pin_result_ind,
+	},
 	{
 		.type = QMI_INDICATION,
 		.msg_id = QMI_WLFW_FW_READY_IND_V01,
@@ -1036,14 +1215,33 @@ static int ath10k_qmi_new_server(struct qmi_handle *qmi_hdl,
 				 struct qmi_service *service)
 {
 	struct ath10k_qmi *qmi = container_of(qmi_hdl, struct ath10k_qmi, qmi_hdl);
-	struct sockaddr_qrtr *sq = &qmi->sq;
+	struct sockaddr_qrtr peer = {
+		.sq_family = AF_QIPCRTR,
+		.sq_node = service->node,
+		.sq_port = service->port,
+	};
 	struct ath10k *ar = qmi->ar;
 	int ret;
 
-	sq->sq_family = AF_QIPCRTR;
-	sq->sq_node = service->node;
-	sq->sq_port = service->port;
+	if (qmi->monterey) {
+		struct ath10k_qmi_driver_event *exit;
 
+		if (service->instance)
+			return -ENODEV;
+
+		/* Reserve cleanup before admitting a service, even under OOM. */
+		exit = kzalloc_obj(*exit);
+		if (!exit)
+			return -ENOMEM;
+		service->priv = exit;
+		ret = ath10k_qmi_driver_event_post(qmi, ATH10K_QMI_EVENT_SERVER_ARRIVE,
+						   &peer, exit);
+		if (ret)
+			kfree(exit);
+		return ret;
+	}
+
+	qmi->sq = peer;
 	ath10k_dbg(ar, ATH10K_DBG_QMI, "wifi fw qmi service found\n");
 
 	ret = kernel_connect(qmi_hdl->sock, (struct sockaddr_unsized *)&qmi->sq,
@@ -1054,7 +1252,7 @@ static int ath10k_qmi_new_server(struct qmi_handle *qmi_hdl,
 	}
 
 	ath10k_dbg(ar, ATH10K_DBG_QMI, "qmi wifi fw qmi service connected\n");
-	ath10k_qmi_driver_event_post(qmi, ATH10K_QMI_EVENT_SERVER_ARRIVE, NULL);
+	ath10k_qmi_driver_event_post(qmi, ATH10K_QMI_EVENT_SERVER_ARRIVE, NULL, NULL);
 
 	return ret;
 }
@@ -1065,17 +1263,9 @@ static void ath10k_qmi_del_server(struct qmi_handle *qmi_hdl,
 	struct ath10k_qmi *qmi =
 		container_of(qmi_hdl, struct ath10k_qmi, qmi_hdl);
 
-	qmi->fw_ready = false;
-
-	/*
-	 * The del_server event is to be processed only if coming from
-	 * the qmi server. The qmi infrastructure sends del_server, when
-	 * any client releases the qmi handle. In this case do not process
-	 * this del_server event.
-	 */
-	if (qmi->state == ATH10K_QMI_STATE_INIT_DONE)
-		ath10k_qmi_driver_event_post(qmi, ATH10K_QMI_EVENT_SERVER_EXIT,
-					     NULL);
+	/* The event gate also excludes local qmi_handle_release(). */
+	ath10k_qmi_driver_event_post(qmi, ATH10K_QMI_EVENT_SERVER_EXIT, NULL,
+				     service->priv);
 }
 
 static const struct qmi_ops ath10k_qmi_ops = {
@@ -1095,6 +1285,12 @@ static void ath10k_qmi_driver_event_work(struct work_struct *work)
 		event = list_first_entry(&qmi->event_list,
 					 struct ath10k_qmi_driver_event, list);
 		list_del(&event->list);
+		if (qmi->monterey && event->type != ATH10K_QMI_EVENT_SERVER_EXIT &&
+		    (!qmi->service_exit || event->generation != qmi->generation)) {
+			kfree(event);
+			continue;
+		}
+		qmi->worker_generation = event->generation;
 		spin_unlock(&qmi->event_lock);
 
 		switch (event->type) {
@@ -1144,6 +1340,15 @@ int ath10k_qmi_init(struct ath10k *ar, u32 msa_size)
 	if (of_property_read_bool(dev->of_node, "qcom,no-msa-ready-indicator"))
 		qmi->no_msa_ready_indicator = true;
 
+	qmi->boot_failed = ar_snoc->msm8998 && qmi->no_msa_ready_indicator;
+
+	qmi->monterey = ar_snoc->msm8998 && qmi->no_msa_ready_indicator &&
+		(of_machine_is_compatible("oculus,monterey-pvt-b-sdc") ||
+		 of_machine_is_compatible("oculus,monterey-pvt-sdc"));
+	qmi->monterey_pin_result = qmi->monterey;
+	qmi->monterey_cal_report = qmi->monterey &&
+		of_machine_is_compatible("oculus,monterey-pvt-b-sdc");
+
 	ret = qmi_handle_init(&qmi->qmi_hdl,
 			      WLFW_BDF_DOWNLOAD_REQ_MSG_V01_MAX_MSG_LEN,
 			      &ath10k_qmi_ops, qmi_msg_handler);
@@ -1162,12 +1367,12 @@ int ath10k_qmi_init(struct ath10k *ar, u32 msa_size)
 	INIT_WORK(&qmi->event_work, ath10k_qmi_driver_event_work);
 	INIT_DELAYED_WORK(&qmi->boot_timeout, ath10k_qmi_boot_timeout);
 
+	qmi->state = ATH10K_QMI_STATE_INIT_DONE;
 	ret = qmi_add_lookup(&qmi->qmi_hdl, QMI_SERVICE_ID_WLFW,
 			     WLFW_SERVICE_VERS_V01, 0);
 	if (ret)
 		goto err_qmi_lookup;
 
-	qmi->state = ATH10K_QMI_STATE_INIT_DONE;
 	return 0;
 
 err_qmi_lookup:
@@ -1181,16 +1386,27 @@ err:
 	return ret;
 }
 
+/* Drain registration and calibration while WLFW can still answer OFF. */
+void ath10k_qmi_quiesce(struct ath10k *ar)
+{
+	struct ath10k_qmi *qmi = ath10k_snoc_priv(ar)->qmi;
+
+	spin_lock(&qmi->event_lock);
+	qmi->state = ATH10K_QMI_STATE_DEINIT;
+	spin_unlock(&qmi->event_lock);
+
+	flush_work(&qmi->event_work);
+	cancel_delayed_work_sync(&qmi->boot_timeout);
+	ath10k_qmi_release_boot_power(qmi);
+}
+
 int ath10k_qmi_deinit(struct ath10k *ar)
 {
 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
 	struct ath10k_qmi *qmi = ar_snoc->qmi;
 
-	qmi->state = ATH10K_QMI_STATE_DEINIT;
 	qmi_handle_release(&qmi->qmi_hdl);
-	cancel_work_sync(&qmi->event_work);
-	cancel_delayed_work_sync(&qmi->boot_timeout);
-	ath10k_qmi_release_boot_power(qmi);
+	ath10k_core_free_board_files(ar);
 	destroy_workqueue(qmi->event_wq);
 	kfree(qmi);
 	ar_snoc->qmi = NULL;

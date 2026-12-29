@@ -3270,26 +3270,38 @@ int ath10k_core_start(struct ath10k *ar, enum ath10k_firmware_mode mode,
 		status = ath10k_htt_setup(&ar->htt);
 		if (status) {
 			ath10k_err(ar, "failed to setup htt: %d\n", status);
-			goto err_hif_stop;
+			goto err_suspend;
 		}
 	}
 
 	status = ath10k_debug_start(ar);
 	if (status)
-		goto err_hif_stop;
+		goto err_debug_stop;
 
 	status = ath10k_hif_set_target_log_mode(ar, fw_diag_log);
 	if (status && status != -EOPNOTSUPP) {
 		ath10k_warn(ar, "set target log mode failed: %d\n", status);
-		goto err_hif_stop;
+		goto err_debug_stop;
 	}
 
 	status = ath10k_leds_start(ar);
 	if (status)
-		goto err_hif_stop;
+		goto err_debug_stop;
 
 	return 0;
 
+err_debug_stop:
+	if (ar->bus_param.defer_rx_ring && mode == ATH10K_FIRMWARE_MODE_NORMAL)
+		ath10k_debug_stop(ar);
+err_suspend:
+	/* On MSM8998 HTT can fail after submitting the RX ring. Use the
+	 * normal stop handshake while CE interrupts can still deliver it.
+	 * Keep the original start error even if the target does not reply.
+	 */
+	if (ar->bus_param.defer_rx_ring && mode == ATH10K_FIRMWARE_MODE_NORMAL &&
+	    ar->state != ATH10K_STATE_RESTARTING &&
+	    !test_bit(ATH10K_FLAG_CRASH_FLUSH, &ar->dev_flags))
+		ath10k_wait_for_suspend(ar, WMI_PDEV_SUSPEND_AND_DISABLE_INTR);
 err_hif_stop:
 	ath10k_hif_stop(ar);
 err_htt_rx_detach:

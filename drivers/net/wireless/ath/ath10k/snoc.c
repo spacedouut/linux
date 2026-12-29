@@ -1035,6 +1035,27 @@ static int ath10k_snoc_wlan_enable(struct ath10k *ar,
 				       NULL);
 }
 
+/*
+ * ICNSS votes CX/MX, XO, RFA and CH0 in order before the RF clock.
+ * Bulk enable schedules independent work and cannot guarantee this order.
+ */
+static int ath10k_snoc_enable_ordered(struct ath10k_snoc *snoc)
+{
+	size_t i;
+	int ret;
+
+	for (i = 0; i < snoc->num_vregs; i++) {
+		ret = regulator_enable(snoc->vregs[i].consumer);
+		if (ret) {
+			while (i)
+				regulator_disable(snoc->vregs[--i].consumer);
+			return ret;
+		}
+	}
+
+	return 0;
+}
+
 int ath10k_snoc_power_on(struct ath10k *ar)
 {
 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
@@ -1046,7 +1067,10 @@ int ath10k_snoc_power_on(struct ath10k *ar)
 	if (ret)
 		return ret;
 
-	ret = regulator_bulk_enable(ar_snoc->num_vregs, ar_snoc->vregs);
+	if (ar_snoc->qmi && ar_snoc->qmi->monterey)
+		ret = ath10k_snoc_enable_ordered(ar_snoc);
+	else
+		ret = regulator_bulk_enable(ar_snoc->num_vregs, ar_snoc->vregs);
 	if (ret)
 		goto pwrseq_off;
 
@@ -1093,8 +1117,12 @@ static void ath10k_snoc_wlan_disable(struct ath10k *ar)
 	 * during the driver restart sequence.
 	 */
 	if (!test_bit(ATH10K_FLAG_CRASH_FLUSH, &ar->dev_flags) ||
-	    !test_bit(ATH10K_SNOC_FLAG_RECOVERY, &ar_snoc->flags))
-		ath10k_qmi_wlan_disable(ar);
+	    !test_bit(ATH10K_SNOC_FLAG_RECOVERY, &ar_snoc->flags)) {
+		int ret = ath10k_qmi_wlan_disable(ar);
+
+		if (ret)
+			ath10k_warn(ar, "WLAN OFF not acknowledged: %d\n", ret);
+	}
 }
 
 static void ath10k_snoc_hif_power_down(struct ath10k *ar)
@@ -1126,20 +1154,28 @@ static int ath10k_snoc_hif_power_up(struct ath10k *ar,
 		goto err_hw_power_off;
 	}
 
-	ath10k_ce_alloc_rri(ar);
+	ret = ath10k_ce_alloc_rri(ar);
+	if (ret) {
+		ath10k_err(ar, "failed to allocate CE read indices: %d\n", ret);
+		goto err_disable;
+	}
 
 	ret = ath10k_snoc_init_pipes(ar);
 	if (ret) {
 		ath10k_err(ar, "failed to initialize CE: %d\n", ret);
-		goto err_free_rri;
+		goto err_power_down;
 	}
 
 	ath10k_ce_enable_interrupts(ar);
 
 	return 0;
 
-err_free_rri:
-	ath10k_ce_free_rri(ar);
+err_power_down:
+	/* Keep the programmed read indices alive through WLAN OFF. */
+	ath10k_snoc_hif_power_down(ar);
+	return ret;
+
+err_disable:
 	ath10k_snoc_wlan_disable(ar);
 
 err_hw_power_off:
@@ -1604,6 +1640,12 @@ static int ath10k_setup_msa_resources(struct ath10k *ar, u32 msa_size)
 	int ret;
 
 	ret = of_reserved_mem_region_to_resource(dev->of_node, 0, &r);
+	/* MSM8998 passes a physical carveout to WLFW and SCM. A DMA
+	 * address from the translated CE domain cannot substitute for it.
+	 */
+	if (ret && ath10k_snoc_priv(ar)->msm8998)
+		return ret;
+
 	if (!ret) {
 		ar->msa.paddr = r.start;
 		ar->msa.mem_size = resource_size(&r);
@@ -1877,22 +1919,23 @@ static int ath10k_snoc_probe(struct platform_device *pdev)
 		goto err_free_irq;
 	}
 
+	ret = ath10k_modem_init(ar);
+	if (ret)
+		goto err_fw_deinit;
+
+	/* A successful lookup can start core registration immediately. */
 	ret = ath10k_qmi_init(ar, msa_size);
 	if (ret) {
 		ath10k_warn(ar, "failed to register wlfw qmi client: %d\n", ret);
-		goto err_fw_deinit;
+		goto err_modem_deinit;
 	}
-
-	ret = ath10k_modem_init(ar);
-	if (ret)
-		goto err_qmi_deinit;
 
 	ath10k_dbg(ar, ATH10K_DBG_SNOC, "snoc probe\n");
 
 	return 0;
 
-err_qmi_deinit:
-	ath10k_qmi_deinit(ar);
+err_modem_deinit:
+	ath10k_modem_deinit(ar);
 
 err_fw_deinit:
 	ath10k_fw_deinit(ar);
@@ -1917,6 +1960,7 @@ static int ath10k_snoc_free_resources(struct ath10k *ar)
 
 	set_bit(ATH10K_SNOC_FLAG_UNREGISTERING, &ar_snoc->flags);
 
+	ath10k_qmi_quiesce(ar);
 	ath10k_core_unregister(ar);
 	ath10k_fw_deinit(ar);
 	ath10k_snoc_free_irq(ar);

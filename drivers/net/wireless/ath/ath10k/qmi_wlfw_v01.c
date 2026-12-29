@@ -1131,6 +1131,24 @@ const struct qmi_elem_info wlfw_cal_report_req_msg_v01_ei[] = {
 		.offset         = offsetof(struct wlfw_cal_report_req_msg_v01,
 					   xo_cal_data),
 	},
+	{
+		.data_type      = QMI_OPT_FLAG,
+		.elem_len       = 1,
+		.elem_size      = sizeof(u8),
+		.array_type     = NO_ARRAY,
+		.tlv_type       = 0x11,
+		.offset         = offsetof(struct wlfw_cal_report_req_msg_v01,
+					   cal_report_11_valid),
+	},
+	{
+		.data_type      = QMI_UNSIGNED_1_BYTE,
+		.elem_len       = 1,
+		.elem_size      = sizeof(u8),
+		.array_type     = NO_ARRAY,
+		.tlv_type       = 0x11,
+		.offset         = offsetof(struct wlfw_cal_report_req_msg_v01,
+					   cal_report_11),
+	},
 	{}
 };
 

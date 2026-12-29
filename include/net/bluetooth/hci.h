@@ -375,6 +375,9 @@ enum {
 	 */
 	HCI_QUIRK_BROKEN_READ_PAGE_SCAN_TYPE,
 
+	/* Retry simultaneous BR/EDR encryption requests after a collision. */
+	HCI_QUIRK_RETRY_ENCRYPT_COLLISION,
+
 	__HCI_NUM_QUIRKS,
 };
 

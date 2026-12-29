@@ -178,8 +178,10 @@ struct sk_buff *h4_recv_buf(struct hci_uart *hu, struct sk_buff *skb,
 				if (buffer[0] != (&pkts[i])->type)
 					continue;
 
-				skb = bt_skb_alloc((&pkts[i])->maxlen,
-						   GFP_ATOMIC);
+				if (hu->proto && hu->proto->recv_alloc)
+					skb = hu->proto->recv_alloc(hu, pkts[i].maxlen);
+				else
+					skb = bt_skb_alloc(pkts[i].maxlen, GFP_ATOMIC);
 				if (!skb)
 					return ERR_PTR(-ENOMEM);
 

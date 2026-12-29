@@ -616,7 +616,7 @@ int ath10k_htt_h2t_ver_req_msg(struct ath10k_htt *htt)
 	if (!skb)
 		return -ENOMEM;
 
-	skb_put(skb, len);
+	skb_put_zero(skb, len);
 	cmd = (struct htt_cmd *)skb->data;
 	cmd->hdr.msg_type = HTT_H2T_MSG_TYPE_VERSION_REQ;
 
@@ -757,7 +757,7 @@ static int ath10k_htt_send_frag_desc_bank_cfg_64(struct ath10k_htt *htt)
 	if (!skb)
 		return -ENOMEM;
 
-	skb_put(skb, size);
+	skb_put_zero(skb, size);
 	cmd = (struct htt_cmd *)skb->data;
 	cmd->hdr.msg_type = HTT_H2T_MSG_TYPE_FRAG_DESC_BANK_CFG;
 
@@ -907,7 +907,7 @@ static int ath10k_htt_send_rx_ring_cfg_64(struct ath10k_htt *htt)
 	if (!skb)
 		return -ENOMEM;
 
-	skb_put(skb, len);
+	skb_put_zero(skb, len);
 
 	cmd = (struct htt_cmd *)skb->data;
 	ring = &cmd->rx_setup_64.rings[0];
@@ -1076,7 +1076,7 @@ static int ath10k_htt_h2t_aggr_cfg_msg_v2(struct ath10k_htt *htt,
 	if (!skb)
 		return -ENOMEM;
 
-	skb_put(skb, len);
+	skb_put_zero(skb, len);
 	cmd = (struct htt_cmd *)skb->data;
 	cmd->hdr.msg_type = HTT_H2T_MSG_TYPE_AGGR_CFG;
 

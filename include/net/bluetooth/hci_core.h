@@ -758,6 +758,10 @@ struct hci_conn {
 
 	struct tx_queue tx_q;
 
+	struct delayed_work enc_retry_work;
+	u8 enc_retry_count;
+	bool enc_retry_active;
+	bool enc_retry_inflight;
 	struct delayed_work disc_work;
 	struct delayed_work auto_accept_work;
 	struct delayed_work idle_work;
@@ -1619,6 +1623,7 @@ int hci_conn_big_create_sync(struct hci_dev *hdev, struct hci_conn *hcon,
 			     struct bt_iso_qos *qos, __u16 sync_handle,
 			     __u8 num_bis, __u8 bis[]);
 int hci_conn_check_link_mode(struct hci_conn *conn);
+void hci_enc_retry_fail(struct hci_conn *conn, u8 status);
 int hci_conn_check_secure(struct hci_conn *conn, __u8 sec_level);
 int hci_conn_security(struct hci_conn *conn, __u8 sec_level, __u8 auth_type,
 		      bool initiator);

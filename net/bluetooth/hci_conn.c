@@ -620,6 +620,38 @@ void hci_sco_setup(struct hci_conn *conn, __u8 status)
 	}
 }
 
+/* Never wait for hdev->lock here: hci_conn_del can hold it while disabling
+ * this work synchronously. Requeue contention without consuming an attempt.
+ */
+static void hci_conn_enc_retry(struct work_struct *work)
+{
+	struct hci_conn *conn = container_of(work, struct hci_conn,
+					     enc_retry_work.work);
+	struct hci_dev *hdev = conn->hdev;
+	struct hci_cp_set_conn_encrypt cp;
+
+	if (!mutex_trylock(&hdev->lock)) {
+		queue_delayed_work(hdev->workqueue, &conn->enc_retry_work,
+				   msecs_to_jiffies(250));
+		return;
+	}
+
+	if (hci_conn_hash_lookup_handle(hdev, conn->handle) != conn ||
+	    conn->type != ACL_LINK ||
+	    (conn->state != BT_CONFIG && conn->state != BT_CONNECTED) ||
+	    !conn->enc_retry_active ||
+	    !test_bit(HCI_CONN_ENCRYPT_PEND, &conn->flags))
+		goto unlock;
+
+	cp.handle = cpu_to_le16(conn->handle);
+	cp.encrypt = 1;
+	conn->enc_retry_inflight = true;
+	if (hci_send_cmd(hdev, HCI_OP_SET_CONN_ENCRYPT, sizeof(cp), &cp))
+		hci_enc_retry_fail(conn, HCI_ERROR_UNSPECIFIED);
+unlock:
+	hci_dev_unlock(hdev);
+}
+
 static void hci_conn_timeout(struct work_struct *work)
 {
 	struct hci_conn *conn = container_of(work, struct hci_conn,
@@ -1118,6 +1150,7 @@ static struct hci_conn *__hci_conn_add(struct hci_dev *hdev, int type,
 	INIT_LIST_HEAD(&conn->chan_list);
 	INIT_LIST_HEAD(&conn->link_list);
 
+	INIT_DELAYED_WORK(&conn->enc_retry_work, hci_conn_enc_retry);
 	INIT_DELAYED_WORK(&conn->disc_work, hci_conn_timeout);
 	INIT_DELAYED_WORK(&conn->auto_accept_work, hci_conn_auto_accept);
 	INIT_DELAYED_WORK(&conn->idle_work, hci_conn_idle);
@@ -1243,6 +1276,7 @@ void hci_conn_del(struct hci_conn *conn)
 
 	hci_conn_unlink(conn);
 
+	disable_delayed_work_sync(&conn->enc_retry_work);
 	disable_delayed_work_sync(&conn->disc_work);
 	disable_delayed_work_sync(&conn->auto_accept_work);
 	disable_delayed_work_sync(&conn->idle_work);

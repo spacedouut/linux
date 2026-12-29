@@ -57,6 +57,8 @@ struct hci_uart_proto {
 	int (*setup)(struct hci_uart *hu);
 	int (*set_baudrate)(struct hci_uart *hu, unsigned int speed);
 	int (*recv)(struct hci_uart *hu, const void *data, int len);
+	struct sk_buff *(*recv_alloc)(struct hci_uart *hu,
+					       unsigned int maxlen);
 	int (*enqueue)(struct hci_uart *hu, struct sk_buff *skb);
 	struct sk_buff *(*dequeue)(struct hci_uart *hu);
 };

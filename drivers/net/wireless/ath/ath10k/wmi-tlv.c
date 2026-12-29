@@ -16,6 +16,7 @@
 #include "testmode.h"
 #include "txrx.h"
 #include <linux/bitfield.h>
+#include <linux/of.h>
 
 /***************/
 /* TLV helpers */
@@ -2105,6 +2106,7 @@ ath10k_wmi_tlv_op_gen_stop_scan(struct ath10k *ar,
 	struct wmi_stop_scan_cmd *cmd;
 	struct wmi_tlv *tlv;
 	struct sk_buff *skb;
+	size_t len = sizeof(*cmd);
 	u32 scan_id;
 	u32 req_id;
 
@@ -2113,7 +2115,15 @@ ath10k_wmi_tlv_op_gen_stop_scan(struct ath10k *ar,
 	if (arg->req_type == WMI_SCAN_STOP_ONE && arg->u.scan_id > 0xFFF)
 		return ERR_PTR(-EINVAL);
 
-	skb = ath10k_wmi_alloc_skb(ar, sizeof(*tlv) + sizeof(*cmd));
+	/* Monterey's non-DBDC ABI appends a zero pdev_id. The WMI
+	 * allocator clears the entire payload, including this word.
+	 */
+	if (ar->hw_rev == ATH10K_HW_WCN3990 &&
+	    (of_machine_is_compatible("oculus,monterey-pvt-b-sdc") ||
+	     of_machine_is_compatible("oculus,monterey-pvt-sdc")))
+		len += sizeof(__le32);
+
+	skb = ath10k_wmi_alloc_skb(ar, sizeof(*tlv) + len);
 	if (!skb)
 		return ERR_PTR(-ENOMEM);
 
@@ -2125,7 +2135,7 @@ ath10k_wmi_tlv_op_gen_stop_scan(struct ath10k *ar,
 
 	tlv = (void *)skb->data;
 	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_STOP_SCAN_CMD);
-	tlv->len = __cpu_to_le16(sizeof(*cmd));
+	tlv->len = __cpu_to_le16(len);
 	cmd = (void *)tlv->value;
 	cmd->req_type = __cpu_to_le32(arg->req_type);
 	cmd->vdev_id = __cpu_to_le32(arg->u.vdev_id);

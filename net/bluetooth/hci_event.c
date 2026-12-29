@@ -2348,6 +2348,21 @@ static void hci_cs_auth_requested(struct hci_dev *hdev, __u8 status)
 	hci_dev_unlock(hdev);
 }
 
+void hci_enc_retry_fail(struct hci_conn *conn, u8 status)
+{
+	bool connected = conn->state == BT_CONNECTED;
+
+	conn->enc_retry_active = false;
+	conn->enc_retry_inflight = false;
+	conn->enc_retry_count = 0;
+	clear_bit(HCI_CONN_ENCRYPT_PEND, &conn->flags);
+	hci_encrypt_cfm(conn, status);
+	if (connected) {
+		hci_disconnect(conn, HCI_ERROR_AUTH_FAILURE);
+		hci_conn_drop(conn);
+	}
+}
+
 static void hci_cs_set_conn_encrypt(struct hci_dev *hdev, __u8 status)
 {
 	struct hci_cp_set_conn_encrypt *cp;
@@ -2366,7 +2381,10 @@ static void hci_cs_set_conn_encrypt(struct hci_dev *hdev, __u8 status)
 
 	conn = hci_conn_hash_lookup_handle(hdev, __le16_to_cpu(cp->handle));
 	if (conn) {
-		if (conn->state == BT_CONFIG) {
+		if (conn->enc_retry_active && conn->enc_retry_inflight &&
+		    test_bit(HCI_CONN_ENCRYPT_PEND, &conn->flags)) {
+			hci_enc_retry_fail(conn, status);
+		} else if (conn->state == BT_CONFIG) {
 			hci_connect_cfm(conn, status);
 			hci_conn_drop(conn);
 		}
@@ -3591,6 +3609,28 @@ static void hci_encrypt_change_evt(struct hci_dev *hdev, void *data,
 	conn = hci_conn_hash_lookup_handle(hdev, __le16_to_cpu(ev->handle));
 	if (!conn)
 		goto unlock;
+
+	/* A successful peer event ends this retry episode through the normal
+	 * key-size and notification path below, even if encryption was already
+	 * enabled before this security request.
+	 */
+	if ((ev->status == 0x23 || ev->status == 0x2a) &&
+	    conn->type == ACL_LINK &&
+	    (conn->state == BT_CONFIG || conn->state == BT_CONNECTED) &&
+	    hci_test_quirk(hdev, HCI_QUIRK_RETRY_ENCRYPT_COLLISION) &&
+	    conn->enc_retry_count < 3) {
+		conn->enc_retry_count++;
+		conn->enc_retry_inflight = false;
+		conn->enc_retry_active = true;
+		set_bit(HCI_CONN_ENCRYPT_PEND, &conn->flags);
+		queue_delayed_work(hdev->workqueue, &conn->enc_retry_work,
+				   msecs_to_jiffies(250));
+		goto unlock;
+	}
+	conn->enc_retry_active = false;
+	conn->enc_retry_inflight = false;
+	conn->enc_retry_count = 0;
+	cancel_delayed_work(&conn->enc_retry_work);
 
 	if (!ev->status) {
 		if (ev->encrypt) {

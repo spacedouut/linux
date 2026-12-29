@@ -1439,6 +1439,7 @@ static inline void host_set_baudrate(struct hci_uart *hu, unsigned int speed)
 
 static int qca_send_power_pulse(struct hci_uart *hu, bool on)
 {
+	struct qca_data *qca = hu->priv;
 	int timeout = CMD_TRANS_TIMEOUT;
 	int ret;
 	u8 cmd = on ? QCA_WCN3990_POWERON_PULSE : QCA_WCN3990_POWEROFF_PULSE;
@@ -1458,9 +1459,11 @@ static int qca_send_power_pulse(struct hci_uart *hu, bool on)
 	serdev_device_write_flush(hu->serdev);
 	hci_uart_set_flow_control(hu, true);
 	ret = serdev_device_write_buf(hu->serdev, &cmd, sizeof(cmd));
-	if (ret < 0) {
+	if (ret < 0 || (qca->monterey && !ret)) {
+		if (qca->monterey)
+			hci_uart_set_flow_control(hu, false);
 		bt_dev_err(hu->hdev, "failed to send power pulse %02x", cmd);
-		return ret;
+		return ret < 0 ? ret : -EIO;
 	}
 
 	serdev_device_wait_until_sent(hu->serdev, timeout);
@@ -1469,6 +1472,8 @@ static int qca_send_power_pulse(struct hci_uart *hu, bool on)
 	/* Give to controller time to boot/shutdown */
 	if (on)
 		msleep(100);
+	else if (qca->monterey)
+		usleep_range(10000, 11000);
 	else
 		usleep_range(1000, 10000);
 
@@ -2048,12 +2053,8 @@ retry:
 		qca_set_speed(hu, QCA_INIT_SPEED);
 	}
 
-	if (qca->monterey && (le32_to_cpu(ver.soc_id) != 0x40010214 ||
-			      le16_to_cpu(ver.rom_ver) != 0x0201)) {
-		bt_dev_err(hdev, "Unexpected Monterey controller revision");
-		ret = -ENODEV;
-		goto out;
-	}
+	if (qca->monterey)
+		hci_set_quirk(hdev, HCI_QUIRK_RETRY_ENCRYPT_COLLISION);
 
 	/* Setup user speed if needed */
 	speed = qca_get_speed(hu, QCA_OPER_SPEED);
@@ -2147,6 +2148,48 @@ out:
 	return ret;
 }
 
+/* Only Monterey's WCN3990 uses this reserve.  Work runs in process context. */
+#define QCA_RX_RESERVE_COUNT 32
+static struct sk_buff_head qca_rx_reserve;
+static struct work_struct qca_rx_reserve_work;
+
+static void qca_rx_reserve_refill(struct work_struct *work)
+{
+	struct sk_buff *skb;
+
+	while (skb_queue_len(&qca_rx_reserve) < QCA_RX_RESERVE_COUNT) {
+		skb = bt_skb_alloc(HCI_MAX_FRAME_SIZE, GFP_KERNEL);
+		if (!skb)
+			break;
+		skb_queue_tail(&qca_rx_reserve, skb);
+	}
+}
+
+static struct sk_buff *qca_rx_alloc(struct hci_uart *hu, unsigned int maxlen)
+{
+	struct qca_data *qca = hu->priv;
+	struct sk_buff *skb;
+
+	if (!qca->monterey)
+		return bt_skb_alloc(maxlen, GFP_ATOMIC);
+
+	skb = bt_skb_alloc(maxlen, GFP_ATOMIC | __GFP_NOWARN);
+	if (skb || maxlen > HCI_MAX_FRAME_SIZE)
+		return skb;
+
+	skb = skb_dequeue(&qca_rx_reserve);
+	queue_work(system_highpri_wq, &qca_rx_reserve_work);
+	if (!skb)
+		return NULL;
+	if (skb_tailroom(skb) < (int)maxlen) {
+		kfree_skb(skb);
+		return NULL;
+	}
+	/* Do not allow a larger reserve buffer to relax H4 packet bounds. */
+	skb_reserve(skb, skb_tailroom(skb) - maxlen);
+	return skb;
+}
+
 static const struct hci_uart_proto qca_proto = {
 	.id		= HCI_UART_QCA,
 	.name		= "QCA",
@@ -2158,6 +2201,7 @@ static const struct hci_uart_proto qca_proto = {
 	.flush		= qca_flush,
 	.setup		= qca_setup,
 	.recv		= qca_recv,
+	.recv_alloc = qca_rx_alloc,
 	.enqueue	= qca_enqueue,
 	.dequeue	= qca_dequeue,
 };
@@ -2389,13 +2433,14 @@ static int qca_regulator_enable(struct qca_serdev *qcadev)
 	if (ret)
 		return ret;
 
-	power->vregs_on = true;
-
 	ret = clk_prepare_enable(qcadev->susclk);
-	if (ret)
-		qca_regulator_disable(qcadev);
+	if (ret) {
+		regulator_bulk_disable(power->num_vregs, power->vreg_bulk);
+		return ret;
+	}
 
-	return ret;
+	power->vregs_on = true;
+	return 0;
 }
 
 static void qca_regulator_disable(struct qca_serdev *qcadev)
@@ -2902,14 +2947,24 @@ static struct serdev_device_driver qca_serdev_driver = {
 
 int __init qca_init(void)
 {
-	serdev_device_driver_register(&qca_serdev_driver);
+	skb_queue_head_init(&qca_rx_reserve);
+	INIT_WORK(&qca_rx_reserve_work, qca_rx_reserve_refill);
+	if (of_machine_is_compatible("oculus,monterey-pvt-sdc") ||
+	    of_machine_is_compatible("oculus,monterey-pvt-b-sdc"))
+		qca_rx_reserve_refill(&qca_rx_reserve_work);
 
+	serdev_device_driver_register(&qca_serdev_driver);
 	return hci_uart_register_proto(&qca_proto);
 }
 
 int __exit qca_deinit(void)
 {
-	serdev_device_driver_unregister(&qca_serdev_driver);
+	int err;
 
-	return hci_uart_unregister_proto(&qca_proto);
+	serdev_device_driver_unregister(&qca_serdev_driver);
+	err = hci_uart_unregister_proto(&qca_proto);
+	cancel_work_sync(&qca_rx_reserve_work);
+	skb_queue_purge(&qca_rx_reserve);
+
+	return err;
 }

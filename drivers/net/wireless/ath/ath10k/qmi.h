@@ -27,6 +27,7 @@ struct ath10k_msa_mem_info {
 	phys_addr_t addr;
 	u32 size;
 	bool secure;
+	bool assigned;
 };
 
 struct ath10k_qmi_chip_info {
@@ -80,7 +81,7 @@ struct ath10k_qmi_wlan_enable_cfg {
 struct ath10k_qmi_driver_event {
 	struct list_head list;
 	enum ath10k_qmi_driver_event_type type;
-	void *data;
+	u64 generation;
 };
 
 enum ath10k_qmi_state {
@@ -106,10 +107,19 @@ struct ath10k_qmi {
 	u32 fw_version;
 	bool fw_ready;
 	bool boot_powered;
+	bool boot_failed;
 	char fw_build_timestamp[MAX_TIMESTAMP_LEN + 1];
 	struct ath10k_qmi_cal_data cal_data[MAX_NUM_CAL_V01];
 	bool msa_fixed_perm;
 	bool no_msa_ready_indicator;
+	bool monterey;
+	/* Protected by event_lock along with sq on Monterey. */
+	struct ath10k_qmi_driver_event *service_exit;
+	u64 generation;
+	/* Only the ordered worker changes this. */
+	u64 worker_generation;
+	bool monterey_pin_result;
+	bool monterey_cal_report;
 	enum ath10k_qmi_state state;
 };
 
@@ -119,6 +129,7 @@ int ath10k_qmi_wlan_enable(struct ath10k *ar,
 			   const char *version);
 int ath10k_qmi_wlan_disable(struct ath10k *ar);
 int ath10k_qmi_init(struct ath10k *ar, u32 msa_size);
+void ath10k_qmi_quiesce(struct ath10k *ar);
 int ath10k_qmi_deinit(struct ath10k *ar);
 int ath10k_qmi_set_fw_log_mode(struct ath10k *ar, u8 fw_log_mode);
 

@@ -353,9 +353,11 @@ struct wlfw_cal_report_req_msg_v01 {
 	enum wlfw_cal_temp_id_enum_v01 meta_data[QMI_WLFW_MAX_NUM_CAL_V01];
 	u8 xo_cal_data_valid;
 	u8 xo_cal_data;
+	u8 cal_report_11_valid;
+	u8 cal_report_11;
 };
 
-#define WLFW_CAL_REPORT_REQ_MSG_V01_MAX_MSG_LEN 28
+#define WLFW_CAL_REPORT_REQ_MSG_V01_MAX_MSG_LEN 32
 extern const struct qmi_elem_info wlfw_cal_report_req_msg_v01_ei[];
 
 struct wlfw_cal_report_resp_msg_v01 {
