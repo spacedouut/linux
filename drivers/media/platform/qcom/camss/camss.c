@@ -5009,6 +5009,20 @@ static int camss_init_subdevices(struct camss *camss)
 		}
 	}
 
+	/* Both MSM8998 front ends share a single VBIF window. Older DTs
+	 * can continue native capture but do not support the RDI drain.
+	 */
+	if (res->version == CAMSS_8998 &&
+	    platform_get_resource_byname(pdev, IORESOURCE_MEM, "vfe_vbif")) {
+		void __iomem *base;
+
+		base = devm_platform_ioremap_resource_byname(pdev, "vfe_vbif");
+		if (IS_ERR(base))
+			return PTR_ERR(base);
+		for (i = 0; i < res->vfe_num; i++)
+			camss->vfe[i].vbif_base = base;
+	}
+
 	/* note: SM8250 requires VFE to be initialized before CSID */
 	for (i = 0; i < camss->res->vfe_num; i++) {
 		ret = msm_vfe_subdev_init(camss, &camss->vfe[i],
@@ -5384,6 +5398,133 @@ static void camss_unregister_entities(struct camss *camss)
 		msm_csiphy_unregister_entity(&camss->csiphy[i]);
 }
 
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+/* All inventory state and graph traversal use graph_mutex.  No inventory
+ * caller may hold another lock that is taken by the async notifier.
+ */
+static void camss_inventory_gate(struct camss *camss, bool ready)
+{
+	mutex_lock(&camss->media_dev.graph_mutex);
+	camss->inventory_ready = ready;
+	camss->inventory_generation++;
+	mutex_unlock(&camss->media_dev.graph_mutex);
+	if (!ready) {
+		camss_monterey_withdraw(camss);
+		camss_bridge_revoke(camss);
+	}
+}
+
+static int camss_inventory_node(struct media_device *mdev,
+				struct media_entity *entity,
+				struct camss_inventory_node *node)
+{
+	struct video_device *vdev = NULL;
+
+	if (entity->graph_obj.mdev != mdev || !entity->graph_obj.id)
+		return -ENODEV;
+	node->entity_id = entity->graph_obj.id;
+	node->function = entity->function;
+	if (is_media_entity_v4l2_subdev(entity)) {
+		struct v4l2_subdev *sd = media_entity_to_v4l2_subdev(entity);
+
+		node->group_id = sd->grp_id;
+		vdev = sd->devnode;
+		if ((sd->flags & V4L2_SUBDEV_FL_HAS_DEVNODE) && !vdev)
+			return -ENODEV;
+	} else if (is_media_entity_v4l2_video_device(entity)) {
+		vdev = media_entity_to_video_device(entity);
+	}
+	if (vdev) {
+		if (!video_is_registered(vdev))
+			return -ENODEV;
+		node->major = MAJOR(vdev->dev.devt);
+		node->minor = MINOR(vdev->dev.devt);
+	}
+	return 0;
+}
+
+/* Paths are copied only after reaching a registered video endpoint. */
+static int camss_inventory_walk(struct media_device *mdev,
+		struct media_entity *entity, struct media_entity **visited,
+		struct camss_inventory_path *path, struct camss_inventory *out,
+		unsigned int depth)
+{
+	struct media_link *link;
+	unsigned int i;
+	int ret;
+
+	if (depth == CAMSS_INVENTORY_MAX_DEPTH)
+		return -E2BIG;
+	for (i = 0; i < depth; i++)
+		if (visited[i] == entity)
+			return -ELOOP;
+	visited[depth] = entity;
+	memset(&path->nodes[depth], 0, sizeof(path->nodes[depth]));
+	ret = camss_inventory_node(mdev, entity, &path->nodes[depth]);
+	if (ret)
+		return ret;
+	path->count = depth + 1;
+	if (is_media_entity_v4l2_video_device(entity)) {
+		if (out->count == CAMSS_INVENTORY_MAX_PATHS)
+			return -E2BIG;
+		out->paths[out->count++] = *path;
+		return 0;
+	}
+	list_for_each_entry(link, &entity->links, list) {
+		if (link->is_backlink ||
+		    (link->flags & MEDIA_LNK_FL_LINK_TYPE) != MEDIA_LNK_FL_DATA_LINK ||
+		    !(link->flags & MEDIA_LNK_FL_ENABLED) ||
+		    link->source->entity != entity)
+			continue;
+		ret = camss_inventory_walk(mdev, link->sink->entity, visited,
+					   path, out, depth + 1);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+int camss_inventory_get(struct camss *camss, struct camss_inventory *out)
+{
+	struct media_entity *entity;
+	struct media_entity *visited[CAMSS_INVENTORY_MAX_DEPTH];
+	struct camss_inventory_path path = {};
+	int ret = 0;
+
+	if (!camss || !out)
+		return -EINVAL;
+	memset(out, 0, sizeof(*out));
+	mutex_lock(&camss->media_dev.graph_mutex);
+	out->generation = camss->inventory_generation;
+	if (!camss->inventory_ready)
+		goto done;
+	media_device_for_each_entity(entity, &camss->media_dev) {
+		if (entity->function != MEDIA_ENT_F_CAM_SENSOR)
+			continue;
+		ret = camss_inventory_walk(&camss->media_dev, entity, visited,
+					   &path, out, 0);
+		if (ret) {
+			out->count = 0;
+			break;
+		}
+	}
+ done:
+	mutex_unlock(&camss->media_dev.graph_mutex);
+	return ret;
+}
+#else
+static void camss_inventory_gate(struct camss *camss, bool ready) { }
+#endif
+
+static void camss_subdev_notifier_unbind(struct v4l2_async_notifier *async,
+					 struct v4l2_subdev *subdev,
+					 struct v4l2_async_connection *asd)
+{
+	struct camss *camss = container_of(async, struct camss, notifier);
+
+	camss_inventory_gate(camss, false);
+}
+
 static int camss_subdev_notifier_bound(struct v4l2_async_notifier *async,
 				       struct v4l2_subdev *subdev,
 				       struct v4l2_async_connection *asd)
@@ -5395,6 +5536,7 @@ static int camss_subdev_notifier_bound(struct v4l2_async_notifier *async,
 	struct csiphy_device *csiphy = &camss->csiphy[id];
 	struct csiphy_config *cfg = &csiphy->cfg;
 
+	camss_inventory_gate(camss, false);
 	if (csd->interface.combo_id) {
 		csiphy->combo_mode = true;
 		csiphy->combo_sensor = subdev;
@@ -5415,6 +5557,7 @@ static int camss_subdev_notifier_complete(struct v4l2_async_notifier *async)
 	struct v4l2_device *v4l2_dev = &camss->v4l2_dev;
 	struct v4l2_subdev *sd;
 
+	camss_inventory_gate(camss, false);
 	list_for_each_entry(sd, &v4l2_dev->subdevs, list) {
 		struct csiphy_device *csiphy = sd->host_priv;
 		struct media_entity *input, *sensor;
@@ -5455,16 +5598,27 @@ static int camss_subdev_notifier_complete(struct v4l2_async_notifier *async)
 		}
 	}
 
-	return v4l2_device_register_subdev_nodes(&camss->v4l2_dev);
+	{
+		int ret = v4l2_device_register_subdev_nodes(&camss->v4l2_dev);
+
+		if (!ret)
+			camss_inventory_gate(camss, true);
+		return ret;
+	}
 }
 
 static const struct v4l2_async_notifier_operations camss_subdev_notifier_ops = {
 	.bound = camss_subdev_notifier_bound,
+	.unbind = camss_subdev_notifier_unbind,
 	.complete = camss_subdev_notifier_complete,
 };
 
 static const struct media_device_ops camss_media_ops = {
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	.link_notify = camss_provider_link_notify,
+#else
 	.link_notify = v4l2_pipeline_link_notify,
+#endif
 };
 
 static int camss_configure_pd(struct camss *camss)
@@ -5709,6 +5863,7 @@ static int camss_probe(struct platform_device *pdev)
 	return 0;
 
 err_media_device_unregister:
+	camss_inventory_gate(camss, false);
 	media_device_unregister(&camss->media_dev);
 err_register_subdevs:
 	camss_unregister_entities(camss);
@@ -5743,6 +5898,7 @@ static void camss_remove(struct platform_device *pdev)
 {
 	struct camss *camss = platform_get_drvdata(pdev);
 
+	camss_inventory_gate(camss, false);
 	v4l2_async_nf_unregister(&camss->notifier);
 	v4l2_async_nf_cleanup(&camss->notifier);
 	camss_unregister_entities(camss);
@@ -6098,6 +6254,9 @@ static struct platform_driver qcom_camss_driver = {
 	.remove = camss_remove,
 	.driver = {
 		.name = "qcom-camss",
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+		.dev_groups = camss_monterey_groups,
+#endif
 		.of_match_table = camss_dt_match,
 		.pm = &camss_pm_ops,
 	},

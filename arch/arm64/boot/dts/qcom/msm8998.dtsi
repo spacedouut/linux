@@ -3634,11 +3634,14 @@
 				reg = <0x0c901000 0x8f000>,
 				      <0x0c9a8e00 0xf0>,
 				      <0x0c9b0000 0x3000>,
-				      <0x0c9b8000 0x3000>;
+				      <0x0c9b8000 0x3000>,
+				      <0x0174500c 0x4>,
+				      <0x0174600c 0x4>;
 				reg-names = "mdp",
 					    "regdma",
 					    "vbif",
-					    "vbif_nrt";
+					    "vbif_nrt",
+					    "mnoc0", "mnoc1";
 
 				interrupt-parent = <&mdss>;
 				interrupts = <0>;
@@ -3647,12 +3650,14 @@
 					 <&mmcc MDSS_AXI_CLK>,
 					 <&mmcc MNOC_AHB_CLK>,
 					 <&mmcc MDSS_MDP_CLK>,
-					 <&mmcc MDSS_VSYNC_CLK>;
+					 <&mmcc MDSS_VSYNC_CLK>,
+					 <&gcc GCC_MMSS_NOC_CFG_AHB_CLK>;
 				clock-names = "iface",
 					      "bus",
 					      "mnoc",
 					      "core",
-					      "vsync";
+					      "vsync",
+					      "mnoc_cfg";
 
 				assigned-clocks = <&mmcc MDSS_VSYNC_CLK>;
 				assigned-clock-rates = <19200000>;
@@ -3970,7 +3975,8 @@
 			      <0x0ca34000 0x1000>,
 			      <0x0ca35000 0x1000>,
 			      <0x0ca36000 0x1000>,
-			      <0x0ca00020 0x4>;
+			      <0x0ca00020 0x4>,
+			      <0x0ca40000 0x3000>;
 			reg-names = "vfe0",
 				    "vfe1",
 				    "csid0",
@@ -3981,7 +3987,8 @@
 				    "csiphy0",
 				    "csiphy1",
 				    "csiphy2",
-				    "csi_clk_mux";
+				    "csi_clk_mux",
+				    "vfe_vbif";
 
 			interrupts = <GIC_SPI 314 IRQ_TYPE_LEVEL_HIGH>,
 				     <GIC_SPI 315 IRQ_TYPE_LEVEL_HIGH>,

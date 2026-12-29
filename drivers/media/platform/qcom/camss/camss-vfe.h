@@ -79,6 +79,18 @@ struct vfe_output {
 	enum vfe_output_state state;
 	unsigned int sequence;
 
+	enum {
+		RDI_RUNNING,
+		RDI_STAGED,
+		RDI_STOP_PENDING,
+		RDI_STOPPING,
+		RDI_RETIRED,
+	} rdi_state;
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	/* Published at commit and detached under output_lock before drain. */
+	struct video_device *irq_events;
+	u32 irq_frame;
+#endif
 	int wait_reg_update;
 	struct completion sof;
 	struct completion reg_update;
@@ -159,6 +171,11 @@ struct vfe_device {
 	int nclocks;
 	struct completion reset_complete;
 	struct completion halt_complete;
+	enum {
+		VFE_DRAIN_IDLE,
+		VFE_DRAIN_PENDING,
+		VFE_DRAIN_DONE,
+	} drain_state;
 	struct mutex power_lock;
 	int power_count;
 	struct mutex stream_lock;
@@ -250,6 +267,10 @@ extern const struct camss_formats vfe_formats_pix_845;
 
 extern const struct vfe_hw_ops vfe_ops_4_1;
 extern const struct vfe_hw_ops vfe_ops_4_7;
+void vfe_48_commit(struct camss_video *video);
+int vfe_48_retire_line(struct camss_video *video, bool force);
+bool vfe_48_recover_ack(struct vfe_device *vfe, struct completion *ack);
+int vfe_48_drain(struct camss_video *video);
 extern const struct vfe_hw_ops vfe_ops_4_8;
 extern const struct vfe_hw_ops vfe_ops_170;
 extern const struct vfe_hw_ops vfe_ops_340;

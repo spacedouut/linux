@@ -152,6 +152,10 @@ struct camss_video_ops {
 };
 
 struct camss_video {
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	/* Only set during synchronous VB2 start under q_lock. */
+	struct camss_legacy_native *legacy_start;
+#endif
 	bool ispif_idle;
 	struct camss *camss;
 	struct vb2_queue vb2_q;

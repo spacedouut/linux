@@ -18,6 +18,9 @@
 
 #include "camss-video.h"
 #include "camss.h"
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+#include "camss-legacy-native.h"
+#endif
 #include "camss-csiphy.h"
 
 #define CAMSS_FRAME_MIN_WIDTH		1
@@ -352,7 +355,8 @@ static int video_check_format(struct camss_video *video)
  * Each MSM8998 RDI path has its own ISPIF line and CSID. Two paths can
  * share one D-PHY. Serialize first and last use across vb2 queues.
  */
-static int camss_8998_stage(struct camss *camss, struct v4l2_subdev *sd, bool on)
+static int camss_8998_stage(struct camss *camss, struct v4l2_subdev *sd,
+			    unsigned int source, bool on)
 {
 	struct csiphy_device *phy = NULL;
 	unsigned int i;
@@ -363,10 +367,14 @@ static int camss_8998_stage(struct camss *camss, struct v4l2_subdev *sd, bool on
 			phy = &camss->csiphy[i];
 
 	if (phy) {
+		if (phy->combo_mode)
+			return csiphy_combo_stream(phy, source, on);
 		if (on && phy->lanes_enable_count) {
 			phy->lanes_enable_count++;
 			return 0;
 		}
+		if (!on && phy->lanes_enable_count <= 0)
+			return -EIO;
 		if (!on && --phy->lanes_enable_count)
 			return 0;
 	}
@@ -385,17 +393,23 @@ static int camss_8998_stream(struct camss_video *video, bool enable)
 	struct v4l2_subdev *path[5]; /* VFE, ISPIF, CSID, PHY, sensor */
 	struct media_pad *pad = &video->pad;
 	struct camss *camss = video->camss;
+	unsigned int source[ARRAY_SIZE(path)];
 	unsigned int n = 0, i;
 	int ret = 0;
 
 	guard(mutex)(&camss->stream_lock);
+	if (enable && READ_ONCE(camss->stop_fault))
+		return -EIO;
 	while ((pad = media_pad_remote_pad_first(pad))) {
 		struct media_entity *entity = pad->entity;
 
 		if (!is_media_entity_v4l2_subdev(entity))
 			break;
-		if (n == ARRAY_SIZE(path))
-			return -ELOOP;
+		if (n == ARRAY_SIZE(path)) {
+			ret = -ELOOP;
+			goto invalid_graph;
+		}
+		source[n] = pad->index;
 		path[n++] = media_entity_to_v4l2_subdev(entity);
 
 		for (i = 0; i < entity->num_pads; i++) {
@@ -411,18 +425,30 @@ static int camss_8998_stream(struct camss_video *video, bool enable)
 			break;
 	}
 
-	if (n < 3)
-		return -ENOLINK;
+	if (n < 3) {
+		ret = -ENOLINK;
+		goto invalid_graph;
+	}
 
 	if (enable) {
 		for (i = 0; i < n; i++) {
-			ret = camss_8998_stage(camss, path[i], true);
+			ret = camss_8998_stage(camss, path[i], source[i], true);
 			if (ret)
 				break;
 		}
-		if (!ret)
+		if (!ret) {
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+			if (video->legacy_start)
+				vfe_48_commit(video);
+#endif
 			return 0;
+		}
 
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+		/* Retire partial submissions before VFE disable or VB2 flush. */
+		if (video->legacy_start)
+			camss_native_abort_start(video->legacy_start);
+#endif
 		/* Unwind only stages which started successfully. */
 		n = i;
 	}
@@ -431,21 +457,40 @@ static int camss_8998_stream(struct camss_video *video, bool enable)
 	 * A source stopped externally cannot provide another frame boundary.
 	 * Gate ISPIF first and wait for its idle status before dismantling RDI.
 	 */
-	if (n >= 2)
+	if (n >= 2) {
 		swap(path[0], path[1]);
+		swap(source[0], source[1]);
+	}
 	for (i = 0; i < n; i++) {
-		int err = camss_8998_stage(camss, path[i], false);
+		int err = camss_8998_stage(camss, path[i], source[i], false);
 
 		if (!i && n >= 2) {
 			struct ispif_line *line = v4l2_get_subdevdata(path[i]);
 
 			/* V4L2 turns s_stream(false) failures into success. */
 			video->ispif_idle = !err && line->idle;
+			if (!video->ispif_idle) {
+				WRITE_ONCE(camss->stop_fault, -EIO);
+				if (!ret)
+					ret = -EIO;
+			}
 		}
-		if (err)
+		if (err) {
+			WRITE_ONCE(camss->stop_fault, -EIO);
+			if (!ret)
+				ret = err;
 			dev_warn(camss->dev, "Failed to stop %s: %d\n", path[i]->name, err);
+		}
 	}
 	video->ispif_idle = false;
+	return ret;
+
+invalid_graph:
+	/* VB2's void stop callback cannot report a failed teardown.
+	 * Block reuse before dropping stream_lock, even for a sibling RDI.
+	 */
+	if (!enable)
+		WRITE_ONCE(camss->stop_fault, -EIO);
 	return ret;
 }
 
@@ -1119,6 +1164,17 @@ static long video_ioctl(struct file *file, void *fh, bool valid_prio, unsigned i
 	return ret;
 }
 
+/* Queue ioctls hold q_lock through the V4L2 core. */
+static int video_querybuf(struct file *file, void *priv, struct v4l2_buffer *p)
+{
+	struct vb2_queue *q = video_devdata(file)->queue;
+
+	if (((struct camss_video *)video_drvdata(file))->camss->res->version == CAMSS_8998 &&
+	    vb2_queue_is_busy(q, file))
+		return -EBUSY;
+	return vb2_ioctl_querybuf(file, priv, p);
+}
+
 static const struct v4l2_ioctl_ops msm_vid_ioctl_ops = {
 	.vidioc_querycap		= video_querycap,
 	.vidioc_enum_fmt_vid_cap	= video_enum_fmt,
@@ -1127,7 +1183,7 @@ static const struct v4l2_ioctl_ops msm_vid_ioctl_ops = {
 	.vidioc_s_fmt_vid_cap_mplane	= video_s_fmt,
 	.vidioc_try_fmt_vid_cap_mplane	= video_try_fmt,
 	.vidioc_reqbufs			= vb2_ioctl_reqbufs,
-	.vidioc_querybuf		= vb2_ioctl_querybuf,
+	.vidioc_querybuf		= video_querybuf,
 	.vidioc_qbuf			= vb2_ioctl_qbuf,
 	.vidioc_expbuf			= vb2_ioctl_expbuf,
 	.vidioc_dqbuf			= vb2_ioctl_dqbuf,
@@ -1154,11 +1210,21 @@ static int video_open(struct file *file)
 	int ret;
 
 	mutex_lock(&video->lock);
+	if (video->camss->res->version == CAMSS_8998 &&
+	    READ_ONCE(video->camss->stop_fault)) {
+		ret = -EIO;
+		goto error_alloc;
+	}
 
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	ret = camss_capture_get(video->camss);
+	if (ret)
+		goto error_alloc;
+#endif
 	vfh = kzalloc(sizeof(*vfh), GFP_KERNEL);
 	if (vfh == NULL) {
 		ret = -ENOMEM;
-		goto error_alloc;
+		goto error_capture;
 	}
 
 	v4l2_fh_init(vfh, vdev);
@@ -1180,6 +1246,10 @@ static int video_open(struct file *file)
 error_pm_use:
 	v4l2_fh_release(file);
 
+error_capture:
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	camss_capture_put(video->camss);
+#endif
 error_alloc:
 	mutex_unlock(&video->lock);
 
@@ -1189,14 +1259,60 @@ error_alloc:
 static int video_release(struct file *file)
 {
 	struct video_device *vdev = video_devdata(file);
+	struct camss_video *video = video_drvdata(file);
 
+	if (video->camss->res->version == CAMSS_8998)
+		mutex_lock(&video->lock);
 	vb2_fop_release(file);
 
 	v4l2_pipeline_pm_put(&vdev->entity);
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	camss_capture_put(video->camss);
+#endif
 
 	file->private_data = NULL;
+	if (video->camss->res->version == CAMSS_8998)
+		mutex_unlock(&video->lock);
 
 	return 0;
+}
+
+static int video_mmap(struct file *file, struct vm_area_struct *vma)
+{
+	struct vb2_queue *q = video_devdata(file)->queue;
+	int ret;
+
+	if (((struct camss_video *)video_drvdata(file))->camss->res->version != CAMSS_8998)
+		return vb2_fop_mmap(file, vma);
+	if (!mutex_trylock(q->lock))
+		return -EAGAIN;
+	ret = !q->owner || vb2_queue_is_busy(q, file) ? -EBUSY :
+		vb2_fop_mmap(file, vma);
+	mutex_unlock(q->lock);
+	return ret;
+}
+
+static __poll_t video_poll(struct file *file, poll_table *wait)
+{
+	struct vb2_queue *q = video_devdata(file)->queue;
+	void *fileio;
+	__poll_t ret;
+
+	if (((struct camss_video *)video_drvdata(file))->camss->res->version != CAMSS_8998)
+		return vb2_fop_poll(file, wait);
+	if (mutex_lock_interruptible(q->lock))
+		return EPOLLERR;
+	if (vb2_queue_is_busy(q, file)) {
+		ret = EPOLLERR;
+		goto out;
+	}
+	fileio = q->fileio;
+	ret = vb2_poll(q, file, wait);
+	if (!fileio && q->fileio)
+		q->owner = file->private_data;
+out:
+	mutex_unlock(q->lock);
+	return ret;
 }
 
 static const struct v4l2_file_operations msm_vid_fops = {
@@ -1204,8 +1320,8 @@ static const struct v4l2_file_operations msm_vid_fops = {
 	.unlocked_ioctl = video_ioctl2,
 	.open           = video_open,
 	.release        = video_release,
-	.poll           = vb2_fop_poll,
-	.mmap		= vb2_fop_mmap,
+	.poll           = video_poll,
+	.mmap		= video_mmap,
 	.read		= vb2_fop_read,
 };
 

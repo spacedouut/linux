@@ -144,7 +144,11 @@ static int csiphy_set_clock_rates(struct csiphy_device *csiphy)
 
 	u8 bpp = csiphy_get_bpp(csiphy->res->formats->formats, csiphy->res->formats->nformats,
 				csiphy->fmt[MSM_CSIPHY_PAD_SINK].code);
-	u8 num_lanes = csiphy->cfg.csi2->lane_cfg.num_data;
+	u8 num_lanes;
+
+	if (!csiphy->cfg.csi2)
+		return -ENOLINK;
+	num_lanes = csiphy->cfg.csi2->lane_cfg.num_data;
 
 	link_freq = camss_get_link_freq(&csiphy->subdev.entity, bpp, num_lanes);
 	if (link_freq < 0)
@@ -321,6 +325,58 @@ static void csiphy_stream_off(struct csiphy_device *csiphy)
 }
 
 
+/* The media pipeline pins this pad pair. stream_lock serializes the
+ * two queues, including rollback if the sensor fails after PHY start.
+ */
+int csiphy_combo_stream(struct csiphy_device *phy, unsigned int source, bool on)
+{
+	struct csiphy_config *cfg;
+	struct csiphy_lanes_cfg *lanes;
+	struct media_pad *sensor, *decoder;
+	unsigned int half, sink;
+	s64 freq = 0;
+	u8 mask, bpp;
+	int ret;
+
+	if (source != MSM_CSIPHY_PAD_SRC && source != MSM_CSIPHY_PAD_SRC + 2)
+		return -EINVAL;
+	half = source / 2;
+	sink = source - 1;
+	cfg = half ? &phy->cfg2 : &phy->cfg;
+	mask = phy->active_banks[half];
+	if (!on) {
+		if (!mask)
+			return -EIO;
+		goto update;
+	}
+	if (mask)
+		return -EBUSY;
+	if (!cfg->csi2 || cfg->csid_id >= phy->camss->res->csid_num)
+		return -ENOLINK;
+	lanes = &cfg->csi2->lane_cfg;
+	if (lanes->num_data != 1 || !lanes->data ||
+	    lanes->data[0].pos != sink || lanes->clk.pos != source ||
+	    lanes->data[0].pol || lanes->clk.pol)
+		return -EOPNOTSUPP;
+	decoder = media_pad_remote_pad_unique(&phy->pads[source]);
+	sensor = media_pad_remote_pad_unique(&phy->pads[sink]);
+	if (decoder != &phy->camss->csid[cfg->csid_id].pads[MSM_CSID_PAD_SINK] ||
+	    IS_ERR_OR_NULL(sensor) || sensor->entity->function != MEDIA_ENT_F_CAM_SENSOR)
+		return -ENOLINK;
+
+	bpp = csiphy_get_bpp(phy->res->formats->formats, phy->res->formats->nformats,
+			     phy->fmt[sink].code);
+	freq = v4l2_get_link_freq(sensor, bpp, 2);
+	if (freq <= 0)
+		return freq ?: -EINVAL;
+	mask = half ? BIT(6) | BIT(4) : BIT(7) | BIT(0);
+update:
+	ret = csiphy_5_01_combo_update(phy, mask, freq, on);
+	if (!ret)
+		phy->active_banks[half] = on ? mask : 0;
+	return ret;
+}
+
 /*
  * csiphy_set_stream - Enable/disable streaming on CSIPHY module
  * @sd: CSIPHY V4L2 subdevice
@@ -334,6 +390,8 @@ static int csiphy_set_stream(struct v4l2_subdev *sd, int enable)
 	struct csiphy_device *csiphy = v4l2_get_subdevdata(sd);
 	int ret = 0;
 
+	if (csiphy->camss->res->version == CAMSS_8998 && csiphy->combo_mode)
+		return -EOPNOTSUPP; /* A pad is required to identify the owner. */
 	if (enable)
 		ret = csiphy_stream_on(csiphy);
 	else
@@ -568,6 +626,11 @@ static int csiphy_init_formats(struct v4l2_subdev *sd,
 		}
 	};
 
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	if (fh && camss_subdev_reserved(sd))
+		return camss_legacy_route_open(sd, fh);
+#endif
+
 	ret = csiphy_set_format(sd, fh ? fh->state : NULL, &format);
 	if (ret || !csiphy->combo_mode)
 		return ret;
@@ -755,7 +818,14 @@ static int csiphy_link_setup(struct media_entity *entity,
 		sd = media_entity_to_v4l2_subdev(remote->entity);
 		csid = v4l2_get_subdevdata(sd);
 
-		csiphy->cfg.csid_id = csid->id;
+		if (csiphy->camss->res->version == CAMSS_8998 &&
+		    local->index == MSM_CSIPHY_PAD_SRC + 2) {
+			if (!csiphy->combo_mode || !csiphy->cfg2.csi2)
+				return -ENOLINK;
+			csiphy->cfg2.csid_id = csid->id;
+		} else {
+			csiphy->cfg.csid_id = csid->id;
+		}
 	}
 
 	return 0;
@@ -790,6 +860,9 @@ static const struct v4l2_subdev_ops csiphy_v4l2_ops = {
 
 static const struct v4l2_subdev_internal_ops csiphy_v4l2_internal_ops = {
 	.open = csiphy_init_formats,
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	.close = camss_legacy_route_close,
+#endif
 };
 
 static const struct media_entity_operations csiphy_media_ops = {

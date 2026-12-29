@@ -1122,10 +1122,16 @@ struct v4l2_subdev {
  * @vfh: pointer to &struct v4l2_fh
  * @state: pointer to &struct v4l2_subdev_state
  * @owner: module pointer to the owner of this file handle
+ * @events_only: internal open restricted this handle to event operations
+ * @listener_ioctl: optional restricted operations, installed by internal open
+ * @revoked: permanently disconnected event handle, wake vfh.wait on change
  * @client_caps: bitmask of ``V4L2_SUBDEV_CLIENT_CAP_*``
  */
 struct v4l2_subdev_fh {
 	struct v4l2_fh vfh;
+	bool events_only;
+	long (*listener_ioctl)(struct v4l2_subdev_fh *fh, unsigned int cmd, void *arg);
+	bool revoked;
 	struct module *owner;
 #if defined(CONFIG_VIDEO_V4L2_SUBDEV_API)
 	struct v4l2_subdev_state *state;

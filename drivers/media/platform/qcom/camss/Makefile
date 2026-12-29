@@ -33,3 +33,15 @@ qcom-camss-objs += \
 		camss-metadata.o
 
 obj-$(CONFIG_VIDEO_QCOM_CAMSS) += qcom-camss.o
+
+qcom-camss-$(CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY) += \
+		camss-legacy-provider.o \
+		camss-legacy-media.o \
+		camss-legacy-video.o \
+		camss-legacy-native.o \
+		monterey-csid-compat.o \
+		camss-ispif-legacy.o \
+		camss-axi-legacy.o \
+		camss-legacy-buffer.o \
+		camss-event-legacy.o \
+		camss-legacy-lifecycle.o

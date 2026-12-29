@@ -7,3 +7,14 @@ config VIDEO_QCOM_CAMSS
 	select VIDEO_V4L2_SUBDEV_API
 	select VIDEOBUF2_DMA_SG
 	select V4L2_FWNODE
+
+config VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	depends on OF_KOBJ
+	select MONTEREY_SOC_COMPAT
+	bool "Build Monterey legacy camera discovery helpers"
+	depends on VIDEO_QCOM_CAMSS=y
+	depends on MEDIA_CONTROLLER
+	help
+	  Build the experimental legacy camera discovery helpers into CAMSS.
+	  These helpers alone do not publish nodes or provide camera sessions;
+	  additional integration is required before they can be used.

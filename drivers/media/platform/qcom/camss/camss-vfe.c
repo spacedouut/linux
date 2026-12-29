@@ -26,6 +26,9 @@
 #include "camss-csid.h"
 #include "camss-vfe.h"
 #include "camss.h"
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+#include "camss-legacy-native.h"
+#endif
 
 #define MSM_VFE_NAME "msm_vfe"
 
@@ -706,7 +709,7 @@ int vfe_reset(struct vfe_device *vfe)
 
 	time = wait_for_completion_timeout(&vfe->reset_complete,
 		msecs_to_jiffies(VFE_RESET_TIMEOUT_MS));
-	if (!time) {
+	if (!time && !vfe_48_recover_ack(vfe, &vfe->reset_complete)) {
 		dev_err(vfe->camss->dev, "VFE reset timeout\n");
 		return -EIO;
 	}
@@ -1178,7 +1181,10 @@ void vfe_put(struct vfe_device *vfe)
 	} else if (vfe->power_count == 1) {
 		if (vfe->was_streaming) {
 			vfe->was_streaming = 0;
-			vfe->res->hw_ops->vfe_halt(vfe);
+			/* Last put may run after the queue has been released. */
+			if (vfe->res->hw_ops->vfe_halt(vfe) &&
+			    vfe->camss->res->version == CAMSS_8998)
+				WRITE_ONCE(vfe->camss->stop_fault, -EIO);
 		}
 		camss_disable_clocks(vfe->nclocks, vfe->clock);
 		pm_runtime_put_sync(vfe->camss->dev);
@@ -1812,6 +1818,11 @@ static int vfe_init_formats(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 		}
 	};
 
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	if (fh && camss_subdev_reserved(sd))
+		return camss_legacy_vfe_open(sd, fh);
+#endif
+
 	return vfe_set_format(sd, fh ? fh->state : NULL, &format);
 }
 
@@ -2005,6 +2016,10 @@ static int vfe_link_setup(struct media_entity *entity,
 
 static const struct v4l2_subdev_core_ops vfe_core_ops = {
 	.s_power = vfe_set_power,
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	.subscribe_event = camss_legacy_vfe_subscribe,
+	.unsubscribe_event = camss_legacy_vfe_unsubscribe,
+#endif
 };
 
 static const struct v4l2_subdev_video_ops vfe_video_ops = {
@@ -2028,6 +2043,9 @@ static const struct v4l2_subdev_ops vfe_v4l2_ops = {
 
 static const struct v4l2_subdev_internal_ops vfe_v4l2_internal_ops = {
 	.open = vfe_init_formats,
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	.close = camss_legacy_vfe_close,
+#endif
 };
 
 static const struct media_entity_operations vfe_media_ops = {

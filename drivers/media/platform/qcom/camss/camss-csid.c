@@ -1104,6 +1104,11 @@ static int csid_init_formats(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 		}
 	};
 
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	if (fh && camss_subdev_reserved(sd))
+		return camss_legacy_route_open(sd, fh);
+#endif
+
 	return csid_set_format(sd, fh ? fh->state : NULL, &format);
 }
 
@@ -1365,6 +1370,14 @@ static int csid_link_setup(struct media_entity *entity,
 			lane_cfg = &csi2->lane_cfg;
 			csid->phy.lane_cnt = lane_cfg->num_data;
 			csid->phy.lane_assign = csid_get_lane_assign(lane_cfg, lane_cfg->num_data);
+			/* The second PHY2 input selects DL2 alone. The HAL
+			 * sends lane 3 with unused selectors clear, which
+			 * msm_csid maps to 0x0002. Keep the graph's value.
+			 */
+			if (csid->camss->res->version == CAMSS_8998 && csiphy->combo_mode &&
+			    remote->index == MSM_CSIPHY_PAD_SRC + 2 &&
+			    (lane_cfg->num_data != 1 || csid->phy.lane_assign != 2))
+				return -EOPNOTSUPP;
 			csid->tpg_linked = false;
 		}
 	}
@@ -1414,6 +1427,9 @@ static const struct v4l2_subdev_ops csid_v4l2_ops = {
 
 static const struct v4l2_subdev_internal_ops csid_v4l2_internal_ops = {
 	.open = csid_init_formats,
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	.close = camss_legacy_route_close,
+#endif
 };
 
 static const struct media_entity_operations csid_media_ops = {

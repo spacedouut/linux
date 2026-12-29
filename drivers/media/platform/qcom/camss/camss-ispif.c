@@ -22,6 +22,7 @@
 
 #include "camss-ispif.h"
 #include "camss.h"
+#include "camss-ispif-legacy.h"
 
 #define MSM_ISPIF_NAME "msm_ispif"
 
@@ -811,6 +812,118 @@ static void ispif_set_intf_cmd(struct ispif_device *ispif, u8 cmd,
 	wmb();
 }
 
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+/* The caller holds graph_mutex or a provider reservation. Follow enabled
+ * links in both directions. Cached selectors survive link removal.
+ */
+static struct ispif_line *ispif_find_rdi(struct camss *camss, int vfe, int intf,
+					int csid, struct camss_video **video)
+{
+	struct vfe_line *out;
+	struct media_pad *src, *sink;
+	unsigned int i, rdi;
+
+	if (camss->res->version != CAMSS_8998 || !camss->ispif ||
+	    (unsigned int)vfe >= camss->res->vfe_num ||
+	    (unsigned int)csid >= camss->res->csid_num)
+		return NULL;
+
+	switch (intf) {
+	case RDI0:
+		rdi = 0;
+		break;
+	case RDI1:
+		rdi = 1;
+		break;
+	case RDI2:
+		rdi = 2;
+		break;
+	default:
+		return NULL;
+	}
+	if (rdi >= camss->vfe[vfe].res->line_num)
+		return NULL;
+	out = &camss->vfe[vfe].line[rdi];
+	if (media_pad_remote_pad_unique(&out->video_out.pad) !=
+	    &out->pads[MSM_VFE_PAD_SRC])
+		return NULL;
+
+	src = &camss->csid[csid].pads[MSM_CSID_PAD_SRC];
+	sink = &out->pads[MSM_VFE_PAD_SINK];
+	for (i = 0; i < camss->ispif->line_num; i++) {
+		struct ispif_line *in = &camss->ispif->line[i];
+
+		if (in->csid_id != csid || in->vfe_id != vfe ||
+		    in->interface != intf ||
+		    media_pad_remote_pad_unique(sink) != &in->pads[MSM_ISPIF_PAD_SRC] ||
+		    media_pad_remote_pad_unique(&in->pads[MSM_ISPIF_PAD_SRC]) != sink ||
+		    media_pad_remote_pad_unique(&in->pads[MSM_ISPIF_PAD_SINK]) != src ||
+		    media_pad_remote_pad_unique(src) != &in->pads[MSM_ISPIF_PAD_SINK])
+			continue;
+		*video = &out->video_out;
+		return in;
+	}
+	return NULL;
+}
+
+int camss_ispif_resolve_legacy(struct camss *camss, const struct legacy_ispif_routes *routes,
+			       struct legacy_ispif_native_route *out, struct camss_video **video)
+{
+	const struct legacy_ispif_entry *e;
+	struct ispif_line *in;
+	struct camss_video *v;
+
+	if (!camss || !routes || !out || !video || !routes->num)
+		return -EINVAL;
+	e = &routes->entries[0];
+	if (routes->num != 1 || e->num_cids != 1 || e->cids[0] || e->crop_enable)
+		return -EOPNOTSUPP;
+	in = ispif_find_rdi(camss, e->vfe, e->intf, e->csid, &v);
+	if (!in)
+		return -ENOLINK;
+	*out = (struct legacy_ispif_native_route) {
+		.csid = in->csid_id, .vfe = in->vfe_id, .intf = in->interface,
+		.sink_linked = true, .source_linked = true,
+	};
+	*video = v;
+	return 0;
+}
+
+/* Called before VFE drain with the queue and pipeline still owned. Keep
+ * the input powered and armed for a retry if no frame boundary arrives.
+ */
+int camss_ispif_stop_legacy(struct camss_video *video,
+			    const struct legacy_ispif_native_route *route)
+{
+	struct camss *camss = video->camss;
+	struct camss_video *resolved;
+	struct ispif_line *in;
+	int ret;
+
+	guard(mutex)(&camss->stream_lock);
+	in = ispif_find_rdi(camss, route->vfe, route->intf, route->csid, &resolved);
+	if (!in || resolved != video)
+		return -ENOLINK;
+
+	guard(mutex)(&in->ispif->config_lock);
+	if (in->idle)
+		return 0;
+	if (!in->boundary_pending && !in->immediate_pending) {
+		ispif_set_intf_cmd(in->ispif, CMD_DISABLE_FRAME_BOUNDARY,
+				   in->interface, in->vfe_id, 0);
+		in->boundary_pending = true;
+	}
+	ret = ispif_wait_for_stop(in->ispif, in->interface, in->vfe_id);
+	if (!ret) {
+		ispif_select_cid(in->ispif, in->interface, 0, in->vfe_id, 0);
+		in->idle = true;
+		in->boundary_pending = false;
+		in->immediate_pending = false;
+	}
+	return ret;
+}
+#endif
+
 /*
  * ispif_set_stream - Enable/disable streaming on ISPIF module
  * @sd: ISPIF V4L2 subdevice
@@ -820,7 +933,7 @@ static void ispif_set_intf_cmd(struct ispif_device *ispif, u8 cmd,
  *
  * Return 0 on success or a negative error code otherwise
  */
-static int ispif_set_stream(struct v4l2_subdev *sd, int enable)
+static int ispif_program(struct v4l2_subdev *sd, int enable, bool prepare)
 {
 	struct ispif_line *line = v4l2_get_subdevdata(sd);
 	struct ispif_device *ispif = line->ispif;
@@ -833,22 +946,36 @@ static int ispif_set_stream(struct v4l2_subdev *sd, int enable)
 	int ret;
 
 	if (enable) {
+		u32 mux, saved = 0;
+
 		if (!media_pad_remote_pad_first(&line->pads[MSM_ISPIF_PAD_SINK]))
 			return -ENOLINK;
 
-		line->idle = false;
-
-		/* Config */
-
 		mutex_lock(&ispif->config_lock);
+		/* Legacy CFG already selected this pinned route. AXI stream-on
+		 * must leave the input gated until START_FRAME_BOUNDARY.
+		 */
+		if (line->legacy_prepared) {
+			mutex_unlock(&ispif->config_lock);
+			return prepare ? -EBUSY : 0;
+		}
+		mux = intf == PIX0 || intf == PIX1 ? CSI_PIX_CLK_MUX_SEL : CSI_RDI_CLK_MUX_SEL;
+		if (camss->res->version == CAMSS_8998)
+			saved = readl_relaxed(ispif->base_clk_mux + mux);
 		ispif_select_clk_mux(ispif, intf, csid, vfe, 1);
 
 		ret = ispif_validate_intf_status(ispif, intf, vfe);
 		if (ret < 0) {
+			if (camss->res->version == CAMSS_8998)
+				writel(saved, ispif->base_clk_mux + mux);
 			mutex_unlock(&ispif->config_lock);
 			return ret;
 		}
 
+		line->legacy_prepared = prepare;
+		line->idle = prepare;
+		line->immediate_pending = false;
+		line->boundary_pending = false;
 		ispif_select_csid(ispif, intf, csid, vfe, 1);
 		ispif_select_cid(ispif, intf, cid, vfe, 1);
 		ispif_config_irq(ispif, intf, vfe, 1);
@@ -859,23 +986,27 @@ static int ispif_set_stream(struct v4l2_subdev *sd, int enable)
 			ispif_config_pack(ispif,
 					  line->fmt[MSM_ISPIF_PAD_SINK].code,
 					  intf, cid, vfe, 1);
-		ispif_set_intf_cmd(ispif, CMD_ENABLE_FRAME_BOUNDARY,
-				   intf, vfe, vc);
+		if (!prepare)
+			ispif_set_intf_cmd(ispif, CMD_ENABLE_FRAME_BOUNDARY,
+					   intf, vfe, vc);
 	} else {
 		mutex_lock(&ispif->config_lock);
-		if (camss->res->version == CAMSS_8998)
-			ispif_set_intf_cmd(ispif, CMD_DISABLE_IMMEDIATELY, intf, vfe, vc);
-		else
-			ispif_set_intf_cmd(ispif, CMD_DISABLE_FRAME_BOUNDARY, intf, vfe, vc);
-		mutex_unlock(&ispif->config_lock);
+		line->legacy_prepared = false;
+		if (!line->idle) {
+			u8 cmd = camss->res->version == CAMSS_8998 ?
+				 CMD_DISABLE_IMMEDIATELY : CMD_DISABLE_FRAME_BOUNDARY;
 
-		ret = ispif_wait_for_stop(ispif, intf, vfe);
-		if (ret < 0)
-			return ret;
+			ispif_set_intf_cmd(ispif, cmd, intf, vfe, vc);
+			mutex_unlock(&ispif->config_lock);
+			ret = ispif_wait_for_stop(ispif, intf, vfe);
+			if (ret < 0)
+				return ret;
+			mutex_lock(&ispif->config_lock);
+			line->idle = true;
+			line->immediate_pending = false;
+			line->boundary_pending = false;
+		}
 
-		line->idle = true;
-
-		mutex_lock(&ispif->config_lock);
 		if (camss->res->version == CAMSS_8x96 ||
 		    camss->res->version == CAMSS_8x53 ||
 		    camss->res->version == CAMSS_8998 ||
@@ -893,6 +1024,90 @@ static int ispif_set_stream(struct v4l2_subdev *sd, int enable)
 
 	return 0;
 }
+
+static int ispif_set_stream(struct v4l2_subdev *sd, int enable)
+{
+	return ispif_program(sd, enable, false);
+}
+
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+/* The bridge pins power and verifies the single RDI/CID0 selection. */
+int camss_ispif_route_command(struct v4l2_subdev *sd, unsigned int op)
+{
+	struct ispif_line *line = v4l2_get_subdevdata(sd);
+	struct ispif_device *ispif = line->ispif;
+	struct camss *camss = ispif->camss;
+	u8 vfe = line->vfe_id;
+
+	guard(mutex)(&camss->stream_lock);
+	if (op == 3) {
+		if (READ_ONCE(camss->stop_fault))
+			return -EIO;
+		return ispif_program(sd, 1, true);
+	}
+
+	guard(mutex)(&ispif->config_lock);
+	if (!line->legacy_prepared)
+		return -EPIPE;
+	if (op == 11) {
+		unsigned int rdi;
+
+		/* CFG2 for the pinned CID0 byte-packed Y8 stream. The
+		 * extension decoder already rejected swap, stereo, odd
+		 * selection and nonzero packing modes. Like msm_ispif_cfg_pack_mode
+		 * write both halves before enabling the first frame.
+		 */
+		if (!line->idle || line->boundary_pending || line->immediate_pending)
+			return -EBUSY;
+		if (line->fmt[MSM_ISPIF_PAD_SINK].code != MEDIA_BUS_FMT_Y8_1X8)
+			return -EINVAL;
+		switch (line->interface) {
+		case RDI0: rdi = 0; break;
+		case RDI1: rdi = 1; break;
+		case RDI2: rdi = 2; break;
+		default: return -EINVAL;
+		}
+		writel(0, ispif->base + ISPIF_VFE_m_RDI_INTF_n_PACK_CFG_0(vfe, rdi));
+		writel(0, ispif->base + ISPIF_VFE_m_RDI_INTF_n_PACK_CFG_1(vfe, rdi));
+		return 0;
+	}
+	if (op == 4) {
+		if (!line->idle || line->boundary_pending || line->immediate_pending)
+			return -EBUSY;
+		if (READ_ONCE(camss->stop_fault))
+			return -EIO;
+		ispif_select_cid(ispif, line->interface, 0, vfe, 1);
+		ispif_set_intf_cmd(ispif, CMD_ENABLE_FRAME_BOUNDARY, line->interface, vfe, 0);
+		line->idle = false;
+		return 0;
+	}
+	if (op != 7)
+		return -EOPNOTSUPP;
+
+	/* Immediate disable clears CID without waiting. Keep retirement
+	 * pending until the stop path actually observes idle.
+	 */
+	ispif_set_intf_cmd(ispif, CMD_DISABLE_IMMEDIATELY, line->interface, vfe, 0);
+	ispif_select_cid(ispif, line->interface, 0, vfe, 0);
+	line->boundary_pending = false;
+	line->immediate_pending = true;
+	line->idle = false;
+	return 0;
+}
+
+/* Release a CFG abandoned before AXI startup. A running route is owned
+ * by VB2 and must first pass through native_stop_queue.
+ */
+void camss_ispif_unprepare(struct v4l2_subdev *sd)
+{
+	struct ispif_line *line = v4l2_get_subdevdata(sd);
+	struct camss *camss = line->ispif->camss;
+
+	guard(mutex)(&camss->stream_lock);
+	if (line->legacy_prepared && ispif_program(sd, 0, false))
+		WRITE_ONCE(camss->stop_fault, -EIO);
+}
+#endif
 
 /*
  * __ispif_get_format - Get pointer to format structure
@@ -1113,6 +1328,11 @@ static int ispif_init_formats(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 			.height = 1080
 		}
 	};
+
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	if (fh && camss_subdev_reserved(sd))
+		return camss_legacy_route_open(sd, fh);
+#endif
 
 	return ispif_set_format(sd, fh ? fh->state : NULL, &format);
 }
@@ -1392,6 +1612,9 @@ static const struct v4l2_subdev_ops ispif_v4l2_ops = {
 
 static const struct v4l2_subdev_internal_ops ispif_v4l2_internal_ops = {
 	.open = ispif_init_formats,
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	.close = camss_legacy_route_close,
+#endif
 };
 
 static const struct media_entity_operations ispif_media_ops = {

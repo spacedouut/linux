@@ -17,6 +17,13 @@
 #include "camss-vfe.h"
 #include "camss-vfe-gen1.h"
 
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+#include <linux/timekeeping.h>
+#include <media/v4l2-event.h>
+#include "camss-legacy-native.h"
+#endif
+
+#define VFE_VBIF_CLK_OVERRIDE		0x004
 #define VFE_0_GLOBAL_RESET_CMD		0x018
 #define VFE_0_GLOBAL_RESET_CMD_CORE	BIT(0)
 #define VFE_0_GLOBAL_RESET_CMD_CAMIF	BIT(1)
@@ -646,7 +653,8 @@ static void vfe_reg_update(struct vfe_device *vfe, enum vfe_line_id line_id)
 	/* Enforce barrier between line update and commit */
 	wmb();
 
-	writel_relaxed(vfe->reg_update, vfe->base + VFE_0_REG_UPDATE);
+	/* Do not replay pending requests for another RDI. */
+	writel_relaxed(VFE_0_REG_UPDATE_line_n(line_id), vfe->base + VFE_0_REG_UPDATE);
 
 	/* Make sure register update is issued before further reg writes */
 	wmb();
@@ -705,12 +713,173 @@ static void vfe_enable_irq_pix_line(struct vfe_device *vfe, u8 comp,
 	}
 }
 
+/* Only the fully started path can issue the first DMA command. */
+void vfe_48_commit(struct camss_video *video)
+{
+	struct vfe_line *line = container_of(video, struct vfe_line, video_out);
+	struct vfe_output *out = &line->output;
+	struct vfe_device *vfe = to_vfe(line);
+	unsigned long flags;
+
+	disable_irq(vfe->irq);
+	spin_lock_irqsave(&vfe->output_lock, flags);
+	/* A prior user of this WM may have left a masked ping-pong bit. */
+	writel(VFE_0_IRQ_STATUS_0_IMAGE_MASTER_n_PING_PONG(out->wm_idx[0]) |
+	       VFE_0_IRQ_STATUS_0_line_n_REG_UPDATE(line->id),
+	       vfe->base + VFE_0_IRQ_CLEAR_0);
+	writel(VFE_0_IRQ_STATUS_1_RDIn_SOF(line->id), vfe->base + VFE_0_IRQ_CLEAR_1);
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	out->irq_frame = 0;
+	out->irq_events = video->legacy_start->shared_events ?: video->legacy_start->vfe_events;
+#endif
+	writel(VFE_0_IRQ_CMD_GLOBAL_CLEAR, vfe->base + VFE_0_IRQ_CMD);
+	readl(vfe->base + VFE_0_IRQ_STATUS_0);
+	out->rdi_state = RDI_RUNNING;
+	vfe->ops_gen1->wm_enable(vfe, out->wm_idx[0], 1);
+	vfe->ops_gen1->bus_reload_wm(vfe, out->wm_idx[0]);
+	vfe_reg_update(vfe, line->id);
+	spin_unlock_irqrestore(&vfe->output_lock, flags);
+	enable_irq(vfe->irq);
+}
+
+/* The legacy group lock excludes racing starts and stops. Return one
+ * for line retirement, zero for the last writer, or a retryable error.
+ */
+int vfe_48_retire_line(struct camss_video *video, bool force)
+{
+	struct vfe_line *line = container_of(video, struct vfe_line, video_out);
+	struct vfe_output *out = &line->output;
+	struct vfe_device *vfe = to_vfe(line);
+	unsigned long flags;
+
+	guard(mutex)(&vfe->stream_lock);
+	if (vfe->stream_count <= 1 || vfe->drain_state != VFE_DRAIN_IDLE)
+		return 0;
+
+	spin_lock_irqsave(&vfe->output_lock, flags);
+	if (out->rdi_state == RDI_RUNNING) {
+		reinit_completion(&out->reg_update);
+		out->rdi_state = RDI_STOP_PENDING;
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+		out->irq_events = NULL;
+#endif
+		vfe_reg_clr(vfe, VFE_0_IRQ_MASK_0,
+			    VFE_0_IRQ_MASK_0_IMAGE_MASTER_n_PING_PONG(out->wm_idx[0]));
+		vfe_reg_update(vfe, line->id);
+	}
+	spin_unlock_irqrestore(&vfe->output_lock, flags);
+
+	/* Keep the original transaction on retry. A forced release cannot
+	 * return live mappings even if userspace has already closed the fd.
+	 */
+	if (!wait_for_completion_timeout(&out->reg_update, msecs_to_jiffies(500))) {
+		if (!force)
+			return -ETIMEDOUT;
+		wait_for_completion(&out->reg_update);
+	}
+	synchronize_irq(vfe->irq);
+	return 1;
+}
+
+/* Recover a latched ACK whose interrupt was lost. The drain masks all
+ * writer interrupts. Serialize with the real ISR and use its normal
+ * status clear and VBIF cleanup, never synthesize an acknowledgement.
+ */
+bool vfe_48_recover_ack(struct vfe_device *vfe, struct completion *ack)
+{
+	if (vfe->res->hw_ops != &vfe_ops_4_8 || vfe->drain_state == VFE_DRAIN_IDLE)
+		return false;
+	disable_irq(vfe->irq);
+	vfe->res->hw_ops->isr(vfe->irq, vfe);
+	enable_irq(vfe->irq);
+	return try_wait_for_completion(ack);
+}
+
+/* The caller pins power and excludes new streams until streamoff. A
+ * timeout leaves the original request armed. Never assign a late ACK
+ * to a second request by reinitializing the completion on retry.
+ */
+int vfe_48_drain(struct camss_video *video)
+{
+	struct vfe_line *line = container_of(video, struct vfe_line, video_out);
+	struct vfe_device *vfe = to_vfe(line);
+	unsigned long flags;
+	unsigned int i, j;
+	u32 status0, status1;
+
+	if (vfe->res->hw_ops != &vfe_ops_4_8 || line->id == VFE_LINE_PIX)
+		return -EINVAL;
+
+	if (!vfe->vbif_base)
+		return -ENODEV;
+
+	guard(mutex)(&vfe->stream_lock);
+	if (!vfe->stream_count)
+		return 0; /* STREAMON failed before enabling VFE */
+	if (vfe->drain_state == VFE_DRAIN_DONE)
+		return 0;
+
+	if (vfe->drain_state == VFE_DRAIN_IDLE) {
+		/* Dedicated IRQ. Retire prior callbacks before cutting off writes.
+		 * Keep only reset and halt, as in msm_vfe47_axi_halt().
+		 */
+		disable_irq(vfe->irq);
+		/* The coordinated RDI reservation covers both front ends. */
+		writel(readl(vfe->vbif_base + VFE_VBIF_CLK_OVERRIDE) | BIT(0),
+		       vfe->vbif_base + VFE_VBIF_CLK_OVERRIDE);
+		writel(VFE_0_IRQ_MASK_0_RESET_ACK, vfe->base + VFE_0_IRQ_MASK_0);
+		writel(VFE_0_IRQ_MASK_1_BUS_BDG_HALT_ACK, vfe->base + VFE_0_IRQ_MASK_1);
+		spin_lock_irqsave(&vfe->output_lock, flags);
+		for (i = VFE_LINE_RDI0; i < vfe->res->line_num &&
+		     i <= VFE_LINE_RDI2; i++) {
+			struct vfe_output *output = &vfe->line[i].output;
+
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+			output->irq_events = NULL;
+#endif
+			/* A partial start may not have enabled its reserved WMs. */
+			if (output->state <= VFE_OUTPUT_RESERVED)
+				continue;
+			for (j = 0; j < output->wm_num; j++)
+				vfe->ops_gen1->wm_enable(vfe, output->wm_idx[j], 0);
+		}
+		spin_unlock_irqrestore(&vfe->output_lock, flags);
+		vfe_bus_enable_wr_if(vfe, 0);
+		vfe->res->hw_ops->isr_read(vfe, &status0, &status1);
+		readl(vfe->base + VFE_0_IRQ_STATUS_1);
+		reinit_completion(&vfe->halt_complete);
+		vfe->drain_state = VFE_DRAIN_PENDING;
+		enable_irq(vfe->irq);
+		/* Order bus disable and IRQ clear before the relaxed halt request. */
+		wmb();
+		vfe_halt_request(vfe);
+	}
+
+	if (!wait_for_completion_timeout(&vfe->halt_complete, msecs_to_jiffies(500)) &&
+	    !vfe_48_recover_ack(vfe, &vfe->halt_complete))
+		return -ETIMEDOUT;
+
+	/* halt_ack completes before clearing BUS_BDG_CMD. */
+	synchronize_irq(vfe->irq);
+	WRITE_ONCE(vfe->drain_state, VFE_DRAIN_DONE);
+	return 0;
+}
+
 static void vfe_enable_irq_common(struct vfe_device *vfe)
 {
 	u32 irq_en0 = VFE_0_IRQ_MASK_0_RESET_ACK;
 	u32 irq_en1 = VFE_0_IRQ_MASK_1_VIOLATION |
 		      VFE_0_IRQ_MASK_1_BUS_BDG_HALT_ACK;
 
+	if (vfe->drain_state != VFE_DRAIN_IDLE) {
+		u32 status0, status1;
+
+		disable_irq(vfe->irq);
+		vfe->res->hw_ops->isr_read(vfe, &status0, &status1);
+		readl(vfe->base + VFE_0_IRQ_STATUS_1);
+		vfe->drain_state = VFE_DRAIN_IDLE;
+		enable_irq(vfe->irq);
+	}
 	vfe_reg_set(vfe, VFE_0_IRQ_MASK_0, irq_en0);
 	vfe_reg_set(vfe, VFE_0_IRQ_MASK_1, irq_en1);
 }
@@ -956,6 +1125,68 @@ static int vfe_camif_wait_for_stop(struct vfe_device *vfe, struct device *dev)
 	return ret;
 }
 
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+/* LP64 msm_isp_event_data. Source is encoded in type, V4L2 id stays zero. */
+static void vfe_48_irq_events(struct vfe_device *vfe, u32 status0)
+{
+	struct {
+		s64 sec, usec, mono_sec, mono_usec;
+		u32 frame_id;
+		u8 reserved[28];
+	} data = {};
+	struct v4l2_event event = {};
+	struct timespec64 wall, mono;
+	unsigned long flags;
+	unsigned int i;
+
+	static_assert(sizeof(data) == sizeof(event.u.data));
+	if (!(status0 & GENMASK(7, 5)))
+		return;
+
+	ktime_get_real_ts64(&wall);
+	ktime_get_ts64(&mono);
+	data.sec = wall.tv_sec;
+	data.usec = wall.tv_nsec / NSEC_PER_USEC;
+	data.mono_sec = mono.tv_sec;
+	data.mono_usec = mono.tv_nsec / NSEC_PER_USEC;
+
+	for (i = VFE_LINE_RDI0; i <= VFE_LINE_RDI2 && i < vfe->res->line_num; i++) {
+		struct vfe_output *out = &vfe->line[i].output;
+		bool update = status0 & VFE_0_IRQ_STATUS_0_line_n_REG_UPDATE(i);
+		u32 type = V4L2_EVENT_PRIVATE_START + i + 1;
+		struct video_device *node;
+
+		if (!update)
+			continue;
+
+		/* Retirement synchronizes the IRQ before unpinning the node.
+		 * Queue outside output_lock to avoid nesting V4L2 locks.
+		 */
+		spin_lock_irqsave(&vfe->output_lock, flags);
+		node = out->irq_events;
+		/* msm_isp47_process_reg_update uses REG_UPDATE as RDI
+		 * SOF and requests the next one each frame. Do this only
+		 * for a running legacy writer, after the native IRQ ack.
+		 */
+		if (node && out->rdi_state == RDI_RUNNING &&
+		    vfe->drain_state == VFE_DRAIN_IDLE) {
+			out->irq_frame++;
+			vfe_reg_update(vfe, i);
+		} else {
+			node = NULL;
+		}
+		data.frame_id = out->irq_frame;
+		spin_unlock_irqrestore(&vfe->output_lock, flags);
+		if (!node)
+			continue;
+
+		memcpy(event.u.data, &data, sizeof(data));
+		event.type = type + 0x300;
+		v4l2_event_queue(node, &event);
+	}
+}
+#endif
+
 /*
  * vfe_isr - VFE module interrupt handler
  * @irq: Interrupt line
@@ -980,12 +1211,23 @@ static irqreturn_t vfe_isr(int irq, void *dev)
 	if (value1 & VFE_0_IRQ_STATUS_1_VIOLATION)
 		vfe->res->hw_ops->violation_read(vfe);
 
-	if (value1 & VFE_0_IRQ_STATUS_1_BUS_BDG_HALT_ACK)
+	if (value1 & VFE_0_IRQ_STATUS_1_BUS_BDG_HALT_ACK) {
 		vfe->isr_ops.halt_ack(vfe);
+		if (READ_ONCE(vfe->drain_state) == VFE_DRAIN_PENDING)
+			writel(readl(vfe->vbif_base + VFE_VBIF_CLK_OVERRIDE) & ~BIT(0),
+			       vfe->vbif_base + VFE_VBIF_CLK_OVERRIDE);
+	}
+
+	/* Raw status can include masked WM bits alongside HALT_ACK. */
+	if (READ_ONCE(vfe->drain_state) != VFE_DRAIN_IDLE)
+		return IRQ_HANDLED;
 
 	for (i = VFE_LINE_RDI0; i < vfe->res->line_num; i++)
 		if (value0 & VFE_0_IRQ_STATUS_0_line_n_REG_UPDATE(i))
 			vfe->isr_ops.reg_update(vfe, i);
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	vfe_48_irq_events(vfe, value0);
+#endif
 
 	if (value0 & VFE_0_IRQ_STATUS_0_CAMIF_SOF)
 		vfe->isr_ops.sof(vfe, VFE_LINE_PIX);

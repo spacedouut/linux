@@ -122,11 +122,45 @@ struct camss_resources {
 	int (*link_entities)(struct camss *camss);
 };
 
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+#define CAMSS_INVENTORY_MAX_PATHS 32
+#define CAMSS_INVENTORY_MAX_DEPTH 8
+
+struct camss_inventory_node {
+	u32 entity_id, function, group_id;
+	u32 major, minor;
+};
+
+struct camss_inventory_path {
+	unsigned int count;
+	struct camss_inventory_node nodes[CAMSS_INVENTORY_MAX_DEPTH];
+};
+
+struct camss_inventory {
+	u64 generation;
+	unsigned int count;
+	struct camss_inventory_path paths[CAMSS_INVENTORY_MAX_PATHS];
+};
+#endif
+
 struct camss {
 	struct mutex stream_lock;
+	/* Sticky until device reprobe; does not certify DMA quiescence. */
+	int stop_fault;
 	struct v4l2_device v4l2_dev;
 	struct v4l2_async_notifier notifier;
 	struct media_device media_dev;
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	/* Protected by media_dev.graph_mutex, including during removal. */
+	bool inventory_ready;
+	bool graph_reserved;
+	u64 inventory_generation;
+	/* Serialized by bridge_lock, independent of graph traversal. */
+	struct camss_legacy_video *bridge;
+	struct camss_legacy_video *monterey_owner;
+	struct camss_legacy_native *monterey_routes;
+	unsigned int capture_users;
+#endif
 	struct device *dev;
 	struct csiphy_device *csiphy;
 	struct tpg_device *tpg;
@@ -183,6 +217,33 @@ void camss_pm_domain_off(struct camss *camss, int id);
 int camss_vfe_get(struct camss *camss, int id);
 void camss_vfe_put(struct camss *camss, int id);
 void camss_delete(struct camss *camss);
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+int camss_provider_reserve(struct camss *camss, struct camss_legacy_native *n);
+void camss_provider_release(struct camss *camss);
+int camss_provider_link_notify(struct media_link *link, u32 flags,
+			       unsigned int notification);
+int camss_capture_get(struct camss *camss);
+void camss_capture_put(struct camss *camss);
+int camss_legacy_route_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh);
+int camss_legacy_route_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh);
+extern const struct attribute_group *camss_monterey_groups[];
+void camss_monterey_withdraw(struct camss *camss);
+void camss_bridge_revoke(struct camss *camss);
+/* Caller must keep the bound CAMSS instance alive through this call. */
+int camss_inventory_get(struct camss *camss, struct camss_inventory *out);
+#endif
+static inline bool camss_subdev_reserved(struct v4l2_subdev *sd)
+{
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+	struct camss *camss = container_of(sd->v4l2_dev, struct camss, v4l2_dev);
+
+	guard(mutex)(&camss->media_dev.graph_mutex);
+	return camss->graph_reserved;
+#else
+	return false;
+#endif
+}
+
 void camss_buf_done(struct camss *camss, int hw_id, int port_id, struct camss_buf_done_info *buf_done_info);
 void camss_reg_update(struct camss *camss, int hw_id,
 		      int port_id, bool is_clear);

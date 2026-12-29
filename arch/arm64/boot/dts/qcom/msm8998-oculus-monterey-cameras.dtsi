@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/* The HAL reads CCI topology. SyncBoss owns the sensors. */
+&{/soc@0/remoteproc@17300000/glink-edge/fastrpc} {
+	status = "okay";
+};
+
+&soc {
+	qcom,cci@ca0c000 {
+		compatible = "qcom,cci";
+		reg = <0x0ca0c000 0x4000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "disabled";
+
+		oculus,camera@0 {
+			compatible = "oculus,camera";
+			reg = <0>;
+			cell-index = <0>;
+			qcom,csid-sd-index = <0>;
+			qcom,csiphy-sd-index = <0>;
+			qcom,mount-angle = <90>;
+		};
+
+		oculus,camera@1 {
+			compatible = "oculus,camera";
+			reg = <1>;
+			cell-index = <1>;
+			qcom,csid-sd-index = <1>;
+			qcom,csiphy-sd-index = <1>;
+			qcom,mount-angle = <90>;
+		};
+
+		oculus,camera@2 {
+			compatible = "oculus,camera";
+			reg = <2>;
+			cell-index = <2>;
+			qcom,csid-sd-index = <2>;
+			qcom,csiphy-sd-index = <2>;
+			qcom,mount-angle = <90>;
+		};
+
+		oculus,camera@3 {
+			compatible = "oculus,camera";
+			reg = <3>;
+			cell-index = <3>;
+			qcom,csid-sd-index = <3>;
+			qcom,csiphy-sd-index = <2>;
+			qcom,mount-angle = <90>;
+		};
+	};
+};
+
+&camss {
+	vdda-supply = <&vreg_l2a_1p2>;
+	vdd-sec-supply = <&vreg_l1a_0p875>;
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+
+			rx0: endpoint {
+				remote-endpoint = <&sensor0>;
+				clock-lanes = <1>;
+				data-lanes = <0>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+
+			rx1: endpoint {
+				remote-endpoint = <&sensor1>;
+				clock-lanes = <1>;
+				data-lanes = <0>;
+			};
+		};
+
+		port@2 {
+			reg = <2>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			rx2: endpoint@0 {
+				reg = <0>;
+				remote-endpoint = <&sensor2>;
+				clock-lanes = <1>;
+				data-lanes = <0>;
+			};
+
+			rx3: endpoint@1 {
+				reg = <1>;
+				remote-endpoint = <&sensor3>;
+				clock-lanes = <3>;
+				data-lanes = <2>;
+			};
+		};
+	};
+};
+
+&{/camera-power-0} {
+	port {
+		sensor0: endpoint {
+			remote-endpoint = <&rx0>;
+			clock-lanes = <1>;
+			data-lanes = <0>;
+		};
+	};
+};
+
+&{/camera-power-1} {
+	port {
+		sensor1: endpoint {
+			remote-endpoint = <&rx1>;
+			clock-lanes = <1>;
+			data-lanes = <0>;
+		};
+	};
+};
+
+&{/camera-power-2} {
+	port {
+		sensor2: endpoint {
+			remote-endpoint = <&rx2>;
+			clock-lanes = <1>;
+			data-lanes = <0>;
+		};
+	};
+};
+
+&{/camera-power-3} {
+	port {
+		sensor3: endpoint {
+			remote-endpoint = <&rx3>;
+			clock-lanes = <3>;
+			data-lanes = <2>;
+		};
+	};
+};

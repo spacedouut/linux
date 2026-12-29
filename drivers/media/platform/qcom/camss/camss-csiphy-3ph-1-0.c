@@ -1336,6 +1336,85 @@ static void csiphy_config_5_01(struct csiphy_device *phy, u8 settle)
 	}
 }
 
+/* Caller serializes shared register access and holds PHY power. */
+int csiphy_5_01_combo_update(struct csiphy_device *phy, u8 bank_mask,
+			     s64 link_freq, bool enable)
+{
+	void __iomem *base = phy->base;
+	u8 allowed, clock, active, settle;
+	unsigned int n;
+
+	if (bank_mask & BIT(7)) {
+		clock = BIT(7);
+		allowed = BIT(7) | BIT(0) | BIT(2);
+	} else {
+		clock = BIT(6);
+		allowed = BIT(6) | BIT(4);
+	}
+	if (!(bank_mask & clock) || !(bank_mask & ~clock) ||
+	    (bank_mask & ~allowed) ||
+	    (enable && (link_freq <= 0 || !phy->timer_clk_rate)))
+		return -EINVAL;
+
+	/* Never reinitialize a live half or drop its enable bits when
+	 * hardware and the stream-lock protected ownership disagree.
+	 */
+	active = readl_relaxed(base + 0x814);
+	if (active != (phy->active_banks[0] | phy->active_banks[1]))
+		return -EIO;
+	if (enable && (active & bank_mask))
+		return -EBUSY;
+	if (!enable) {
+		active &= ~bank_mask;
+		writel_relaxed(active, base + 0x814);
+		if (!active) {
+			writel_relaxed(0, base + 0x818);
+			writel_relaxed(0, base + 0x81c);
+		}
+		return 0;
+	}
+
+	settle = phy->legacy_timing ? phy->legacy_settle :
+		 csiphy_settle_cnt_calc(link_freq, phy->timer_clk_rate) + 1;
+	if (!active) {
+		writel_relaxed(0, base + 0x884);
+		writel_relaxed(0, base + 0x888);
+		writel_relaxed(1, base + 0x818);
+		writel_relaxed(2, base + 0x81c);
+		for (n = 11; n < 22; n++)
+			writel_relaxed(0, base + 0x800 + n * 4);
+	}
+
+	for (n = 0; n < 8; n++) {
+		void __iomem *bank = base + n * 0x100;
+		bool is_clock = clock & BIT(n);
+
+		if (!(bank_mask & BIT(n)))
+			continue;
+		writel_relaxed(is_clock ? 0x80 : 0x91, bank);
+		writel_relaxed(0x0c, bank + 0x04);
+		writel_relaxed(settle, bank + 0x08);
+		if (is_clock)
+			writel_relaxed(0xa5, bank + 0x0c);
+		writel_relaxed(0x52, bank + 0x10);
+		writel_relaxed(0x60, bank + 0x14);
+		writel_relaxed(0x0a, bank + 0x1c);
+		writel_relaxed(1, bank + 0x2c);
+		writel_relaxed(0x0f, bank + 0x34);
+		writel_relaxed(is_clock ? 0x1f : 0xfe, bank + 0x38);
+		writel_relaxed(0xb8, bank + 0x3c);
+	}
+	if (clock == BIT(7))
+		writel_relaxed(4, base + 0x728);
+	else {
+		writel_relaxed(0x0a, base + 0x428);
+		writel_relaxed(0x0e, base + 0x628);
+	}
+	/* Publish lane enable only after both data and clock programming. */
+	writel(active | bank_mask, base + 0x814);
+	return 0;
+}
+
 static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 				struct csiphy_config *cfg,
 				s64 link_freq, u8 lane_mask)
@@ -1353,7 +1432,8 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 
 	if (csiphy->camss->res->version == CAMSS_8998) {
 		/* v5.01 subtracts five timer cycles from T_HS_SETTLE. */
-		csiphy_config_5_01(csiphy, settle_cnt + 1);
+		csiphy_config_5_01(csiphy, csiphy->legacy_timing ?
+				   csiphy->legacy_settle : settle_cnt + 1);
 		goto disable_irqs;
 	}
 

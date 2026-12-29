@@ -32,6 +32,12 @@ int vfe_gen1_halt(struct vfe_device *vfe)
 		return -EIO;
 	}
 
+	/* The halt completion is signalled before the ISR clears the request.
+	 * Drain that handler before the caller can switch off the VFE clocks.
+	 */
+	if (vfe->camss->res->version == CAMSS_8998)
+		synchronize_irq(vfe->irq);
+
 	return 0;
 }
 
@@ -43,11 +49,14 @@ static int vfe_disable_output(struct vfe_line *line)
 	unsigned long flags;
 	unsigned long time;
 	unsigned int i;
+	int ret = 0;
 
 	spin_lock_irqsave(&vfe->output_lock, flags);
 
-	/* With the ISPIF input idle no SOF or register latch will arrive. */
-	if (line->video_out.ispif_idle && line->id != VFE_LINE_PIX) {
+	/* Idle ISPIF or masked RDI interrupts preclude waiting for SOF. */
+	if ((line->video_out.ispif_idle || vfe->drain_state != VFE_DRAIN_IDLE ||
+	     output->rdi_state == RDI_STAGED || output->rdi_state == RDI_RETIRED) &&
+	    line->id != VFE_LINE_PIX) {
 		for (i = 0; i < output->wm_num; i++)
 			vfe->ops_gen1->wm_enable(vfe, output->wm_idx[i], 0);
 		goto disconnect;
@@ -57,8 +66,10 @@ static int vfe_disable_output(struct vfe_line *line)
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
 
 	time = wait_for_completion_timeout(&output->sof, msecs_to_jiffies(VFE_NEXT_SOF_MS));
-	if (!time)
+	if (!time) {
 		dev_err(vfe->camss->dev, "VFE sof timeout\n");
+		ret = -ETIMEDOUT;
+	}
 
 	spin_lock_irqsave(&vfe->output_lock, flags);
 	for (i = 0; i < output->wm_num; i++)
@@ -69,8 +80,10 @@ static int vfe_disable_output(struct vfe_line *line)
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
 
 	time = wait_for_completion_timeout(&output->reg_update, msecs_to_jiffies(VFE_NEXT_SOF_MS));
-	if (!time)
+	if (!time) {
 		dev_err(vfe->camss->dev, "VFE reg update timeout\n");
+		ret = -ETIMEDOUT;
+	}
 
 	spin_lock_irqsave(&vfe->output_lock, flags);
 
@@ -95,10 +108,11 @@ disconnect:
 
 		spin_unlock_irqrestore(&vfe->output_lock, flags);
 
-		vfe->ops_gen1->camif_wait_for_stop(vfe, vfe->camss->dev);
+		if (vfe->ops_gen1->camif_wait_for_stop(vfe, vfe->camss->dev))
+			ret = -ETIMEDOUT;
 	}
 
-	return 0;
+	return ret;
 }
 
 /*
@@ -110,8 +124,11 @@ disconnect:
 int vfe_gen1_disable(struct vfe_line *line)
 {
 	struct vfe_device *vfe = to_vfe(line);
+	int ret;
 
-	vfe_disable_output(line);
+	ret = vfe_disable_output(line);
+	if (ret && vfe->camss->res->version == CAMSS_8998)
+		WRITE_ONCE(vfe->camss->stop_fault, -EIO);
 
 	if (vfe->camss->res->version == CAMSS_8998) {
 		unsigned long flags;
@@ -136,7 +153,7 @@ int vfe_gen1_disable(struct vfe_line *line)
 
 	mutex_unlock(&vfe->stream_lock);
 
-	return 0;
+	return vfe->camss->res->version == CAMSS_8998 ? ret : 0;
 }
 
 static void vfe_output_init_addrs(struct vfe_device *vfe,
@@ -267,8 +284,18 @@ static int vfe_enable_output(struct vfe_line *line)
 		vfe->ops_gen1->wm_set_ub_cfg(vfe, output->wm_idx[0],
 					    (ub_size + 1) * output->wm_idx[0], ub_size);
 		vfe->ops_gen1->wm_frame_based(vfe, output->wm_idx[0], 1);
-		vfe->ops_gen1->wm_enable(vfe, output->wm_idx[0], 1);
-		vfe->ops_gen1->bus_reload_wm(vfe, output->wm_idx[0]);
+		output->rdi_state = RDI_RUNNING;
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_LEGACY_DISCOVERY
+		/* A failed sensor start cannot supply a retirement IRQ. Leave
+		 * DMA disabled until the entire legacy path has started.
+		 */
+		if (line->video_out.legacy_start)
+			output->rdi_state = RDI_STAGED;
+#endif
+		if (output->rdi_state == RDI_RUNNING) {
+			vfe->ops_gen1->wm_enable(vfe, output->wm_idx[0], 1);
+			vfe->ops_gen1->bus_reload_wm(vfe, output->wm_idx[0]);
+		}
 	} else {
 		ub_size /= output->wm_num;
 		for (i = 0; i < output->wm_num; i++) {
@@ -364,6 +391,10 @@ int vfe_gen1_enable(struct vfe_line *line)
 
 	mutex_lock(&vfe->stream_lock);
 
+	if (vfe->stream_count && vfe->drain_state != VFE_DRAIN_IDLE) {
+		mutex_unlock(&vfe->stream_lock);
+		return -EBUSY;
+	}
 	if (!vfe->stream_count) {
 		vfe->ops_gen1->enable_irq_common(vfe);
 		vfe->ops_gen1->bus_enable_wr_if(vfe, 1);
@@ -556,11 +587,24 @@ static void vfe_isr_sof(struct vfe_device *vfe, enum vfe_line_id line_id)
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
 }
 
-/*
- * vfe_isr_reg_update - Process reg update interrupt
- * @vfe: VFE Device
- * @line_id: VFE line
+/* Called under output_lock. As in msm_isp_axi_util, one RDI boundary
+ * disables the writer and the next confirms the disable has latched.
+ * A pre-existing update may supply the first boundary only.
  */
+static void vfe_rdi_stop_update(struct vfe_device *vfe, struct vfe_line *line)
+{
+	struct vfe_output *output = &line->output;
+
+	if (output->rdi_state == RDI_STOP_PENDING) {
+		vfe->ops_gen1->wm_enable(vfe, output->wm_idx[0], 0);
+		output->rdi_state = RDI_STOPPING;
+		vfe->res->hw_ops->reg_update(vfe, line->id);
+	} else if (output->rdi_state == RDI_STOPPING) {
+		output->rdi_state = RDI_RETIRED;
+		complete_all(&output->reg_update);
+	}
+}
+
 static void vfe_isr_reg_update(struct vfe_device *vfe, enum vfe_line_id line_id)
 {
 	struct vfe_output *output;
@@ -571,6 +615,12 @@ static void vfe_isr_reg_update(struct vfe_device *vfe, enum vfe_line_id line_id)
 	vfe->res->hw_ops->reg_update_clear(vfe, line_id);
 
 	output = &line->output;
+
+	if (output->rdi_state != RDI_RUNNING) {
+		vfe_rdi_stop_update(vfe, line);
+		spin_unlock_irqrestore(&vfe->output_lock, flags);
+		return;
+	}
 
 	if (output->wait_reg_update) {
 		output->wait_reg_update = 0;
@@ -648,6 +698,9 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 		goto out_unlock;
 	}
 	output = &vfe->line[vfe->wm_output_map[wm]].output;
+	/* Raw status can report a masked WM alongside a peer's IRQ. */
+	if (output->rdi_state != RDI_RUNNING)
+		goto out_unlock;
 
 	if (output->gen1.active_buf == active_index && 0) {
 		dev_err_ratelimited(vfe->camss->dev,

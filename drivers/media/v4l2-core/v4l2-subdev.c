@@ -9,6 +9,7 @@
  */
 
 #include <linux/export.h>
+#include <linux/compat.h>
 #include <linux/ioctl.h>
 #include <linux/leds.h>
 #include <linux/mm.h>
@@ -1180,9 +1181,53 @@ static long subdev_do_ioctl_lock(struct file *file, unsigned int cmd, void *arg)
 	return ret;
 }
 
+/* Event-only opens never enter pad, control or private ioctl dispatch.
+ * The driver serializes subscriptions with revoke. Don't hold the device
+ * lock while sleeping, and account for another reader draining the queue.
+ */
+static long subdev_listener_ioctl(struct file *file, unsigned int cmd, void *arg)
+{
+	struct v4l2_fh *fh = file_to_v4l2_fh(file);
+	struct v4l2_subdev_fh *listener = to_v4l2_subdev_fh(fh);
+	struct v4l2_subdev *sd;
+	int ret;
+
+	if (in_compat_syscall())
+		return -EOPNOTSUPP;
+	if (READ_ONCE(listener->revoked) || !video_is_registered(fh->vdev))
+		return -ENODEV;
+	sd = vdev_to_v4l2_subdev(fh->vdev);
+	switch (cmd) {
+	case VIDIOC_SUBSCRIBE_EVENT:
+		return v4l2_subdev_call(sd, core, subscribe_event, fh, arg);
+	case VIDIOC_UNSUBSCRIBE_EVENT:
+		return v4l2_subdev_call(sd, core, unsubscribe_event, fh, arg);
+	case VIDIOC_DQEVENT:
+		for (;;) {
+			if (READ_ONCE(listener->revoked))
+				return -ENODEV;
+			ret = v4l2_event_dequeue(fh, arg, 1);
+			if (ret != -ENOENT || file->f_flags & O_NONBLOCK)
+				return ret;
+			ret = wait_event_interruptible(fh->wait,
+					READ_ONCE(listener->revoked) ||
+					v4l2_event_pending(fh));
+			if (ret)
+				return ret;
+		}
+	default:
+		if (listener->listener_ioctl && _IOC_TYPE(cmd) == 'V' &&
+		    _IOC_NR(cmd) >= BASE_VIDIOC_PRIVATE)
+			return listener->listener_ioctl(listener, cmd, arg);
+		return -EPERM;
+	}
+}
+
 static long subdev_ioctl(struct file *file, unsigned int cmd,
 	unsigned long arg)
 {
+	if (to_v4l2_subdev_fh(file_to_v4l2_fh(file))->events_only)
+		return video_usercopy(file, cmd, arg, subdev_listener_ioctl);
 	return video_usercopy(file, cmd, arg, subdev_do_ioctl_lock);
 }
 
@@ -1193,6 +1238,8 @@ static long subdev_compat_ioctl32(struct file *file, unsigned int cmd,
 	struct video_device *vdev = video_devdata(file);
 	struct v4l2_subdev *sd = vdev_to_v4l2_subdev(vdev);
 
+	if (to_v4l2_subdev_fh(file_to_v4l2_fh(file))->events_only)
+		return -ENOIOCTLCMD;
 	return v4l2_subdev_call(sd, core, compat_ioctl32, cmd, arg);
 }
 #endif
@@ -1218,11 +1265,14 @@ static __poll_t subdev_poll(struct file *file, poll_table *wait)
 	struct video_device *vdev = video_devdata(file);
 	struct v4l2_subdev *sd = vdev_to_v4l2_subdev(vdev);
 	struct v4l2_fh *fh = file_to_v4l2_fh(file);
+	struct v4l2_subdev_fh *listener = to_v4l2_subdev_fh(fh);
 
-	if (!(sd->flags & V4L2_SUBDEV_FL_HAS_EVENTS))
+	if (!listener->events_only && !(sd->flags & V4L2_SUBDEV_FL_HAS_EVENTS))
 		return EPOLLERR;
 
 	poll_wait(file, &fh->wait, wait);
+	if (READ_ONCE(listener->revoked))
+		return EPOLLERR | EPOLLHUP;
 
 	if (v4l2_event_pending(fh))
 		return EPOLLPRI;

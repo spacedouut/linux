@@ -116,9 +116,16 @@ struct csiphy_device {
 	const struct csiphy_subdev_resources *res;
 	struct csiphy_device_regs *regs;
 	bool combo_mode;
+	bool legacy_timing;
+	u8 legacy_settle;
 	struct v4l2_subdev *combo_sensor;
 	int lanes_enable_count;
+	u8 active_banks[2]; /* protected by stream_lock */
 };
+
+int csiphy_5_01_combo_update(struct csiphy_device *phy, u8 bank_mask,
+			     s64 link_freq, bool enable);
+int csiphy_combo_stream(struct csiphy_device *phy, unsigned int source, bool on);
 
 struct camss_subdev_resources;
 
