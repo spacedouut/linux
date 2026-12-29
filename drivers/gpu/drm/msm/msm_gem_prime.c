@@ -51,13 +51,29 @@ static void msm_gem_dmabuf_release(struct dma_buf *dma_buf)
 	drm_gem_dmabuf_release(dma_buf);
 }
 
+static bool msm_gem_prime_is_ordinary(struct dma_buf *dmabuf)
+{
+	struct drm_gem_object *obj = dmabuf->priv;
+
+	return !drm_gem_is_imported(obj) && to_msm_bo(obj)->ion_wc_allocated;
+}
+
+static int msm_gem_prime_mmap(struct dma_buf *dmabuf, struct vm_area_struct *vma)
+{
+	if (msm_gem_prime_is_ordinary(dmabuf))
+		return msm_gem_ion_mmap(dmabuf->priv, vma);
+
+	return drm_gem_dmabuf_mmap(dmabuf, vma);
+}
+
 static const struct dma_buf_ops msm_gem_prime_dmabuf_ops =  {
+	.is_ordinary_allocation = msm_gem_prime_is_ordinary,
 	.attach = drm_gem_map_attach,
 	.detach = drm_gem_map_detach,
 	.map_dma_buf = drm_gem_map_dma_buf,
 	.unmap_dma_buf = drm_gem_unmap_dma_buf,
 	.release = msm_gem_dmabuf_release,
-	.mmap = drm_gem_dmabuf_mmap,
+	.mmap = msm_gem_prime_mmap,
 	.vmap = drm_gem_dmabuf_vmap,
 	.vunmap = drm_gem_dmabuf_vunmap,
 };

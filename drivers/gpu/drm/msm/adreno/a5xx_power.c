@@ -230,13 +230,15 @@ int a540_gpmu_set_rate(struct msm_gpu *gpu, unsigned long rate)
 	if (!a5xx_gpu->gpmu_active) {
 		if (rate != low)
 			return -EAGAIN;
-		return dev_pm_opp_set_rate(dev, rate);
+		ret = dev_pm_opp_set_rate(dev, rate);
+		return ret ?: (clk_get_rate(gpu->core_clk) == rate ? 0 : -EIO);
 	}
 
 	/* A failed notification leaves the firmware's current level unknown. */
 	if (a5xx_gpu->gpmu_fault) {
 		ret = dev_pm_opp_set_rate(dev, low);
-		return ret ?: (rate == low ? 0 : -EIO);
+		/* The firmware level is unknown until a successful restart. */
+		return ret ?: -EIO;
 	}
 
 	old = clk_get_rate(gpu->core_clk);

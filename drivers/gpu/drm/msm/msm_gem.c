@@ -184,11 +184,27 @@ static void update_lru(struct drm_gem_object *obj)
 	mutex_unlock(&dev->gem_lru_mutex);
 }
 
+static atomic64_t kgsl_page_alloc = ATOMIC64_INIT(0);
+
+void msm_gem_kgsl_charge(s64 bytes)
+{
+	atomic64_add(bytes, &kgsl_page_alloc);
+}
+
+u64 msm_gem_kgsl_page_alloc(void)
+{
+	return atomic64_read(&kgsl_page_alloc);
+}
+
 static struct page **get_pages(struct drm_gem_object *obj)
 {
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
 
 	msm_gem_assert_locked(obj);
+
+	/* An upload has DMA backing, never a second shmem allocation. */
+	if (msm_obj->upload)
+		return ERR_PTR(-EOPNOTSUPP);
 
 	if (!msm_obj->pages) {
 		struct drm_device *dev = obj->dev;
@@ -206,6 +222,8 @@ static struct page **get_pages(struct drm_gem_object *obj)
 		update_device_mem(dev->dev_private, obj->size);
 
 		msm_obj->pages = p;
+		if (msm_obj->kgsl_accounted)
+			atomic64_add(obj->size, &kgsl_page_alloc);
 
 		msm_obj->sgt = drm_prime_pages_to_sg(obj->dev, p, npages);
 		if (IS_ERR(msm_obj->sgt)) {
@@ -255,6 +273,8 @@ static void put_pages(struct drm_gem_object *obj)
 
 		update_device_mem(obj->dev->dev_private, -obj->size);
 
+		if (msm_obj->kgsl_accounted)
+			atomic64_sub(obj->size, &kgsl_page_alloc);
 		drm_gem_put_pages(obj, msm_obj->pages, true, false);
 
 		msm_obj->pages = NULL;
@@ -326,14 +346,13 @@ static pgprot_t msm_gem_pgprot(struct msm_gem_object *msm_obj, pgprot_t prot)
 	return prot;
 }
 
-static vm_fault_t msm_gem_fault(struct vm_fault *vmf)
+static vm_fault_t msm_gem_fault_page(struct vm_fault *vmf, pgoff_t pgoff)
 {
 	struct vm_area_struct *vma = vmf->vma;
 	struct drm_gem_object *obj = vma->vm_private_data;
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
 	struct page **pages;
 	unsigned long pfn;
-	pgoff_t pgoff;
 	int err;
 	vm_fault_t ret;
 
@@ -358,9 +377,6 @@ static vm_fault_t msm_gem_fault(struct vm_fault *vmf)
 		ret = vmf_error(PTR_ERR(pages));
 		goto out_unlock;
 	}
-
-	/* We don't use vmf->pgoff since that has the fake offset: */
-	pgoff = (vmf->address - vma->vm_start) >> PAGE_SHIFT;
 
 	pfn = page_to_pfn(pages[pgoff]);
 
@@ -558,9 +574,38 @@ struct drm_gpuva *msm_gem_get_vma_locked(struct drm_gem_object *obj,
 	return get_vma_locked(obj, vm, 0, U64_MAX, 0);
 }
 
+/*
+ * Transfer one pin and reserve the VA until the private page table dies.
+ * Drop GPUVA links to break the VM reference cycle and prevent lookup by
+ * a later import. Reuse the VMA so this cannot fail under memory pressure.
+ */
+static void kgsl_hold_mapping(struct drm_gpuva *vma)
+{
+	struct msm_gem_vm *vm = to_msm_vm(vma->vm);
+	struct msm_gem_vma *held = to_msm_vma(vma);
+
+	drm_gpuvm_resv_assert_held(vma->vm);
+	drm_gem_object_get(vma->gem.obj);
+	drm_gpuva_remove(vma);
+	drm_gpuva_unlink(vma);
+	held->kgsl_next = vm->kgsl_held;
+	vm->kgsl_held = held;
+}
+
+static bool kgsl_unmap_failed(struct drm_gpuva *vma)
+{
+	struct msm_mmu *mmu = to_msm_vm(vma->vm)->mmu;
+
+	if (!mmu || !mmu->kgsl_private || !msm_gem_vma_unmap(vma, "close"))
+		return false;
+
+	kgsl_hold_mapping(vma);
+	return true;
+}
+
 static int get_and_pin_iova_range_locked(struct drm_gem_object *obj,
 					 struct drm_gpuvm *vm, uint64_t *iova,
-					 u64 range_start, u64 range_end, u32 align)
+					 u64 range_start, u64 range_end, u32 align, bool kgsl)
 {
 	struct drm_gpuva *vma;
 	int ret;
@@ -574,25 +619,48 @@ static int get_and_pin_iova_range_locked(struct drm_gem_object *obj,
 	if (IS_ERR(vma))
 		return PTR_ERR(vma);
 
-	ret = msm_gem_pin_vma_locked(obj, vma);
+	if (kgsl && to_msm_vma(vma)->kgsl_pins == INT_MAX)
+		return -EOVERFLOW;
+
+	if (kgsl && to_msm_bo(obj)->upload_sgt)
+		ret = msm_gem_vma_map(vma, msm_gem_prot(obj), to_msm_bo(obj)->upload_sgt);
+	else
+		ret = msm_gem_pin_vma_locked(obj, vma);
+	if (ret && to_msm_vm(vm)->mmu && to_msm_vm(vm)->mmu->kgsl_private) {
+		/* A rejected duplicate import still has live aliases. */
+		if (to_msm_vma(vma)->mapped)
+			return ret;
+		if (ret != -EUCLEAN) {
+			/* An empty PRIME VMA must not retain the VM indefinitely. */
+			msm_gem_vma_close(vma);
+			return ret;
+		}
+
+		/* Partial map rollback left translations, but no ID owns a pin. */
+		pin_obj_locked(obj);
+		kgsl_hold_mapping(vma);
+		return -EINVAL;
+	}
 	if (!ret) {
 		*iova = vma->va.addr;
 		pin_obj_locked(obj);
+		if (kgsl)
+			to_msm_vma(vma)->kgsl_pins++;
 	}
 
 	return ret;
 }
 
 /* Alignment is a hint for new mappings. Never relocate a live VMA. */
-int msm_gem_get_and_pin_iova_aligned(struct drm_gem_object *obj,
-				     struct drm_gpuvm *vm, uint64_t *iova,
-				     u64 range_start, u64 range_end, u32 align)
+int msm_gem_kgsl_pin_iova(struct drm_gem_object *obj,
+			  struct drm_gpuvm *vm, uint64_t *iova,
+			  u64 range_start, u64 range_end, u32 align)
 {
 	struct drm_exec exec;
 	int ret;
 
 	msm_gem_lock_vm_and_obj(&exec, obj, vm);
-	ret = get_and_pin_iova_range_locked(obj, vm, iova, range_start, range_end, align);
+	ret = get_and_pin_iova_range_locked(obj, vm, iova, range_start, range_end, align, true);
 	drm_exec_fini(&exec);     /* drop locks */
 
 	return ret;
@@ -602,7 +670,38 @@ int msm_gem_get_and_pin_iova_range(struct drm_gem_object *obj,
 				   struct drm_gpuvm *vm, uint64_t *iova,
 				   u64 range_start, u64 range_end)
 {
-	return msm_gem_get_and_pin_iova_aligned(obj, vm, iova, range_start, range_end, 0);
+	struct drm_exec exec;
+	int ret;
+
+	msm_gem_lock_vm_and_obj(&exec, obj, vm);
+	ret = get_and_pin_iova_range_locked(obj, vm, iova, range_start, range_end, 0, false);
+	drm_exec_fini(&exec);
+
+	return ret;
+}
+
+/*
+ * Same-device PRIME imports can return the same BO. Each ID owns a BO
+ * pin, but all aliases in this private VM share one mapping. Count even
+ * IDs removed from the xarray while a submit still holds their object.
+ */
+void msm_gem_kgsl_unpin_iova(struct drm_gem_object *obj, struct drm_gpuvm *vm)
+{
+	struct drm_gpuva *vma;
+	struct drm_exec exec;
+
+	msm_gem_lock_vm_and_obj(&exec, obj, vm);
+	vma = lookup_vma(obj, vm);
+	if (WARN_ON_ONCE(!vma || !to_msm_vma(vma)->kgsl_pins))
+		goto out;
+
+	if (!--to_msm_vma(vma)->kgsl_pins && kgsl_unmap_failed(vma))
+		goto out;
+	msm_gem_unpin_locked(obj);
+	if (!to_msm_vma(vma)->kgsl_pins)
+		put_iova_spaces(obj, vm, true, "close");
+out:
+	drm_exec_fini(&exec);
 }
 
 /* get iova and pin it. Should have a matching put */
@@ -709,11 +808,13 @@ void msm_gem_unpin_iova(struct drm_gem_object *obj, struct drm_gpuvm *vm)
 
 	msm_gem_lock_vm_and_obj(&exec, obj, vm);
 	vma = lookup_vma(obj, vm);
-	if (vma) {
+	if (vma && kgsl_unmap_failed(vma))
+		goto out;
+	if (vma)
 		msm_gem_unpin_locked(obj);
-	}
 	if (!is_kms_vm(vm))
 		put_iova_spaces(obj, vm, true, "close");
+out:
 	drm_exec_fini(&exec);     /* drop locks */
 }
 
@@ -1209,6 +1310,8 @@ static void msm_gem_free_object(struct drm_gem_object *obj)
 			drm_prime_gem_destroy(obj, msm_obj->sgt);
 	} else {
 		msm_gem_vunmap(obj);
+		if (msm_obj->upload_destroy)
+			msm_obj->upload_destroy(msm_obj);
 		put_pages(obj);
 	}
 
@@ -1287,6 +1390,44 @@ static enum drm_gem_object_status msm_gem_status(struct drm_gem_object *obj)
 		status |= DRM_GEM_OBJECT_PURGEABLE;
 
 	return status;
+}
+
+static vm_fault_t msm_gem_fault(struct vm_fault *vmf)
+{
+	/* DRM mappings carry a synthetic node offset. */
+	return msm_gem_fault_page(vmf, (vmf->address - vmf->vma->vm_start) >> PAGE_SHIFT);
+}
+
+static vm_fault_t msm_ion_fault(struct vm_fault *vmf)
+{
+	struct drm_gem_object *obj = vmf->vma->vm_private_data;
+
+	if (vmf->pgoff >= obj->size >> PAGE_SHIFT)
+		return VM_FAULT_SIGBUS;
+
+	return msm_gem_fault_page(vmf, vmf->pgoff);
+}
+
+static const struct vm_operations_struct ion_vm_ops = {
+	.fault = msm_ion_fault,
+	.open = drm_gem_vm_open,
+	.close = drm_gem_vm_close,
+};
+
+int msm_gem_ion_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
+{
+	unsigned long pages = obj->size >> PAGE_SHIFT;
+	int ret;
+
+	/* Preserve the DMA-BUF page offset for both faults and FastRPC. */
+	if (vma->vm_pgoff >= pages || vma_pages(vma) > pages - vma->vm_pgoff)
+		return -EINVAL;
+
+	ret = drm_gem_mmap_obj(obj, obj->size, vma);
+	if (!ret)
+		vma->vm_ops = &ion_vm_ops;
+
+	return ret;
 }
 
 static const struct vm_operations_struct vm_ops = {

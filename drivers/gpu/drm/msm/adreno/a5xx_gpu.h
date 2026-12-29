@@ -14,6 +14,11 @@
 
 struct a5xx_gpu {
 	struct adreno_gpu base;
+	struct {
+		u64 total, busy, beats, wait;
+		u32 last_beats, last_wait;
+		bool enabled;
+	} bus;
 
 	struct drm_gem_object *pm4_bo;
 	uint64_t pm4_iova;

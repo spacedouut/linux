@@ -43,6 +43,16 @@ config DRM_MSM_A540_KGSL
 	  Shared address space opens require CAP_SYS_RAWIO. By default,
 	  KGSL command submission requires it too.
 
+config DRM_MSM_A540_TZ
+	bool "Adreno 540 TrustZone devfreq governor (experimental)"
+	depends on DRM_MSM_A540_KGSL && PM_DEVFREQ && QCOM_SCM_ADDON
+	default n
+	help
+	  Register the experimental msm-adreno-tz governor. Firmware
+	  compatibility and lifecycle require device validation.
+	  Use performance for a single OPP and DCVS for a full table.
+	  Leave disabled unless developing that governor.
+
 config DRM_MSM_A540_PRIVATE_VM
 	bool "Require private single-ring A540 GPU page tables"
 	depends on DRM_MSM_A540_KGSL && ARM_SMMU_QCOM=y

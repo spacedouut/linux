@@ -3,11 +3,17 @@
 #ifdef CONFIG_PM_DEVFREQ
 #include <linux/devfreq-governor.h>
 #endif
+#include <linux/dma-mapping.h>
+#include <linux/dma-map-ops.h>
 #include <linux/file.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/signal.h>
 #include <linux/dma-buf.h>
 #include <linux/miscdevice.h>
+#include <linux/of.h>
+#include <linux/of_address.h>
+#include <linux/of_platform.h>
+#include <linux/thermal.h>
 #include <linux/sync_file.h>
 #include <linux/unaligned.h>
 #include <linux/units.h>
@@ -26,8 +32,116 @@
 #define A540_PRIORITY_HIGH 4
 #define A540_PRIORITY_MED 8
 
+/* One accounting object per original thread group, shared by all opens. */
+struct kgsl_process {
+	struct kobject kobj;
+	struct list_head node;
+	struct pid *pid;
+	struct mm_struct *mm;
+	atomic64_t next_size;
+	u32 take_ms;
+	/* Includes IBs still waiting on scheduler dependencies. */
+	unsigned int outstanding;
+	unsigned int opens;
+	atomic64_t bytes;
+	bool visible;
+};
+
+static DEFINE_MUTEX(kgsl_process_lock);
+static LIST_HEAD(kgsl_processes);
+static struct kobject *kgsl_proc_root;
+
+static ssize_t kernel_show(struct kobject *kobj, struct kobj_attribute *attr,
+			   char *buf)
+{
+	struct kgsl_process *p = container_of(kobj, struct kgsl_process, kobj);
+
+	return sysfs_emit(buf, "%llu\n", (u64)atomic64_read(&p->bytes));
+}
+static struct kobj_attribute kernel_attr = __ATTR_RO(kernel);
+
+static void kgsl_process_release(struct kobject *kobj)
+{
+	struct kgsl_process *p = container_of(kobj, struct kgsl_process, kobj);
+
+	mmdrop(p->mm);
+	put_pid(p->pid);
+	kfree(p);
+}
+
+static const struct kobj_type kgsl_process_type = {
+	.sysfs_ops = &kobj_sysfs_ops,
+	.release = kgsl_process_release,
+};
+
+static struct kgsl_process *kgsl_process_open(struct pid *pid)
+{
+	struct kgsl_process *p, *old;
+	int ret;
+
+	mutex_lock(&kgsl_process_lock);
+	if (!kgsl_proc_root) {
+		p = ERR_PTR(-ENODEV);
+		goto out;
+	}
+	list_for_each_entry(p, &kgsl_processes, node) {
+		if (p->visible && p->pid == pid && p->mm == current->mm) {
+			p->opens++;
+			goto out;
+		}
+	}
+	/* A passed fd can outlive its owner and the numeric PID can be reused. */
+	list_for_each_entry(old, &kgsl_processes, node) {
+		if (old->visible && pid_nr(old->pid) == pid_nr(pid)) {
+			kobject_del(&old->kobj);
+			old->visible = false;
+		}
+	}
+	p = kzalloc_obj(*p);
+	if (!p) {
+		p = ERR_PTR(-ENOMEM);
+		goto out;
+	}
+	p->pid = get_pid(pid);
+	p->mm = current->mm;
+	mmgrab(p->mm);
+	p->opens = 1;
+	atomic64_set(&p->bytes, 0);
+	kobject_init(&p->kobj, &kgsl_process_type);
+	ret = kobject_add(&p->kobj, kgsl_proc_root, "%d", pid_nr(pid));
+	if (ret)
+		goto err_put;
+	ret = sysfs_create_file(&p->kobj, &kernel_attr.attr);
+	if (ret) {
+		kobject_del(&p->kobj);
+		goto err_put;
+	}
+	p->visible = true;
+	list_add(&p->node, &kgsl_processes);
+	goto out;
+err_put:
+	kobject_put(&p->kobj);
+	p = ERR_PTR(ret);
+out:
+	mutex_unlock(&kgsl_process_lock);
+	return p;
+}
+
+static void kgsl_process_close(struct kgsl_process *p)
+{
+	mutex_lock(&kgsl_process_lock);
+	if (!--p->opens) {
+		list_del(&p->node);
+		if (p->visible)
+			kobject_del(&p->kobj);
+		kobject_put(&p->kobj);
+	}
+	mutex_unlock(&kgsl_process_lock);
+}
+
 struct a540_kgsl {
 	struct a5xx_gpu *gpu;
+	struct kgsl_process *process;
 	struct pid *owner;
 	struct mm_struct *mm;
 	bool raw;
@@ -36,20 +150,29 @@ struct a540_kgsl {
 	u64 store_iova;
 	atomic_t alwayson_users;
 	struct xarray objects;
+	struct mutex free_lock;
+	struct list_head pending;
+	struct work_struct free_work;
 };
 
 struct a540_object {
 	struct kref ref;
 	struct drm_gem_object *bo;
 	struct drm_gpuvm *vm;
+	struct kgsl_process *process;
 	u64 addr, flags;
+	bool pending_free;
 };
 
 static void object_release(struct kref *ref)
 {
 	struct a540_object *obj = container_of(ref, struct a540_object, ref);
 
-	msm_gem_unpin_iova(obj->bo, obj->vm);
+	if (obj->process) {
+		atomic64_sub(obj->bo->size, &obj->process->bytes);
+		kobject_put(&obj->process->kobj);
+	}
+	msm_gem_kgsl_unpin_iova(obj->bo, obj->vm);
 	drm_gem_object_put(obj->bo);
 	kfree(obj);
 }
@@ -80,14 +203,81 @@ static struct a540_object *object_get(struct msm_context *ctx, u32 id, u64 addr)
 	return obj;
 }
 
+struct a540_release {
+	struct list_head node;
+	struct dma_fence_cb cb;
+	struct dma_fence *fence;
+	struct a540_kgsl *kgsl;
+	s64 epoch;
+	u32 id;
+	bool ready;
+};
+
 static int object_free(struct msm_context *ctx, u32 id)
 {
-	struct a540_object *obj = xa_erase(&ctx->kgsl->objects, id);
+	struct a540_kgsl *kgsl = ctx->kgsl;
+	struct a540_object *obj;
 
+	guard(mutex)(&kgsl->free_lock);
+	obj = xa_load(&kgsl->objects, id);
 	if (!obj)
 		return -EINVAL;
-	object_put(obj);
+	if (obj->pending_free)
+		return -EBUSY;
+	object_put(xa_erase(&kgsl->objects, id));
 	return 0;
+}
+
+static void release_ready(struct dma_fence *fence, struct dma_fence_cb *cb)
+{
+	struct a540_release *r = container_of(cb, struct a540_release, cb);
+
+	WRITE_ONCE(r->ready, true);
+	schedule_work(&r->kgsl->free_work);
+}
+
+/* Never infer completion from cancellation or synthetic recovery progress. */
+static int release_status(struct a540_release *r)
+{
+	int status = dma_fence_get_status(r->fence);
+
+	if (atomic64_read(&r->kgsl->gpu->base.base.kgsl_epoch) != r->epoch)
+		return -EIO;
+	return status;
+}
+
+/* Removal takes the fence lock, joining a callback already in progress. */
+static void release_pending(struct a540_kgsl *kgsl, bool drain)
+{
+	struct a540_release *r, *tmp;
+
+	guard(mutex)(&kgsl->free_lock);
+	list_for_each_entry_safe(r, tmp, &kgsl->pending, node) {
+		if (!drain && !READ_ONCE(r->ready))
+			continue;
+		dma_fence_remove_callback(r->fence, &r->cb);
+		list_del(&r->node);
+		/* Leave canceled and failed IDs pinned for ordinary final close. */
+		if (!drain && release_status(r) > 0)
+			object_put(xa_erase(&kgsl->objects, r->id));
+		dma_fence_put(r->fence);
+		kfree(r);
+	}
+}
+
+static void release_work(struct work_struct *work)
+{
+	struct a540_kgsl *kgsl = container_of(work, struct a540_kgsl, free_work);
+
+	release_pending(kgsl, false);
+}
+
+void a540_kgsl_drain(struct msm_context *ctx)
+{
+	if (!ctx->kgsl)
+		return;
+	release_pending(ctx->kgsl, true);
+	cancel_work_sync(&ctx->kgsl->free_work);
 }
 
 void a540_kgsl_put_objects(struct msm_gem_submit *submit)
@@ -98,7 +288,9 @@ void a540_kgsl_put_objects(struct msm_gem_submit *submit)
 		return;
 	while (*refs)
 		object_put(*refs++);
-	kfree(submit->kgsl_objects);
+	kvfree(submit->kgsl_objects);
+	guard(mutex)(&submit->gpu->active_lock);
+	submit->queue->ctx->kgsl->process->outstanding--;
 }
 
 void a540_kgsl_close(struct msm_context *ctx)
@@ -114,6 +306,7 @@ void a540_kgsl_close(struct msm_context *ctx)
 	xa_destroy(&kgsl->objects);
 	msm_gem_kernel_put(kgsl->store_bo, ctx->vm);
 	atomic_dec(&kgsl->gpu->kgsl_clients);
+	kgsl_process_close(kgsl->process);
 	put_pid(kgsl->owner);
 	mmdrop(kgsl->mm);
 	kfree(kgsl);
@@ -133,6 +326,8 @@ void a540_kgsl_timestamp(struct msm_gem_submit *submit, bool end)
 	struct msm_ringbuffer *ring = submit->ring;
 	u64 addr = q->ctx->kgsl->store_iova;
 
+	if (READ_ONCE(q->kgsl_lost))
+		return;
 	if (end) {
 		addr += KGSL_MEMSTORE_OFFSET(q->id, eoptimestamp);
 		OUT_PKT7(ring, CP_EVENT_WRITE, 4);
@@ -193,6 +388,9 @@ static int kgsl_open(struct inode *inode, struct file *file)
 		goto err;
 	}
 
+	if (ctx->a540_ttbr0)
+		to_msm_vm(ctx->vm)->mmu->kgsl_private = true;
+
 	kgsl->store = msm_gem_kernel_new(dev, STORE_SIZE, MSM_BO_WC, ctx->vm,
 					 &kgsl->store_bo, &kgsl->store_iova);
 	if (IS_ERR(kgsl->store)) {
@@ -200,6 +398,16 @@ static int kgsl_open(struct inode *inode, struct file *file)
 		kfree(kgsl);
 		goto err;
 	}
+	kgsl->process = kgsl_process_open(task_tgid(current));
+	if (IS_ERR(kgsl->process)) {
+		ret = PTR_ERR(kgsl->process);
+		msm_gem_kernel_put(kgsl->store_bo, ctx->vm);
+		kfree(kgsl);
+		goto err;
+	}
+	mutex_init(&kgsl->free_lock);
+	INIT_LIST_HEAD(&kgsl->pending);
+	INIT_WORK(&kgsl->free_work, release_work);
 	xa_init_flags(&kgsl->objects, XA_FLAGS_ALLOC1);
 	kgsl->raw = raw;
 	kgsl->owner = get_pid(task_tgid(current));
@@ -241,7 +449,399 @@ bool a540_kgsl_render_allowed(struct msm_context *ctx)
 		kgsl->gpu->base.base.init_client_vm && ctx->a540_ttbr0;
 }
 
-/* Keep new ioctls privileged until their effects have been reviewed. */
+/* The control fd and the allocating fd share the process, never a TTBR0. */
+struct upload_trim {
+	u32 age_ms, take_ms;
+	u64 freed;
+};
+
+#define LAZY_NEXT _IOW(KGSL_IOC_TYPE, 0x58, u64)
+#define LAZY_TRIM _IOWR(KGSL_IOC_TYPE, 0x59, struct upload_trim)
+#define RUN_PAGES 256
+#define RUN_SIZE (RUN_PAGES * PAGE_SIZE)
+
+struct upload_page {
+	void *cpu;
+	dma_addr_t dma;
+};
+
+struct upload_run {
+	struct upload_page *pages;
+	void *cpu;
+	dma_addr_t dma;
+	struct sg_table sg;
+	size_t size;
+	unsigned long touched, zapped;
+};
+
+struct a540_upload {
+	struct mutex lock;
+	atomic_t maps;
+	struct device *dev;
+	s64 epoch;
+	struct upload_run zero;
+	struct sg_table scratch;
+	unsigned int count;
+	bool broken;
+	struct upload_run runs[];
+};
+
+static void run_free_pages(struct device *dev, struct upload_page *pages,
+			   unsigned int count)
+{
+	while (count--) {
+		struct upload_page *p = &pages[count];
+
+		dma_free_wc(dev, PAGE_SIZE, p->cpu, p->dma);
+	}
+	kvfree(pages);
+}
+
+static void run_free(struct device *dev, struct upload_run *run)
+{
+	if (!run->size)
+		return;
+	sg_free_table(&run->sg);
+	if (run->pages)
+		run_free_pages(dev, run->pages, run->size >> PAGE_SHIFT);
+	else
+		dma_free_wc(dev, run->size, run->cpu, run->dma);
+	msm_gem_kgsl_charge(-(s64)run->size);
+	memset(run, 0, sizeof(*run));
+}
+
+/* Fragmentation must not force a cached linear alias. Keep every WC
+ * allocation's original cookie until the private GPU mapping is gone.
+ */
+static int run_alloc_pages(struct device *dev, struct upload_run *run, size_t size)
+{
+	unsigned int n = size >> PAGE_SHIFT, i;
+	struct upload_page *pages;
+	struct scatterlist *sg;
+	int ret;
+
+	pages = kvcalloc(n, sizeof(*pages), GFP_KERNEL);
+	if (!pages)
+		return -ENOMEM;
+	ret = sg_alloc_table(&run->sg, n, GFP_KERNEL);
+	if (ret) {
+		kvfree(pages);
+		return ret;
+	}
+	for_each_sgtable_sg(&run->sg, sg, i) {
+		struct upload_page *p = &pages[i];
+		struct sg_table one;
+
+		p->cpu = dma_alloc_wc(dev, PAGE_SIZE, &p->dma, GFP_KERNEL);
+		if (!p->cpu) {
+			ret = -ENOMEM;
+			goto fail;
+		}
+		ret = dma_get_sgtable_attrs(dev, &one, p->cpu, p->dma,
+					   PAGE_SIZE, DMA_ATTR_WRITE_COMBINE);
+		if (ret) {
+			dma_free_wc(dev, PAGE_SIZE, p->cpu, p->dma);
+			goto fail;
+		}
+		sg_set_page(sg, sg_page(one.sgl), PAGE_SIZE, 0);
+		sg_free_table(&one);
+	}
+	run->pages = pages;
+	return 0;
+fail:
+	sg_free_table(&run->sg);
+	run_free_pages(dev, pages, i);
+	return ret;
+}
+
+static int run_alloc(struct device *dev, struct upload_run *run, size_t size)
+{
+	gfp_t gfp = GFP_KERNEL;
+	int ret;
+
+	if (size > PAGE_SIZE)
+		gfp |= __GFP_NORETRY | __GFP_NOWARN;
+	run->cpu = dma_alloc_wc(dev, size, &run->dma, gfp);
+	if (run->cpu) {
+		ret = dma_get_sgtable_attrs(dev, &run->sg, run->cpu, run->dma,
+					   size, DMA_ATTR_WRITE_COMBINE);
+		if (ret) {
+			dma_free_wc(dev, size, run->cpu, run->dma);
+			run->cpu = NULL;
+			return ret;
+		}
+	} else {
+		if (size == PAGE_SIZE)
+			return -ENOMEM;
+		ret = run_alloc_pages(dev, run, size);
+		if (ret)
+			return ret;
+	}
+	run->size = size;
+	msm_gem_kgsl_charge(size);
+	return 0;
+}
+
+/* GEM owns the backing, including when a short unmap transfers its pin. */
+static void upload_destroy(struct msm_gem_object *bo)
+{
+	struct a540_upload *u = bo->upload;
+	unsigned int i;
+
+	for (i = 0; i < u->count; i++)
+		run_free(u->dev, &u->runs[i]);
+	sg_free_table(&u->scratch);
+	run_free(u->dev, &u->zero);
+	kvfree(u);
+}
+
+static int upload_prepare(struct drm_gem_object *bo)
+{
+	struct msm_drm_private *priv = bo->dev->dev_private;
+	struct msm_gem_object *msm = to_msm_bo(bo);
+	unsigned int i, count = DIV_ROUND_UP(bo->size, RUN_SIZE);
+	struct a540_upload *u;
+	struct scatterlist *sg;
+	int ret;
+
+	u = kvzalloc(struct_size(u, runs, count), GFP_KERNEL);
+	if (!u)
+		return -ENOMEM;
+	mutex_init(&u->lock);
+	u->epoch = atomic64_read(&priv->gpu->kgsl_epoch);
+	u->count = count;
+	u->dev = bo->dev->dev;
+	ret = run_alloc(u->dev, &u->zero, PAGE_SIZE);
+	if (ret)
+		goto fail;
+	ret = sg_alloc_table(&u->scratch, bo->size >> PAGE_SHIFT, GFP_KERNEL);
+	if (ret) {
+		run_free(u->dev, &u->zero);
+		goto fail;
+	}
+	for_each_sgtable_sg(&u->scratch, sg, i)
+		sg_set_page(sg, sg_page(u->zero.sg.sgl), PAGE_SIZE, 0);
+	msm->upload = u;
+	msm->upload_sgt = &u->scratch;
+	msm->upload_destroy = upload_destroy;
+	return 0;
+fail:
+	kvfree(u);
+	return ret;
+}
+
+/* A failed replacement may leave either translation live. Keep both until
+ * the normal full unmap or the private page table's final destruction.
+ */
+static int upload_replace(struct a540_object *obj, unsigned int index,
+			  struct sg_table *sg, size_t size)
+{
+	struct msm_gem_vm *vm = to_msm_vm(obj->vm);
+	struct msm_mmu *mmu = vm->mmu;
+	struct a540_upload *u = to_msm_bo(obj->bo)->upload;
+	u64 addr = obj->addr + index * RUN_SIZE;
+	struct sg_table *old = sg == &u->scratch ? &u->runs[index].sg : &u->scratch;
+	int prot = msm_gem_prot(obj->bo);
+	int ret;
+
+	guard(mutex)(&vm->mmu_lock);
+	ret = mmu->funcs->unmap(mmu, addr, size);
+	if (!ret) {
+		ret = mmu->funcs->map(mmu, addr, sg, 0, size, prot);
+		if (!ret)
+			return 0;
+		/* The private MMU reports incomplete rollback as EUCLEAN. */
+		if (ret != -EUCLEAN && !mmu->funcs->map(mmu, addr, old, 0, size, prot))
+			return ret;
+	}
+	u->broken = true;
+	WRITE_ONCE(vm->unusable, true);
+	return -EIO;
+}
+
+static bool upload_single(struct vm_area_struct *vma, struct a540_object *obj)
+{
+	struct a540_upload *u = to_msm_bo(obj->bo)->upload;
+
+	return atomic_read(&u->maps) == 1 && !vma->vm_pgoff &&
+		vma->vm_end - vma->vm_start == obj->bo->size;
+}
+
+/* Lazy BOs are private TTBR0 allocations without a share handle. Every IB
+ * owner increments outstanding under active_lock before looking up objects,
+ * including indirect references and blocked jobs. Other address spaces can
+ * keep rendering. Never wait for dispatch while holding a fault lock.
+ */
+static bool upload_idle(struct msm_gpu *gpu, struct a540_object *obj)
+{
+	struct a540_upload *u = to_msm_bo(obj->bo)->upload;
+
+	if (!mutex_trylock(&gpu->active_lock))
+		return false;
+	/* Neither an idle FIFO nor synthetic recovery proves consumption. */
+	if (obj->process->outstanding ||
+	    (u->epoch & 1) || u->epoch != atomic64_read(&gpu->kgsl_epoch)) {
+		mutex_unlock(&gpu->active_lock);
+		return false;
+	}
+	return true;
+}
+
+static int upload_populate(struct vm_area_struct *vma, struct a540_object *obj,
+			   unsigned int index)
+{
+	struct msm_drm_private *priv = obj->bo->dev->dev_private;
+	struct a540_upload *u = to_msm_bo(obj->bo)->upload;
+	struct upload_run *dst = &u->runs[index];
+	size_t size = min_t(size_t, RUN_SIZE, obj->bo->size - index * RUN_SIZE);
+	unsigned long age = READ_ONCE(obj->process->take_ms);
+	unsigned int k, pages = obj->bo->size >> PAGE_SHIFT;
+	int ret;
+
+	age = age ? msecs_to_jiffies(age) : HZ;
+	if (obj->bo->size >= SZ_128M && upload_single(vma, obj) &&
+	    upload_idle(priv->gpu, obj)) {
+		for (k = 1; k < 8; k++) {
+			unsigned int t = ((index * RUN_PAGES + pages -
+					   pages / 8 * k) % pages) / RUN_PAGES;
+			struct upload_run *src = &u->runs[t];
+
+			if (!src->touched || src->size != size ||
+			    !time_after(jiffies, src->touched + age))
+				continue;
+			ret = upload_replace(obj, t, &u->scratch, size);
+			if (ret) {
+				mutex_unlock(&priv->gpu->active_lock);
+				return ret;
+			}
+			zap_special_vma_range(vma, vma->vm_start + t * RUN_SIZE, size);
+			*dst = *src;
+			memset(src, 0, sizeof(*src));
+			break;
+		}
+		mutex_unlock(&priv->gpu->active_lock);
+	}
+	if (!dst->size) {
+		ret = run_alloc(u->dev, dst, size);
+		if (ret)
+			return ret;
+	}
+	ret = upload_replace(obj, index, &dst->sg, size);
+	if (ret && !u->broken)
+		run_free(u->dev, dst);
+	return ret;
+}
+
+static vm_fault_t upload_fault(struct vm_fault *vmf)
+{
+	struct vm_area_struct *vma = vmf->vma;
+	struct a540_object *obj = vma->vm_private_data;
+	struct a540_upload *u = to_msm_bo(obj->bo)->upload;
+	unsigned int index = vmf->pgoff / RUN_PAGES;
+	struct sg_page_iter iter;
+	struct upload_run *run;
+	int ret;
+
+	if (vmf->pgoff >= obj->bo->size >> PAGE_SHIFT)
+		return VM_FAULT_SIGBUS;
+	guard(mutex)(&u->lock);
+	if (u->broken)
+		return VM_FAULT_SIGBUS;
+	run = &u->runs[index];
+	if (!run->size) {
+		ret = upload_populate(vma, obj, index);
+		if (ret)
+			return ret == -ENOMEM ? VM_FAULT_OOM : VM_FAULT_SIGBUS;
+	}
+	run->touched = jiffies | 1;
+	run->zapped = 0;
+	for_each_sgtable_page(&run->sg, &iter, vmf->pgoff % RUN_PAGES)
+		return vmf_insert_pfn(vma, vmf->address, page_to_pfn(sg_page_iter_page(&iter)));
+	return VM_FAULT_SIGBUS;
+}
+
+static void upload_open(struct vm_area_struct *vma)
+{
+	struct a540_object *obj = vma->vm_private_data;
+
+	kref_get(&obj->ref);
+	atomic_inc(&to_msm_bo(obj->bo)->upload->maps);
+}
+
+static void upload_close(struct vm_area_struct *vma)
+{
+	struct a540_object *obj = vma->vm_private_data;
+
+	atomic_dec(&to_msm_bo(obj->bo)->upload->maps);
+	object_put(obj);
+}
+
+static const struct vm_operations_struct upload_ops = {
+	.open = upload_open,
+	.close = upload_close,
+	.fault = upload_fault,
+};
+
+static int upload_map(struct vm_area_struct *vma, struct a540_object *obj)
+{
+	if (!(vma->vm_flags & VM_SHARED) || vma->vm_end - vma->vm_start > obj->bo->size)
+		return -EINVAL;
+	vma->vm_pgoff = 0;
+	vm_flags_set(vma, VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
+	vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
+	vma->vm_private_data = obj;
+	vma->vm_ops = &upload_ops;
+	upload_open(vma);
+	return 0;
+}
+
+static int upload_trim(struct kgsl_process *p, struct upload_trim *arg)
+{
+	struct mm_struct *mm = current->mm;
+	VMA_ITERATOR(vmi, mm, 0);
+	struct vm_area_struct *vma;
+	unsigned long age = msecs_to_jiffies(clamp_t(u32, arg->age_ms, 500, 60000));
+
+	if (arg->take_ms > 60000)
+		return -EINVAL;
+	WRITE_ONCE(p->take_ms, arg->take_ms);
+	arg->freed = 0;
+	mmap_read_lock(mm);
+	for_each_vma(vmi, vma) {
+		struct a540_object *obj = vma->vm_private_data;
+		struct msm_drm_private *priv;
+		struct a540_upload *u;
+		unsigned int i;
+
+		if (vma->vm_ops != &upload_ops || obj->process != p ||
+		    obj->bo->size < SZ_128M || !upload_single(vma, obj))
+			continue;
+		priv = obj->bo->dev->dev_private;
+		u = to_msm_bo(obj->bo)->upload;
+		guard(mutex)(&u->lock);
+		for (i = 0; !u->broken && i < u->count; i++) {
+			struct upload_run *run = &u->runs[i];
+
+			if (!run->touched || !time_after(jiffies, run->touched + age))
+				continue;
+			if (!run->zapped) {
+				zap_special_vma_range(vma, vma->vm_start + i * RUN_SIZE,
+						      run->size);
+				run->zapped = jiffies | 1;
+			} else if (time_after(jiffies, run->zapped + age) &&
+				   upload_idle(priv->gpu, obj)) {
+				if (!upload_replace(obj, i, &u->scratch, run->size)) {
+					arg->freed += run->size;
+					run_free(u->dev, run);
+				}
+				mutex_unlock(&priv->gpu->active_lock);
+			}
+		}
+	}
+	mmap_read_unlock(mm);
+	return 0;
+}
+
 static bool nonraw_ioctl(struct msm_context *ctx, unsigned int cmd)
 {
 	switch (cmd) {
@@ -255,9 +855,12 @@ static bool nonraw_ioctl(struct msm_context *ctx, unsigned int cmd)
 	case IOCTL_KGSL_GPUOBJ_INFO:
 	case IOCTL_KGSL_GPUOBJ_FREE:
 		return true;
+	case LAZY_NEXT:
+	case LAZY_TRIM:
 	case IOCTL_KGSL_GPU_COMMAND:
 	case IOCTL_KGSL_TIMESTAMP_EVENT:
 	case IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID:
+	case IOCTL_KGSL_CMDSTREAM_FREEMEMONTIMESTAMP_CTXTID:
 	case IOCTL_KGSL_CMDSTREAM_READTIMESTAMP_CTXTID:
 	case IOCTL_KGSL_PERFCOUNTER_GET:
 	case IOCTL_KGSL_PERFCOUNTER_PUT:
@@ -296,6 +899,8 @@ static int kgsl_map(struct file *file, struct vm_area_struct *vma)
 	}
 	if (drm_gem_is_imported(obj->bo))
 		ret = -EINVAL;
+	else if (to_msm_bo(obj->bo)->upload)
+		ret = upload_map(vma, obj);
 	else
 		ret = drm_gem_mmap_obj(obj->bo, obj->bo->size, vma);
 	object_put(obj);
@@ -331,6 +936,8 @@ static int get_property(struct msm_gpu *gpu, struct msm_context *ctx,
 		u64 addr;
 	} data = {};
 	u32 len = sizeof(data.val), id, size = 0;
+	unsigned long flags;
+	s64 resets;
 	int faults, ret;
 
 	switch (p->type) {
@@ -369,12 +976,21 @@ static int get_property(struct msm_gpu *gpu, struct msm_context *ctx,
 			return -EINVAL;
 		mutex_lock(&q->lock);
 		/* A fault during copy_to_user() belongs to the next query. */
+		spin_lock_irqsave(&q->fence_lock, flags);
+		resets = atomic64_read(&gpu->kgsl_resets);
 		faults = READ_ONCE(q->faults);
-		data.val = faults != q->kgsl_faults ?
-			KGSL_CTX_STAT_GUILTY_CONTEXT_RESET_EXT : KGSL_CTX_STAT_NO_ERROR;
+		spin_unlock_irqrestore(&q->fence_lock, flags);
+		if (faults != q->kgsl_faults)
+			data.val = KGSL_CTX_STAT_GUILTY_CONTEXT_RESET_EXT;
+		else if (resets != q->kgsl_seen_resets)
+			data.val = KGSL_CTX_STAT_INNOCENT_CONTEXT_RESET_EXT;
+		else
+			data.val = KGSL_CTX_STAT_NO_ERROR;
 		ret = copy_to_user(p->value, &data.val, len) ? -EFAULT : 0;
-		if (!ret)
+		if (!ret) {
+			q->kgsl_seen_resets = resets;
 			q->kgsl_faults = faults;
+		}
 		mutex_unlock(&q->lock);
 		msm_submitqueue_put(q);
 		return ret;
@@ -418,7 +1034,7 @@ static int get_property(struct msm_gpu *gpu, struct msm_context *ctx,
 
 /* An ID owns one pin. INFO is a query, and queued IBs hold additional refs. */
 static int map_object(struct msm_context *ctx, struct drm_gem_object *bo,
-		      u64 *flags, u32 *id, u64 *addr)
+		      u64 *flags, u32 *id, u64 *addr, bool native)
 {
 	struct a540_object *obj;
 	u32 align = BIT(FIELD_GET(KGSL_MEMALIGN_MASK, *flags));
@@ -432,7 +1048,7 @@ static int map_object(struct msm_context *ctx, struct drm_gem_object *bo,
 	kref_init(&obj->ref);
 	obj->bo = bo;
 	obj->vm = ctx->vm;
-	ret = msm_gem_get_and_pin_iova_aligned(bo, obj->vm, &obj->addr, 0,
+	ret = msm_gem_kgsl_pin_iova(bo, obj->vm, &obj->addr, 0,
 			*flags & KGSL_MEMFLAGS_FORCE_32BIT ? BIT_ULL(32) : U64_MAX,
 			align);
 	if (ret) {
@@ -445,9 +1061,16 @@ static int map_object(struct msm_context *ctx, struct drm_gem_object *bo,
 		*flags &= ~(u64)KGSL_MEMALIGN_MASK;
 		*flags |= FIELD_PREP(KGSL_MEMALIGN_MASK, __ffs64(obj->addr));
 	}
+	if (native) {
+		obj->process = ctx->kgsl->process;
+		kobject_get(&obj->process->kobj);
+		atomic64_add(bo->size, &obj->process->bytes);
+	}
 	obj->flags = *flags;
 	*addr = obj->addr;
+	mutex_lock(&ctx->kgsl->free_lock);
 	ret = xa_alloc(&ctx->kgsl->objects, id, obj, XA_LIMIT(1, INT_MAX), GFP_KERNEL);
+	mutex_unlock(&ctx->kgsl->free_lock);
 	if (ret)
 		object_put(obj);
 	return ret;
@@ -457,6 +1080,8 @@ static int alloc_object(struct drm_device *dev, struct msm_context *ctx,
 			struct kgsl_gpuobj_alloc *a, u64 *addr)
 {
 	struct drm_gem_object *bo;
+	bool lazy;
+	int ret;
 	u32 flags = MSM_BO_WC;
 	u32 align;
 
@@ -476,10 +1101,21 @@ static int alloc_object(struct drm_device *dev, struct msm_context *ctx,
 		flags |= MSM_BO_GPU_READONLY;
 	a->size = PAGE_ALIGN(a->size);
 	a->mmapsize = a->size;
+	lazy = ctx->a540_ttbr0 &&
+		atomic64_cmpxchg(&ctx->kgsl->process->next_size, a->size, 0) == a->size;
 	bo = msm_gem_new(dev, a->size, flags);
 	if (IS_ERR(bo))
 		return PTR_ERR(bo);
-	return map_object(ctx, bo, &a->flags, &a->id, addr);
+	if (lazy) {
+		ret = upload_prepare(bo);
+		if (ret) {
+			drm_gem_object_put(bo);
+			return ret;
+		}
+	} else {
+		to_msm_bo(bo)->kgsl_accounted = true;
+	}
+	return map_object(ctx, bo, &a->flags, &a->id, addr, true);
 }
 
 static int import_object(struct drm_device *dev, struct msm_context *ctx,
@@ -512,7 +1148,7 @@ static int import_object(struct drm_device *dev, struct msm_context *ctx,
 		align = ilog2(SZ_64K);
 	arg->flags &= ~(u64)KGSL_MEMALIGN_MASK;
 	arg->flags |= FIELD_PREP(KGSL_MEMALIGN_MASK, align);
-	return map_object(ctx, bo, &arg->flags, &arg->id, &addr);
+	return map_object(ctx, bo, &arg->flags, &arg->id, &addr, false);
 }
 
 /* Meta's grant survives the short-lived control fd used by the compositor. */
@@ -607,6 +1243,139 @@ static struct dma_fence *timestamp_fence(struct msm_context *ctx, u32 id, u32 ts
 	spin_unlock_irqrestore(&q->fence_lock, flags);
 	msm_submitqueue_put(q);
 	return &f->base;
+}
+
+union a540_free_event {
+	struct kgsl_gpu_event_timestamp ts;
+	struct kgsl_gpu_event_fence sync;
+};
+
+static int queue_release_locked(struct msm_context *ctx, u32 id, u32 type,
+				const union a540_free_event *event, s64 epoch)
+{
+	struct a540_kgsl *kgsl = ctx->kgsl;
+	struct a540_object *obj;
+	struct a540_release *r;
+	int ret;
+
+	lockdep_assert_held(&kgsl->free_lock);
+	if (atomic64_read(&kgsl->gpu->base.base.kgsl_epoch) != epoch)
+		return -EIO;
+	obj = xa_load(&kgsl->objects, id);
+	if (!obj)
+		return -EINVAL;
+	if (obj->pending_free)
+		return -EBUSY;
+	r = kzalloc_obj(*r);
+	if (!r)
+		return -ENOMEM;
+	r->kgsl = kgsl;
+	r->epoch = epoch;
+	r->id = id;
+	if (type == KGSL_GPU_EVENT_TIMESTAMP)
+		r->fence = event->ts.context_id ?
+			timestamp_fence(ctx, event->ts.context_id, event->ts.timestamp) :
+			ERR_PTR(-EINVAL);
+	else
+		r->fence = event->sync.fd < 0 ? NULL : sync_file_get_fence(event->sync.fd);
+	if (IS_ERR_OR_NULL(r->fence)) {
+		ret = r->fence ? PTR_ERR(r->fence) : -EINVAL;
+		kfree(r);
+		return ret;
+	}
+	ret = dma_fence_add_callback(r->fence, &r->cb, release_ready);
+	if (!ret) {
+		obj->pending_free = true;
+		list_add_tail(&r->node, &kgsl->pending);
+	} else {
+		if (ret == -ENOENT) {
+			ret = release_status(r);
+			if (ret > 0) {
+				object_put(xa_erase(&kgsl->objects, r->id));
+				ret = 0;
+			} else if (!ret) {
+				ret = -EIO;
+			}
+		}
+		dma_fence_put(r->fence);
+		kfree(r);
+	}
+	return ret;
+}
+
+static int free_on_retirement(struct msm_context *ctx,
+			      const struct kgsl_cmdstream_freememontimestamp_ctxtid *arg)
+{
+	struct a540_kgsl *kgsl = ctx->kgsl;
+	s64 epoch = atomic64_read_acquire(&kgsl->gpu->base.base.kgsl_epoch);
+	union a540_free_event event = {
+		.ts.context_id = arg->context_id,
+		.ts.timestamp = arg->timestamp,
+	};
+	struct a540_object *obj;
+	unsigned long index;
+	u32 id = 0;
+
+	if (arg->type != KGSL_TIMESTAMP_RETIRED || !arg->gpuaddr)
+		return -EINVAL;
+	if (epoch & 1)
+		return -EIO;
+
+	guard(mutex)(&kgsl->free_lock);
+	xa_for_each(&kgsl->objects, index, obj) {
+		if (arg->gpuaddr - obj->addr >= obj->bo->size)
+			continue;
+		/* Repeated PRIME imports can share a VA across distinct IDs. */
+		if (id || obj->pending_free)
+			return -EINVAL;
+		id = index;
+	}
+	if (!id)
+		return -EINVAL;
+
+	return queue_release_locked(ctx, id, KGSL_GPU_EVENT_TIMESTAMP, &event, epoch);
+}
+
+static int free_on_event(struct msm_context *ctx, struct kgsl_gpuobj_free *arg)
+{
+	union a540_free_event event = {};
+	struct a540_kgsl *kgsl = ctx->kgsl;
+	s64 epoch = atomic64_read_acquire(&kgsl->gpu->base.base.kgsl_epoch);
+	struct a540_object *obj;
+	size_t size;
+	int ret;
+
+	if (epoch & 1)
+		return -EIO;
+	if (!arg->id)
+		return -EINVAL;
+	if (arg->type == KGSL_GPU_EVENT_TIMESTAMP)
+		size = sizeof(event.ts);
+	else if (arg->type == KGSL_GPU_EVENT_FENCE)
+		size = sizeof(event.sync);
+	else
+		return -EINVAL;
+
+	/* Zero extension could turn a missing timestamp into immediate release. */
+	if (arg->len < size)
+		return -EINVAL;
+
+	/* Pin the identity across a potentially faulting user copy. */
+	obj = object_get(ctx, arg->id, 0);
+	if (!obj)
+		return -EINVAL;
+	if (copy_from_user(&event, u64_to_user_ptr(arg->priv), size)) {
+		object_put(obj);
+		return -EFAULT;
+	}
+
+	mutex_lock(&kgsl->free_lock);
+	ret = -EINVAL;
+	if (xa_load(&kgsl->objects, arg->id) == obj)
+		ret = queue_release_locked(ctx, arg->id, arg->type, &event, epoch);
+	mutex_unlock(&kgsl->free_lock);
+	object_put(obj);
+	return ret;
 }
 
 static int export_fence(struct msm_context *ctx, struct kgsl_timestamp_event *event)
@@ -706,6 +1475,33 @@ static int add_object(struct msm_gem_submit *submit, struct kgsl_command_object 
 	return 0;
 }
 
+/* IBs can reference allocations absent from the explicit object list.
+ * Snapshot the namespace after all user copies, including pending frees.
+ * The original references still cover IDs removed during those copies.
+ */
+static int retain_indirect(struct msm_gem_submit *submit, unsigned int listed)
+{
+	struct xarray *xa = &submit->queue->ctx->kgsl->objects;
+	struct a540_object **refs, *obj;
+	unsigned long i;
+	size_t n = 0, used = listed;
+
+	guard(mutex)(&submit->queue->ctx->kgsl->free_lock);
+	xa_for_each(xa, i, obj)
+		n++;
+	refs = kvcalloc(n + listed + 1, sizeof(*refs), GFP_KERNEL);
+	if (!refs)
+		return -ENOMEM;
+	memcpy(refs, submit->kgsl_objects, listed * sizeof(*refs));
+	xa_for_each(xa, i, obj) {
+		kref_get(&obj->ref);
+		refs[used++] = obj;
+	}
+	kfree(submit->kgsl_objects);
+	submit->kgsl_objects = refs;
+	return 0;
+}
+
 static int submit_command(struct drm_file *client, struct kgsl_gpu_command *cmd)
 {
 	struct msm_context *ctx = client->driver_priv;
@@ -718,6 +1514,8 @@ static int submit_command(struct drm_file *client, struct kgsl_gpu_command *cmd)
 	unsigned int i;
 	int ret;
 
+	if (READ_ONCE(to_msm_vm(ctx->vm)->unusable))
+		return -EIO;
 	if (numcmds > 1024 || numobjs > 4096 || numsyncs > 32)
 		return -EINVAL;
 	/*
@@ -767,6 +1565,9 @@ static int submit_command(struct drm_file *client, struct kgsl_gpu_command *cmd)
 			ret = -ENOMEM;
 			goto out;
 		}
+		/* Paired with final submit destruction, including copy errors. */
+		guard(mutex)(&q->gpu->active_lock);
+		ctx->kgsl->process->outstanding++;
 	}
 	for (i = 0; i < numcmds + numobjs; i++) {
 		struct kgsl_command_object obj;
@@ -788,6 +1589,12 @@ static int submit_command(struct drm_file *client, struct kgsl_gpu_command *cmd)
 			goto out;
 		}
 		ret = add_sync(submit, &sync);
+		if (ret)
+			goto out;
+	}
+
+	if (numcmds) {
+		ret = retain_indirect(submit, numcmds + numobjs);
 		if (ret)
 			goto out;
 	}
@@ -832,6 +1639,10 @@ static int read_timestamp(struct msm_context *ctx, struct kgsl_cmdstream_readtim
 
 	if (!q)
 		return -EINVAL;
+	if (READ_ONCE(q->kgsl_lost)) {
+		msm_submitqueue_put(q);
+		return -EIO;
+	}
 	store = &ctx->kgsl->store[q->id];
 	switch (r->type) {
 	case KGSL_TIMESTAMP_CONSUMED:
@@ -883,11 +1694,14 @@ static long a540_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	struct a540_object *obj;
 	union {
 		s32 tid;
+		u64 next_size;
+		struct upload_trim trim;
 		struct kgsl_device_getproperty prop;
 		struct kgsl_drawctxt_create create;
 		struct kgsl_drawctxt_destroy destroy;
 		struct kgsl_gpuobj_alloc alloc;
 		struct kgsl_gpuobj_free free;
+		struct kgsl_cmdstream_freememontimestamp_ctxtid retire;
 		struct kgsl_gpuobj_import import;
 		struct kgsl_gpuobj_info info;
 		struct kgsl_gpumem_alloc_id legacy;
@@ -914,6 +1728,18 @@ static long a540_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 	/* Use the complete command word. Meta and newer KGSL reuse numbers. */
 	switch (cmd) {
+	case LAZY_NEXT:
+		if (!ctx->a540_ttbr0 || dev_is_dma_coherent(dev->dev))
+			return -EOPNOTSUPP;
+		if (u.next_size > U32_MAX)
+			return -EINVAL;
+		atomic64_set(&ctx->kgsl->process->next_size, PAGE_ALIGN(u.next_size));
+		return 0;
+	case LAZY_TRIM:
+		if (!ctx->a540_ttbr0 || dev_is_dma_coherent(dev->dev))
+			return -EOPNOTSUPP;
+		ret = upload_trim(ctx->kgsl->process, &u.trim);
+		break;
 	case A540_ALLOW_TID_MAXIMUM_PRIORITY:
 		return set_max_priority_tid(ctx->kgsl->gpu, u.tid);
 	case IOCTL_KGSL_DEVICE_GETPROPERTY:
@@ -981,8 +1807,13 @@ static long a540_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		ret = 0;
 		break;
 	case IOCTL_KGSL_GPUOBJ_FREE:
-		if (u.free.flags)
+		if (u.free.flags & ~KGSL_GPUOBJ_FREE_ON_EVENT)
 			return -EOPNOTSUPP;
+		if (u.free.flags & KGSL_GPUOBJ_FREE_ON_EVENT) {
+			if (!ctx->kgsl->raw && !a540_kgsl_render_allowed(ctx))
+				return -EPERM;
+			return free_on_event(ctx, &u.free);
+		}
 		return object_free(ctx, u.free.id);
 	case IOCTL_KGSL_GPU_COMMAND:
 		ret = submit_command(client, &u.command);
@@ -991,6 +1822,8 @@ static long a540_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return export_fence(ctx, &u.event);
 	case IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID:
 		return wait_timestamp(ctx, &u.wait);
+	case IOCTL_KGSL_CMDSTREAM_FREEMEMONTIMESTAMP_CTXTID:
+		return free_on_retirement(ctx, &u.retire);
 	case IOCTL_KGSL_CMDSTREAM_READTIMESTAMP_CTXTID:
 		ret = read_timestamp(ctx, &u.read);
 		break;
@@ -1020,15 +1853,24 @@ static const struct file_operations a540_fops = {
 };
 
 struct a540_devices {
+	struct msm_gpu *gpu;
 	struct miscdevice kgsl;
 	struct miscdevice ion;
 	struct class_compat *compat;
+	struct device *stats_dev;
+	struct kobject *proc_root;
 	struct devfreq *df;
 	struct dev_pm_qos_request min_freq;
 	struct dev_pm_qos_request max_freq;
 };
 
-#ifdef CONFIG_PM_DEVFREQ
+static ssize_t page_alloc_show(struct device *dev, struct device_attribute *attr,
+			       char *buf)
+{
+	return sysfs_emit(buf, "%llu\n", msm_gem_kgsl_page_alloc());
+}
+static DEVICE_ATTR_RO(page_alloc);
+
 static struct a540_devices *kgsl_devices(struct device *dev)
 {
 	struct miscdevice *misc = dev_get_drvdata(dev);
@@ -1036,6 +1878,66 @@ static struct a540_devices *kgsl_devices(struct device *dev)
 	return container_of(misc, struct a540_devices, kgsl);
 }
 
+static ssize_t gpu_model_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	u32 chip_id = to_adreno_gpu(kgsl_devices(dev)->gpu)->chip_id;
+
+	return sysfs_emit(buf, "Adreno%u%u%uv%u\n", (chip_id >> 24) & 0xff,
+			  (chip_id >> 16) & 0xff, (chip_id >> 8) & 0xff,
+			  (chip_id & 0xff) + 1);
+}
+static DEVICE_ATTR_RO(gpu_model);
+
+/* Meta selects TSENS0 channel 12, the MSM8998 GPU-bottom zone. */
+static ssize_t temp_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct of_phandle_args sensor;
+	struct resource res;
+	struct thermal_zone_device *tz;
+	struct platform_device *pdev;
+	struct device_node *zone;
+	int temp, ret;
+
+	zone = of_find_node_by_path("/thermal-zones/gpu-bottom-thermal");
+	if (!zone)
+		return 0;
+	ret = of_parse_phandle_with_args(zone, "thermal-sensors",
+					 "#thermal-sensor-cells", 0, &sensor);
+	of_node_put(zone);
+	if (ret)
+		return 0;
+	if (sensor.args_count != 1 || sensor.args[0] != 12 ||
+	    !of_device_is_compatible(sensor.np, "qcom,msm8998-tsens") ||
+	    of_address_to_resource(sensor.np, 0, &res) || res.start != 0x10ab000) {
+		of_node_put(sensor.np);
+		return 0;
+	}
+	pdev = of_find_device_by_node(sensor.np);
+	of_node_put(sensor.np);
+	if (!pdev)
+		return 0;
+
+	/* The TSENS device lock also serializes its devm zone teardown. */
+	device_lock(&pdev->dev);
+	tz = pdev->dev.driver ? thermal_zone_get_zone_by_name("gpu-bottom-thermal") :
+		ERR_PTR(-ENODEV);
+	ret = IS_ERR(tz) ? PTR_ERR(tz) : thermal_zone_get_temp(tz, &temp);
+	device_unlock(&pdev->dev);
+	put_device(&pdev->dev);
+	if (ret)
+		return 0;
+	return sysfs_emit(buf, "%d\n", temp / 100);
+}
+static DEVICE_ATTR_RO(temp);
+
+static struct attribute *kgsl_attrs[] = {
+	&dev_attr_gpu_model.attr,
+	&dev_attr_temp.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(kgsl);
+
+#ifdef CONFIG_PM_DEVFREQ
 static ssize_t available_frequencies_show(struct device *dev,
 					  struct device_attribute *attr, char *buf)
 {
@@ -1144,7 +2046,86 @@ static ssize_t max_freq_store(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RW(max_freq);
 
+/* KGSL exposes these readouts in whole MHz at the device root. */
+static ssize_t clock_mhz_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct devfreq *df = kgsl_devices(dev)->df;
+	unsigned long freq;
+	int ret;
+
+	guard(mutex)(&df->lock);
+	ret = df->profile->get_cur_freq(df->dev.parent, &freq);
+	if (ret)
+		return ret;
+	return sysfs_emit(buf, "%lu\n", freq / HZ_PER_MHZ);
+}
+static DEVICE_ATTR_RO(clock_mhz);
+
+static ssize_t max_clock_mhz_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct devfreq *df = kgsl_devices(dev)->df;
+	unsigned long min, max;
+
+	guard(mutex)(&df->lock);
+	devfreq_get_freq_range(df, &min, &max);
+	return sysfs_emit(buf, "%lu\n", max / HZ_PER_MHZ);
+}
+static DEVICE_ATTR_RO(max_clock_mhz);
+
+static ssize_t gpu_clock_stats_show(struct device *dev, struct device_attribute *attr,
+				    char *buf)
+{
+	struct a540_devices *d = kgsl_devices(dev);
+	struct msm_gpu_devfreq *df = &d->gpu->devfreq;
+	unsigned long i, n = d->df->max_state;
+	int len = 0;
+
+	if (!n || n > ARRAY_SIZE(df->kgsl_busy))
+		return -ERANGE;
+	guard(mutex)(&df->lock);
+	for (i = 0; i < n; i++) {
+		unsigned long idx = d->df->freq_table[0] < d->df->freq_table[n - 1] ?
+				    n - 1 - i : i;
+
+		len += sysfs_emit_at(buf, len, "%llu ", df->kgsl_busy[idx]);
+	}
+	return len + sysfs_emit_at(buf, len, "\n");
+}
+static DEVICE_ATTR_RO(gpu_clock_stats);
+
+static struct attribute *kgsl_clock_attrs[] = {
+	&dev_attr_gpu_clock_stats.attr,
+	&dev_attr_clock_mhz.attr,
+	&dev_attr_max_clock_mhz.attr,
+	NULL
+};
+
+static const struct attribute_group kgsl_clock_group = {
+	.attrs = kgsl_clock_attrs,
+};
+
+static ssize_t governor_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return devfreq_governor_read(kgsl_devices(dev)->df, buf, false);
+}
+
+static ssize_t governor_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	return devfreq_governor_write(kgsl_devices(dev)->df, buf, count);
+}
+static DEVICE_ATTR_RW(governor);
+
+static ssize_t available_governors_show(struct device *dev, struct device_attribute *attr,
+					char *buf)
+{
+	return devfreq_governor_read(kgsl_devices(dev)->df, buf, true);
+}
+static DEVICE_ATTR_RO(available_governors);
+
 static struct attribute *kgsl_freq_attrs[] = {
+	&dev_attr_governor.attr,
+	&dev_attr_available_governors.attr,
 	&dev_attr_available_frequencies.attr,
 	&dev_attr_cur_freq.attr,
 	&dev_attr_min_freq.attr,
@@ -1166,14 +2147,10 @@ static int kgsl_freq_register(struct a540_devices *d, struct devfreq *df)
 		return 0;
 
 	d->df = df;
-	d->compat = class_compat_register("kgsl");
-	if (!d->compat)
-		return -ENOMEM;
-
 	ret = dev_pm_qos_add_request(df->dev.parent, &d->min_freq, DEV_PM_QOS_MIN_FREQUENCY,
 				     PM_QOS_MIN_FREQUENCY_DEFAULT_VALUE);
 	if (ret < 0)
-		goto err_class;
+		goto err_df;
 	ret = dev_pm_qos_add_request(df->dev.parent, &d->max_freq, DEV_PM_QOS_MAX_FREQUENCY,
 				     PM_QOS_MAX_FREQUENCY_DEFAULT_VALUE);
 	if (ret < 0)
@@ -1181,18 +2158,16 @@ static int kgsl_freq_register(struct a540_devices *d, struct devfreq *df)
 	ret = sysfs_create_group(&dev->kobj, &kgsl_freq_group);
 	if (ret)
 		goto err_max;
-	ret = class_compat_create_link(d->compat, dev);
+	ret = sysfs_create_group(&dev->kobj, &kgsl_clock_group);
 	if (!ret)
 		return 0;
-
 	sysfs_remove_group(&dev->kobj, &kgsl_freq_group);
 err_max:
 	dev_pm_qos_remove_request(&d->max_freq);
 err_min:
 	dev_pm_qos_remove_request(&d->min_freq);
-err_class:
-	class_compat_unregister(d->compat);
-	d->compat = NULL;
+err_df:
+	d->df = NULL;
 	return ret;
 }
 
@@ -1200,13 +2175,12 @@ static void kgsl_freq_unregister(struct a540_devices *d)
 {
 	struct device *dev = d->kgsl.this_device;
 
-	if (!d->compat)
+	if (!d->df)
 		return;
-	class_compat_remove_link(d->compat, dev);
+	sysfs_remove_group(&dev->kobj, &kgsl_clock_group);
 	sysfs_remove_group(&dev->kobj, &kgsl_freq_group);
 	dev_pm_qos_remove_request(&d->min_freq);
 	dev_pm_qos_remove_request(&d->max_freq);
-	class_compat_unregister(d->compat);
 }
 #else
 static int kgsl_freq_register(struct a540_devices *d, struct devfreq *df)
@@ -1239,6 +2213,8 @@ int a540_kgsl_register(struct msm_drm_private *priv)
 	ret = misc_register(&devices->ion);
 	if (ret)
 		return ret;
+	devices->gpu = gpu;
+	devices->kgsl.groups = kgsl_groups;
 	devices->kgsl.minor = MISC_DYNAMIC_MINOR;
 	devices->kgsl.name = "kgsl-3d0";
 	devices->kgsl.parent = priv->dev->render->kdev;
@@ -1248,17 +2224,76 @@ int a540_kgsl_register(struct msm_drm_private *priv)
 		misc_deregister(&devices->ion);
 		return ret;
 	}
+	devices->compat = class_compat_register("kgsl");
+	if (!devices->compat) {
+		ret = -ENOMEM;
+		goto err_misc;
+	}
+	ret = class_compat_create_link(devices->compat, devices->kgsl.this_device);
+	if (ret)
+		goto err_class;
+	devices->stats_dev = root_device_register("kgsl");
+	if (IS_ERR(devices->stats_dev)) {
+		ret = PTR_ERR(devices->stats_dev);
+		goto err_link;
+	}
+	ret = device_create_file(devices->stats_dev, &dev_attr_page_alloc);
+	if (ret)
+		goto err_device;
+	ret = class_compat_create_link(devices->compat, devices->stats_dev);
+	if (ret)
+		goto err_file;
+	devices->proc_root = kobject_create_and_add("proc", &devices->stats_dev->kobj);
+	if (!devices->proc_root) {
+		ret = -ENOMEM;
+		goto err_stats_link;
+	}
+	mutex_lock(&kgsl_process_lock);
+	kgsl_proc_root = devices->proc_root;
+	mutex_unlock(&kgsl_process_lock);
 	ret = kgsl_freq_register(devices, gpu->devfreq.devfreq);
 	if (ret)
 		dev_warn(devices->kgsl.this_device, "KGSL devfreq unavailable: %d\n", ret);
 	priv->kgsl = devices;
 	return 0;
+err_stats_link:
+	class_compat_remove_link(devices->compat, devices->stats_dev);
+err_file:
+	device_remove_file(devices->stats_dev, &dev_attr_page_alloc);
+err_device:
+	root_device_unregister(devices->stats_dev);
+err_link:
+	class_compat_remove_link(devices->compat, devices->kgsl.this_device);
+err_class:
+	class_compat_unregister(devices->compat);
+err_misc:
+	misc_deregister(&devices->kgsl);
+	misc_deregister(&devices->ion);
+	return ret;
 }
 
 void a540_kgsl_unregister(struct msm_drm_private *priv)
 {
+	struct kgsl_process *p;
+
 	if (priv->kgsl) {
+		mutex_lock(&kgsl_process_lock);
+		kgsl_proc_root = NULL;
+		list_for_each_entry(p, &kgsl_processes, node) {
+			if (p->visible) {
+				kobject_del(&p->kobj);
+				p->visible = false;
+			}
+		}
+		kobject_del(priv->kgsl->proc_root);
+		mutex_unlock(&kgsl_process_lock);
+		kobject_put(priv->kgsl->proc_root);
 		kgsl_freq_unregister(priv->kgsl);
+		class_compat_remove_link(priv->kgsl->compat, priv->kgsl->stats_dev);
+		device_remove_file(priv->kgsl->stats_dev, &dev_attr_page_alloc);
+		root_device_unregister(priv->kgsl->stats_dev);
+		class_compat_remove_link(priv->kgsl->compat, priv->kgsl->kgsl.this_device);
+		class_compat_unregister(priv->kgsl->compat);
 		misc_deregister(&priv->kgsl->kgsl);
 		misc_deregister(&priv->kgsl->ion);
 		priv->kgsl = NULL;

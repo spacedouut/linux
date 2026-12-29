@@ -127,7 +127,20 @@ struct msm_gpu_fault_info {
 /**
  * struct msm_gpu_devfreq - devfreq related state
  */
+/* All fields are protected by the owning devfreq's lock. */
+struct msm_a540_tz_state {
+	unsigned long *freq_table; /* ascending Hz, private copy */
+	unsigned int max_state;
+	u64 busy_time;
+	u64 total_time;
+};
+
 struct msm_gpu_devfreq {
+#ifdef CONFIG_DRM_MSM_A540_TZ
+	struct msm_a540_tz_state tz;
+#endif
+	/* A540 sampled busy microseconds, protected by lock. */
+	u64 kgsl_busy[16];
 	/** @devfreq: devfreq instance */
 	struct devfreq *devfreq;
 	/** @lock: lock for "suspended", "busy_cycles", and "time" */
@@ -222,6 +235,10 @@ struct msm_gpu {
 
 	/* does gpu need hw_init? */
 	bool needs_hw_init;
+	/* Odd during recovery or failed restart. Old events never cross a reset. */
+	atomic64_t kgsl_epoch;
+	/* Attributed KGSL hangs, independent of the release barrier. */
+	atomic64_t kgsl_resets;
 
 	/**
 	 * global_faults: number of GPU hangs not attributed to a particular
@@ -236,6 +253,9 @@ struct msm_gpu {
 
 	/* Optional mandatory per-open VM setup, without global fallback. */
 	int (*init_client_vm)(struct msm_gpu *gpu, struct msm_context *ctx);
+
+	/* Private A540 must stop DMA before publishing synthetic fences. */
+	int (*reset_before_retire)(struct msm_gpu *gpu);
 
 	/* Power Control: */
 	struct regulator *gpu_reg, *gpu_cx;
@@ -652,6 +672,7 @@ struct msm_gpu_submitqueue {
 	wait_queue_head_t waitqueue;
 	u32 kgsl_flags;
 	int kgsl_faults;
+	s64 kgsl_seen_resets;
 	bool kgsl_lost;
 	bool kgsl_detached;
 	struct msm_gpu *gpu; // XXX
@@ -791,6 +812,11 @@ static inline struct msm_context *msm_context_get(
 	kref_get(&ctx->ref);
 	return ctx;
 }
+
+#ifdef CONFIG_DRM_MSM_A540_TZ
+/* Caller holds df->lock; returned pointer is valid only while it is held. */
+struct msm_a540_tz_state *msm_a540_tz_get_state(struct devfreq *df);
+#endif
 
 void msm_devfreq_init(struct msm_gpu *gpu);
 void msm_devfreq_cleanup(struct msm_gpu *gpu);
