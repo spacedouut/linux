@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Fixed Quest SteamOS interactive profile, using scheduler windows. */
+/* Quest SteamOS interactive governor, using scheduler windows. */
 #include <linux/cpufreq.h>
 #include <linux/hrtimer.h>
 #include <linux/math64.h>
@@ -28,10 +28,13 @@ struct q1_alert {
 	struct hrtimer timer;
 	struct work_struct *work;
 	bool pending;
+	bool io_busy;
+	bool migration;
 };
 
 struct q1_cpu {
 	struct q1_alert *alert;
+	u64 idle, wall;
 	u64 sampled;
 	u64 estimated;
 	unsigned int ceiling;
@@ -85,7 +88,8 @@ static void q1_account(int cpu, u64 now)
 	u64 start = c->stamp;
 
 	c->stamp = now;
-	if (!p || (is_idle_task(p) && !nr_iowait_cpu(cpu)))
+	if (!p || (is_idle_task(p) && (!c->alert || !c->alert->io_busy ||
+				       !nr_iowait_cpu(cpu))))
 		return;
 	/* Bound catch-up after a long uninterrupted run. Only the current
 	 * and last completed windows can still be sampled or migrated.
@@ -139,7 +143,7 @@ static void q1_alert_delta(struct q1_cpu *c, u64 delta)
 {
 	struct q1_alert *alert = c->alert;
 
-	if (!alert || alert->pending || delta < 10ULL * 1024 * 1024)
+	if (!alert || !alert->migration || alert->pending || delta < 10ULL * 1024 * 1024)
 		return;
 	alert->pending = true;
 	hrtimer_start(&alert->timer, ms_to_ktime(1), HRTIMER_MODE_REL);
@@ -237,32 +241,180 @@ static enum hrtimer_restart q1_alert_tick(struct hrtimer *timer)
 	return HRTIMER_NORESTART;
 }
 
+#define Q1_LOAD_WORDS 31
+
+struct q1_tunables {
+	unsigned int use_sched_load;
+	unsigned int use_migration_notif;
+	unsigned int ignore_hispeed_on_notif;
+	unsigned int above_hispeed_delay;
+	unsigned int go_hispeed_load;
+	unsigned int timer_rate;
+	unsigned int io_is_busy;
+	unsigned int min_sample_time;
+	unsigned int max_freq_hysteresis;
+	unsigned int hispeed_freq;
+	unsigned int nr_loads;
+	unsigned int loads[Q1_LOAD_WORDS];
+};
+
 struct q1_policy {
+	struct kobject kobj;
+	struct q1_tunables tunables;
 	struct q1_alert alert;
 	struct cpufreq_policy *policy;
 	struct mutex lock;
 	struct hrtimer timer;
 	struct work_struct work;
-	unsigned int hispeed;
 	unsigned int floor;
 	u64 floor_time;
 	u64 high_time;
 	u64 max_time;
-	bool big;
+	bool reset_idle;
 };
 
-static unsigned int target_load(bool big, unsigned int khz)
+struct q1_attr {
+	struct kobj_attribute attr;
+	size_t offset;
+	unsigned int min, max;
+};
+
+static ssize_t q1_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
-	if (!big)
-		return khz >= 1747200 ? 95 : 80;
-	if (khz >= 2112000)
-		return 95;
-	return khz >= 1958400 ? 90 : 80;
+	struct q1_policy *q = container_of(kobj, struct q1_policy, kobj);
+	struct q1_attr *a = container_of(attr, struct q1_attr, attr);
+	unsigned int *value = (void *)&q->tunables + a->offset;
+
+	guard(mutex)(&q->lock);
+	return sysfs_emit(buf, "%u\n", *value);
 }
 
-/* Both target-load curves are monotonic. Find the lowest sufficient OSM
- * row without depending on the order of the firmware table.
- */
+static void q1_sync_flags(struct q1_policy *q)
+{
+	lockdep_assert_held(&q1_lock);
+	q->alert.io_busy = q->tunables.io_is_busy;
+	q->alert.migration = q->tunables.use_sched_load && q->tunables.use_migration_notif;
+}
+
+static ssize_t q1_store(struct kobject *kobj, struct kobj_attribute *attr,
+			const char *buf, size_t count)
+{
+	struct q1_policy *q = container_of(kobj, struct q1_policy, kobj);
+	struct q1_attr *a = container_of(attr, struct q1_attr, attr);
+	unsigned int *value = (void *)&q->tunables + a->offset;
+	unsigned int v;
+
+	if (kstrtouint(buf, 10, &v) || v < a->min || v > a->max)
+		return -EINVAL;
+
+	guard(mutex)(&q->lock);
+	if (*value != v && (value == &q->tunables.io_is_busy ||
+			    value == &q->tunables.use_sched_load))
+		q->reset_idle = true;
+	WRITE_ONCE(*value, v);
+	guard(raw_spinlock_irqsave)(&q1_lock);
+	q1_sync_flags(q);
+	return count;
+}
+
+#define Q1_ATTR(field, lo, hi)						\
+	static struct q1_attr q1_##field = {				\
+		.attr = __ATTR(field, 0644, q1_show, q1_store),		\
+		.offset = offsetof(struct q1_tunables, field),		\
+		.min = (lo), .max = (hi),				\
+	}
+
+Q1_ATTR(use_sched_load, 0, 1);
+Q1_ATTR(use_migration_notif, 0, 1);
+Q1_ATTR(ignore_hispeed_on_notif, 0, 1);
+Q1_ATTR(above_hispeed_delay, 0, UINT_MAX);
+Q1_ATTR(go_hispeed_load, 1, 100);
+Q1_ATTR(timer_rate, 1000, UINT_MAX);
+Q1_ATTR(io_is_busy, 0, 1);
+Q1_ATTR(min_sample_time, 0, UINT_MAX);
+Q1_ATTR(max_freq_hysteresis, 0, UINT_MAX);
+Q1_ATTR(hispeed_freq, 1, UINT_MAX);
+
+static ssize_t target_loads_show(struct kobject *kobj, struct kobj_attribute *attr,
+				 char *buf)
+{
+	struct q1_policy *q = container_of(kobj, struct q1_policy, kobj);
+	struct q1_tunables *t = &q->tunables;
+	int i, len = 0;
+
+	guard(mutex)(&q->lock);
+	for (i = 0; i < t->nr_loads; i++)
+		len += sysfs_emit_at(buf, len, "%u%c", t->loads[i],
+				     i + 1 == t->nr_loads ? '\n' : i & 1 ? ':' : ' ');
+	return len;
+}
+
+static ssize_t target_loads_store(struct kobject *kobj, struct kobj_attribute *attr,
+				  const char *buf, size_t count)
+{
+	struct q1_policy *q = container_of(kobj, struct q1_policy, kobj);
+	unsigned int loads[Q1_LOAD_WORDS], n = 0;
+	char *rest, *word;
+
+	char *copy __free(kfree) = kstrndup(buf, count, GFP_KERNEL);
+
+	if (!copy)
+		return -ENOMEM;
+	rest = strim(copy);
+	while ((word = strsep(&rest, n & 1 ? ":" : " "))) {
+		if (n == ARRAY_SIZE(loads) || kstrtouint(word, 10, &loads[n]) ||
+		    !loads[n] || (!(n & 1) && loads[n] > 100) ||
+		    ((n & 1) && n > 1 && loads[n] <= loads[n - 2]))
+			return -EINVAL;
+		n++;
+	}
+	if (!(n & 1))
+		return -EINVAL;
+
+	guard(mutex)(&q->lock);
+	memcpy(q->tunables.loads, loads, n * sizeof(*loads));
+	q->tunables.nr_loads = n;
+	return count;
+}
+static struct kobj_attribute q1_target_loads = __ATTR_RW(target_loads);
+
+static struct attribute *q1_attrs[] = {
+	&q1_use_sched_load.attr.attr,
+	&q1_use_migration_notif.attr.attr,
+	&q1_ignore_hispeed_on_notif.attr.attr,
+	&q1_above_hispeed_delay.attr.attr,
+	&q1_go_hispeed_load.attr.attr,
+	&q1_timer_rate.attr.attr,
+	&q1_io_is_busy.attr.attr,
+	&q1_min_sample_time.attr.attr,
+	&q1_max_freq_hysteresis.attr.attr,
+	&q1_hispeed_freq.attr.attr,
+	&q1_target_loads.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(q1);
+
+static void q1_release(struct kobject *kobj)
+{
+	kfree(container_of(kobj, struct q1_policy, kobj));
+}
+
+static const struct kobj_type q1_ktype = {
+	.sysfs_ops = &kobj_sysfs_ops,
+	.default_groups = q1_groups,
+	.release = q1_release,
+};
+
+static unsigned int target_load(const struct q1_tunables *t, unsigned int khz)
+{
+	unsigned int i;
+
+	for (i = 0; i + 1 < t->nr_loads && khz >= t->loads[i + 1]; i += 2)
+		;
+	return t->loads[i];
+}
+
+/* Find the lowest sufficient OSM row regardless of firmware table order. */
 static unsigned int choose_rate(struct q1_policy *q, u64 demand)
 {
 	struct cpufreq_policy *p = q->policy;
@@ -272,7 +424,7 @@ static unsigned int choose_rate(struct q1_policy *q, u64 demand)
 	cpufreq_for_each_valid_entry(row, p->freq_table) {
 		unsigned int f = row->frequency;
 
-		if (f >= p->min && f < best && demand / target_load(q->big, f) <= f)
+		if (f >= p->min && f < best && demand / target_load(&q->tunables, f) <= f)
 			best = f;
 	}
 	return best;
@@ -301,6 +453,7 @@ static void q1_update(struct work_struct *work)
 {
 	struct q1_policy *q = container_of(work, struct q1_policy, work);
 	struct cpufreq_policy *p = q->policy;
+	struct q1_tunables *t = &q->tunables;
 	unsigned int cpu, target, max_cpu = cpumask_first(p->cpus);
 	u64 demand = 0, now;
 	bool hysteresis, restore, changing, notify, jump = false;
@@ -309,7 +462,7 @@ static void q1_update(struct work_struct *work)
 	guard(mutex)(&q->lock);
 	scoped_guard(raw_spinlock_irqsave, &q1_lock) {
 		now = ktime_to_us(ktime_get());
-		notify = q->alert.pending;
+		notify = q->alert.pending && q->alert.migration && t->ignore_hispeed_on_notif;
 		q->alert.pending = false;
 		for_each_cpu(cpu, p->cpus) {
 			struct q1_cpu *c = &per_cpu(q1_cpus, cpu);
@@ -320,10 +473,10 @@ static void q1_update(struct work_struct *work)
 			b = &c->buckets[(now / Q1_WINDOW) & 1];
 			c->estimated = q1_prediction(cpu, NULL);
 			c->sampled = b->id == now / Q1_WINDOW ? b->busy : 0;
-			if (b->id != now / Q1_WINDOW)
+			if (!t->use_sched_load || b->id != now / Q1_WINDOW)
 				continue;
 			load = q1_khz(cpu, b->busy) * 100;
-			if (load >= 90ULL * p->cur && b->fresh * 4 >= b->busy * 3)
+			if (load >= (u64)t->go_hispeed_load * p->cur && b->fresh * 4 >= b->busy * 3)
 				jump = true;
 			if (load > demand) {
 				demand = load;
@@ -332,21 +485,42 @@ static void q1_update(struct work_struct *work)
 		}
 	}
 
-	hysteresis = q->max_time && now - q->max_time < 79000;
-	restore = hysteresis && demand >= 90ULL * p->cur && p->cur < p->max;
+	/* Idle-time sampling is the fallback when scheduler load is disabled. */
+	if (!t->use_sched_load) {
+		for_each_cpu(cpu, p->cpus) {
+			struct q1_cpu *c = &per_cpu(q1_cpus, cpu);
+			u64 wall, idle = get_cpu_idle_time(cpu, &wall, t->io_is_busy);
+			u64 elapsed = wall - c->wall, asleep = idle - c->idle;
+			u64 load;
+
+			c->wall = wall;
+			c->idle = idle;
+			if (q->reset_idle || !elapsed || asleep >= elapsed)
+				continue;
+			load = mul_u64_u64_div_u64(elapsed - asleep, 100ULL * p->cur, elapsed);
+			if (load > demand) {
+				demand = load;
+				max_cpu = cpu;
+			}
+		}
+		q->reset_idle = false;
+	}
+
+	hysteresis = q->max_time && now - q->max_time < t->max_freq_hysteresis;
+	restore = hysteresis && demand >= (u64)t->go_hispeed_load * p->cur && p->cur < p->max;
 	target = choose_rate(q, demand);
 	if (restore || jump)
 		target = p->max;
-	else if (!notify && demand >= 90ULL * p->cur)
-		target = p->cur < q->hispeed ? q->hispeed : max(target, q->hispeed);
+	else if (!notify && demand >= (u64)t->go_hispeed_load * p->cur)
+		target = p->cur < t->hispeed_freq ? t->hispeed_freq : max(target, t->hispeed_freq);
 	if (hysteresis)
-		target = max(target, q->hispeed);
+		target = max(target, t->hispeed_freq);
 	target = cpufreq_driver_resolve_freq(p, target);
-	if (!restore && !jump && !notify && p->cur >= q->hispeed && target > p->cur &&
-	    now - q->high_time < 19000)
+	if (!restore && !jump && !notify && p->cur >= t->hispeed_freq && target > p->cur &&
+	    now - q->high_time < t->above_hispeed_delay)
 		return;
 	q->high_time = now;
-	if (!restore && target < q->floor && now - q->floor_time < 19000)
+	if (!restore && target < q->floor && now - q->floor_time < t->min_sample_time)
 		return;
 
 	changing = target != p->cur;
@@ -355,7 +529,7 @@ static void q1_update(struct work_struct *work)
 	if (changing)
 		trace_cpufreq_interactive_setspeed(max_cpu, target, p->cur);
 	if (ret) {
-		pr_warn_ratelimited("q1-interactive: cpu%u transition failed: %d\n",
+		pr_warn_ratelimited("interactive: cpu%u transition failed: %d\n",
 				    p->cpu, ret);
 		return;
 	}
@@ -370,9 +544,10 @@ static void q1_update(struct work_struct *work)
 static enum hrtimer_restart q1_sample_tick(struct hrtimer *timer)
 {
 	struct q1_policy *q = container_of(timer, struct q1_policy, timer);
+	u64 period = READ_ONCE(q->tunables.timer_rate);
 
 	queue_work(system_highpri_wq, &q->work);
-	hrtimer_forward_now(timer, ms_to_ktime(20));
+	hrtimer_forward_now(timer, ns_to_ktime(period * NSEC_PER_USEC));
 	return HRTIMER_RESTART;
 }
 
@@ -380,21 +555,41 @@ static int q1_policy_init(struct cpufreq_policy *p)
 {
 	struct q1_policy *q;
 	unsigned int first = cpumask_first(p->related_cpus);
+	int ret;
 
-	if (!of_machine_is_compatible("oculus,monterey-pvt-b-sdc") ||
+	if ((!of_machine_is_compatible("oculus,monterey-pvt-b-sdc") &&
+	     !of_machine_is_compatible("oculus,monterey-pvt-sdc")) ||
 	    !p->freq_table || (first != 0 && first != 4))
 		return -ENODEV;
 	q = kzalloc(sizeof(*q), GFP_KERNEL);
 	if (!q)
 		return -ENOMEM;
 	q->policy = p;
-	q->big = first == 4;
-	q->hispeed = q->big ? 1574400 : 1248000;
+	/* holo-perf.sh sets these per cluster on the existing installation. */
+	q->tunables = (struct q1_tunables) {
+		.use_sched_load = 1,
+		.use_migration_notif = 1,
+		.ignore_hispeed_on_notif = 1,
+		.above_hispeed_delay = 19000,
+		.go_hispeed_load = 90,
+		.timer_rate = Q1_WINDOW,
+		.io_is_busy = 1,
+		.min_sample_time = 19000,
+		.max_freq_hysteresis = 79000,
+		.hispeed_freq = first ? 1574400 : 1248000,
+		.nr_loads = first ? 5 : 3,
+		.loads = { 80, first ? 1958400 : 1747200, first ? 90 : 95, 2112000, 95 },
+	};
 	mutex_init(&q->lock);
 	INIT_WORK(&q->work, q1_update);
 	q->alert.work = &q->work;
 	hrtimer_setup(&q->alert.timer, q1_alert_tick, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	hrtimer_setup(&q->timer, q1_sample_tick, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	ret = kobject_init_and_add(&q->kobj, &q1_ktype, &p->kobj, "interactive");
+	if (ret) {
+		kobject_put(&q->kobj);
+		return ret;
+	}
 	p->governor_data = q;
 	return 0;
 }
@@ -413,9 +608,16 @@ static int q1_start(struct cpufreq_policy *p)
 	u64 now = ktime_to_us(ktime_get());
 	int cpu;
 
+	guard(mutex)(&q->lock);
+	for_each_cpu(cpu, p->cpus) {
+		struct q1_cpu *c = &per_cpu(q1_cpus, cpu);
+
+		c->idle = get_cpu_idle_time(cpu, &c->wall, q->tunables.io_is_busy);
+	}
 	q1_rate(p, p->cur);
 	on_each_cpu_mask(p->cpus, q1_seed, NULL, 1);
 	scoped_guard(raw_spinlock_irqsave, &q1_lock) {
+		q1_sync_flags(q);
 		q->alert.pending = false;
 		for_each_cpu(cpu, p->cpus)
 			per_cpu(q1_cpus, cpu).alert = &q->alert;
@@ -454,12 +656,15 @@ static void q1_stop(struct cpufreq_policy *p)
 
 static void q1_exit(struct cpufreq_policy *p)
 {
-	kfree(p->governor_data);
+	struct q1_policy *q = p->governor_data;
+
 	p->governor_data = NULL;
+	kobject_del(&q->kobj);
+	kobject_put(&q->kobj);
 }
 
 static struct cpufreq_governor q1_interactive = {
-	.name = "q1-interactive",
+	.name = "interactive",
 	.init = q1_policy_init,
 	.start = q1_start,
 	.limits = q1_limits,
