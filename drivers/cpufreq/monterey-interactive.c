@@ -16,7 +16,7 @@
 #define CREATE_TRACE_POINTS
 #include <trace/events/cpufreq_interactive.h>
 
-#define Q1_WINDOW 20000ULL
+#define Q1_DEFAULT_WINDOW 20000U
 
 struct q1_bucket {
 	u64 id;
@@ -50,6 +50,16 @@ struct q1_cpu {
  */
 static DEFINE_RAW_SPINLOCK(q1_lock);
 static DEFINE_PER_CPU(struct q1_cpu, q1_cpus);
+static LIST_HEAD(q1_active);
+static unsigned int q1_window_us = Q1_DEFAULT_WINDOW;
+static u64 q1_epoch, q1_origin;
+
+/* The completed window has this ID. The current window is one ahead. */
+static u64 q1_completed(u64 now)
+{
+	lockdep_assert_held(&q1_lock);
+	return q1_epoch + div_u64(now - q1_origin, q1_window_us);
+}
 
 static struct q1_bucket *q1_bucket(struct q1_cpu *c, u64 id)
 {
@@ -94,17 +104,17 @@ static void q1_account(int cpu, u64 now)
 	/* Bound catch-up after a long uninterrupted run. Only the current
 	 * and last completed windows can still be sampled or migrated.
 	 */
-	if (now - start > 7 * Q1_WINDOW) {
+	if (now - start > 7 * q1_window_us) {
 		if (!is_idle_task(p))
 			p->q1.age = 5;
-		start = now - 2 * Q1_WINDOW;
+		start = now - 2 * q1_window_us;
 	}
 	while (start < now) {
-		u64 id = start / Q1_WINDOW + 1;
-		u64 end = min_t(u64, now, id * Q1_WINDOW);
+		u64 id = q1_completed(start) + 1;
+		u64 end = min(now, q1_origin + (id - q1_epoch) * q1_window_us);
 		struct q1_bucket *b = q1_bucket(c, id);
-		/* 100 kHz units keep one task-window within 32 bits. */
-		u32 work = (end - start) * (c->khz / 100) * q1_scale(cpu);
+		/* Long scheduler windows require 64-bit work in 100 kHz units. */
+		u64 work = (end - start) * (c->khz / 100) * q1_scale(cpu);
 
 		b->busy += work;
 		if (!is_idle_task(p)) {
@@ -151,7 +161,7 @@ static void q1_alert_delta(struct q1_cpu *c, u64 delta)
 
 static u64 q1_khz(int cpu, u64 work)
 {
-	return work * 100 / (Q1_WINDOW * q1_scale(cpu));
+	return work * 100 / (q1_window_us * q1_scale(cpu));
 }
 
 static void q1_notify(int cpu, u64 id)
@@ -175,7 +185,7 @@ void q1_migrate(struct task_struct *p, int dest)
 {
 	int src = task_cpu(p);
 	struct q1_cpu *to = &per_cpu(q1_cpus, dest);
-	u64 id, now;
+	u64 id, now, completed;
 	int i;
 
 	if (src == dest)
@@ -201,10 +211,11 @@ void q1_migrate(struct task_struct *p, int dest)
 	}
 	now = ktime_to_us(ktime_get());
 	q1_account(dest, now);
-	for (id = now / Q1_WINDOW; id <= now / Q1_WINDOW + 1; id++) {
+	completed = q1_completed(now);
+	for (id = completed; id <= completed + 1; id++) {
 		struct q1_bucket *b;
-		u32 *work = p->q1.work[id & 1];
-		u32 total = 0;
+		u64 *work = p->q1.work[id & 1];
+		u64 total = 0;
 
 		if (id > p->q1.window || id + 1 < p->q1.window)
 			continue;
@@ -212,7 +223,7 @@ void q1_migrate(struct task_struct *p, int dest)
 		for (i = 0; i < 4; i++) {
 			struct q1_cpu *from = &per_cpu(q1_cpus, (src & ~3) + i);
 			struct q1_bucket *old = &from->buckets[id & 1];
-			u32 move = work[i];
+			u64 move = work[i];
 
 			if (!move || old->id != id)
 				continue;
@@ -229,8 +240,8 @@ void q1_migrate(struct task_struct *p, int dest)
 		memset(work, 0, sizeof(p->q1.work[0]));
 		work[dest % 4] = total;
 	}
-	q1_notify(src, now / Q1_WINDOW);
-	q1_notify(dest, now / Q1_WINDOW);
+	q1_notify(src, completed);
+	q1_notify(dest, completed);
 }
 
 static enum hrtimer_restart q1_alert_tick(struct hrtimer *timer)
@@ -259,6 +270,7 @@ struct q1_tunables {
 };
 
 struct q1_policy {
+	struct list_head active;
 	struct kobject kobj;
 	struct q1_tunables tunables;
 	struct q1_alert alert;
@@ -286,7 +298,7 @@ static ssize_t q1_show(struct kobject *kobj, struct kobj_attribute *attr, char *
 	unsigned int *value = (void *)&q->tunables + a->offset;
 
 	guard(mutex)(&q->lock);
-	return sysfs_emit(buf, "%u\n", *value);
+	return sysfs_emit(buf, "%u\n", READ_ONCE(*value));
 }
 
 static void q1_sync_flags(struct q1_policy *q)
@@ -294,6 +306,63 @@ static void q1_sync_flags(struct q1_policy *q)
 	lockdep_assert_held(&q1_lock);
 	q->alert.io_busy = q->tunables.io_is_busy;
 	q->alert.migration = q->tunables.use_sched_load && q->tunables.use_migration_notif;
+}
+
+static void q1_arm(struct q1_policy *q, u64 now)
+{
+	u64 next;
+
+	lockdep_assert_held(&q1_lock);
+	if (q->tunables.use_sched_load)
+		next = q1_origin + (q1_completed(now) - q1_epoch + 1) * q1_window_us;
+	else
+		next = now + q->tunables.timer_rate;
+	hrtimer_start(&q->timer, ns_to_ktime(next * NSEC_PER_USEC), HRTIMER_MODE_ABS);
+}
+
+/* Like 4.4 sched_set_window(), migrated work must have the same scale
+ * on both clusters. Leave a gap in IDs to invalidate sleeping tasks'
+ * old work lazily without walking the task list under scheduler locks.
+ */
+static void q1_set_window(unsigned int period, u64 now)
+{
+	struct q1_policy *q;
+	int cpu;
+
+	lockdep_assert_held(&q1_lock);
+	if (period == q1_window_us)
+		return;
+	q1_epoch = q1_completed(now) + 3;
+	q1_origin = now;
+	q1_window_us = period;
+	for_each_possible_cpu(cpu) {
+		struct q1_cpu *c = &per_cpu(q1_cpus, cpu);
+
+		c->stamp = now;
+		c->sampled = 0;
+		c->estimated = 0;
+		memset(c->buckets, 0, sizeof(c->buckets));
+	}
+	list_for_each_entry(q, &q1_active, active) {
+		if (!q->tunables.use_sched_load)
+			continue;
+		WRITE_ONCE(q->tunables.timer_rate, period);
+		q1_arm(q, now);
+	}
+}
+
+static void q1_join_window(struct q1_policy *q, u64 now)
+{
+	struct q1_policy *other;
+
+	lockdep_assert_held(&q1_lock);
+	list_for_each_entry(other, &q1_active, active) {
+		if (other != q && other->tunables.use_sched_load) {
+			WRITE_ONCE(q->tunables.timer_rate, q1_window_us);
+			return;
+		}
+	}
+	q1_set_window(q->tunables.timer_rate, now);
 }
 
 static ssize_t q1_store(struct kobject *kobj, struct kobj_attribute *attr,
@@ -307,12 +376,27 @@ static ssize_t q1_store(struct kobject *kobj, struct kobj_attribute *attr,
 	if (kstrtouint(buf, 10, &v) || v < a->min || v > a->max)
 		return -EINVAL;
 
+	if (value == &q->tunables.timer_rate)
+		v = jiffies_to_usecs(usecs_to_jiffies(v));
+
 	guard(mutex)(&q->lock);
-	if (*value != v && (value == &q->tunables.io_is_busy ||
-			    value == &q->tunables.use_sched_load))
+	guard(raw_spinlock_irqsave)(&q1_lock);
+	if (*value == v)
+		return count;
+	if (value == &q->tunables.io_is_busy || value == &q->tunables.use_sched_load)
 		q->reset_idle = true;
 	WRITE_ONCE(*value, v);
-	guard(raw_spinlock_irqsave)(&q1_lock);
+	if (!list_empty(&q->active)) {
+		u64 now = ktime_to_us(ktime_get());
+
+		if (value == &q->tunables.timer_rate && q->tunables.use_sched_load)
+			q1_set_window(v, now);
+		else if (value == &q->tunables.timer_rate || value == &q->tunables.use_sched_load) {
+			if (q->tunables.use_sched_load)
+				q1_join_window(q, now);
+			q1_arm(q, now);
+		}
+	}
 	q1_sync_flags(q);
 	return count;
 }
@@ -329,7 +413,7 @@ Q1_ATTR(use_migration_notif, 0, 1);
 Q1_ATTR(ignore_hispeed_on_notif, 0, 1);
 Q1_ATTR(above_hispeed_delay, 0, UINT_MAX);
 Q1_ATTR(go_hispeed_load, 1, 100);
-Q1_ATTR(timer_rate, 1000, UINT_MAX);
+Q1_ATTR(timer_rate, 1, USEC_PER_SEC);
 Q1_ATTR(io_is_busy, 0, 1);
 Q1_ATTR(min_sample_time, 0, UINT_MAX);
 Q1_ATTR(max_freq_hysteresis, 0, UINT_MAX);
@@ -455,13 +539,14 @@ static void q1_update(struct work_struct *work)
 	struct cpufreq_policy *p = q->policy;
 	struct q1_tunables *t = &q->tunables;
 	unsigned int cpu, target, max_cpu = cpumask_first(p->cpus);
-	u64 demand = 0, now;
+	u64 demand = 0, now, completed;
 	bool hysteresis, restore, changing, notify, jump = false;
 	int ret;
 
 	guard(mutex)(&q->lock);
 	scoped_guard(raw_spinlock_irqsave, &q1_lock) {
 		now = ktime_to_us(ktime_get());
+		completed = q1_completed(now);
 		notify = q->alert.pending && q->alert.migration && t->ignore_hispeed_on_notif;
 		q->alert.pending = false;
 		for_each_cpu(cpu, p->cpus) {
@@ -470,10 +555,10 @@ static void q1_update(struct work_struct *work)
 			u64 load;
 
 			q1_account(cpu, now);
-			b = &c->buckets[(now / Q1_WINDOW) & 1];
+			b = &c->buckets[completed & 1];
 			c->estimated = q1_prediction(cpu, NULL);
-			c->sampled = b->id == now / Q1_WINDOW ? b->busy : 0;
-			if (!t->use_sched_load || b->id != now / Q1_WINDOW)
+			c->sampled = b->id == completed ? b->busy : 0;
+			if (!t->use_sched_load || b->id != completed)
 				continue;
 			load = q1_khz(cpu, b->busy) * 100;
 			if (load >= (u64)t->go_hispeed_load * p->cur && b->fresh * 4 >= b->busy * 3)
@@ -544,10 +629,16 @@ static void q1_update(struct work_struct *work)
 static enum hrtimer_restart q1_sample_tick(struct hrtimer *timer)
 {
 	struct q1_policy *q = container_of(timer, struct q1_policy, timer);
-	u64 period = READ_ONCE(q->tunables.timer_rate);
+	u64 period;
 
+	/* A concurrent window change may already have queued the next tick. */
+	scoped_guard(raw_spinlock_irqsave, &q1_lock) {
+		if (list_empty(&q->active) || hrtimer_is_queued(timer))
+			return HRTIMER_NORESTART;
+		period = q->tunables.timer_rate;
+		hrtimer_forward_now(timer, ns_to_ktime(period * NSEC_PER_USEC));
+	}
 	queue_work(system_highpri_wq, &q->work);
-	hrtimer_forward_now(timer, ns_to_ktime(period * NSEC_PER_USEC));
 	return HRTIMER_RESTART;
 }
 
@@ -572,7 +663,7 @@ static int q1_policy_init(struct cpufreq_policy *p)
 		.ignore_hispeed_on_notif = 1,
 		.above_hispeed_delay = 19000,
 		.go_hispeed_load = 90,
-		.timer_rate = Q1_WINDOW,
+		.timer_rate = Q1_DEFAULT_WINDOW,
 		.io_is_busy = 1,
 		.min_sample_time = 19000,
 		.max_freq_hysteresis = 79000,
@@ -580,6 +671,7 @@ static int q1_policy_init(struct cpufreq_policy *p)
 		.nr_loads = first ? 5 : 3,
 		.loads = { 80, first ? 1958400 : 1747200, first ? 90 : 95, 2112000, 95 },
 	};
+	INIT_LIST_HEAD(&q->active);
 	mutex_init(&q->lock);
 	INIT_WORK(&q->work, q1_update);
 	q->alert.work = &q->work;
@@ -605,7 +697,6 @@ static void q1_seed(void *unused)
 static int q1_start(struct cpufreq_policy *p)
 {
 	struct q1_policy *q = p->governor_data;
-	u64 now = ktime_to_us(ktime_get());
 	int cpu;
 
 	guard(mutex)(&q->lock);
@@ -617,16 +708,18 @@ static int q1_start(struct cpufreq_policy *p)
 	q1_rate(p, p->cur);
 	on_each_cpu_mask(p->cpus, q1_seed, NULL, 1);
 	scoped_guard(raw_spinlock_irqsave, &q1_lock) {
+		if (q->tunables.use_sched_load)
+			q1_join_window(q, ktime_to_us(ktime_get()));
+		list_add(&q->active, &q1_active);
 		q1_sync_flags(q);
 		q->alert.pending = false;
 		for_each_cpu(cpu, p->cpus)
 			per_cpu(q1_cpus, cpu).alert = &q->alert;
+		q1_arm(q, ktime_to_us(ktime_get()));
 	}
 	q->floor = p->cur;
 	q->max_time = 0;
 	q->high_time = q->floor_time = ktime_to_us(ktime_get());
-	hrtimer_start(&q->timer, ns_to_ktime((now / Q1_WINDOW + 1) *
-					     Q1_WINDOW * NSEC_PER_USEC), HRTIMER_MODE_ABS);
 	return 0;
 }
 
@@ -645,6 +738,7 @@ static void q1_stop(struct cpufreq_policy *p)
 	int cpu;
 
 	scoped_guard(raw_spinlock_irqsave, &q1_lock) {
+		list_del_init(&q->active);
 		for_each_cpu(cpu, p->cpus)
 			per_cpu(q1_cpus, cpu).alert = NULL;
 	}

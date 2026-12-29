@@ -881,7 +881,7 @@ struct task_struct {
 #ifdef CONFIG_CPU_FREQ_GOV_MONTEREY
 	struct {
 		u64 window;
-		u32 work[2][4];
+		u64 work[2][4];
 		u8 age;
 		bool young[2];
 	} q1;
