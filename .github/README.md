@@ -26,15 +26,36 @@ make -j4 Image.gz modules qcom/msm8998-oculus-monterey-pvt-b-sdc-steamos.dtb
 ```
 
 The kernel is in `arch/arm64/boot/Image.gz` and the DTB is under `arch/arm64/boot/dts/qcom/`.
-The SteamOS session uses `drivers/misc/monterey-ashmem.ko`, `drivers/bluetooth/btqca.ko` and
-`drivers/bluetooth/hci_uart.ko`. Firmware, the boot ramdisk and the installed OS remain separate.
+Ashmem is built in. Remove any explicit load of `monterey-ashmem.ko` from a new ramdisk.
+Firmware, the boot ramdisk and the installed OS remain separate. Use the matching kernel and DTB.
+The SteamOS DTB requests `a540_zap.mdt`, `venus.mdt`, `mba.mbn` and `modem.mdt` from the flat
+firmware directory populated by Nicolas’ `device/holo-android-blobs.sh`. Stage the files and their
+segments before starting the consumers.
+
+### Bluetooth on the existing installation
+
+On 7.2 the serdev driver owns the UART, regulators and power pulses. The 4.4 service's `btattach`
+command requires a separate tty owner and cannot run unchanged. The Monterey build helper's
+`kernel/pack-bluetooth` supplies a release-specific systemd override. For manual integration, keep
+the following sequence in `quest1-bluetooth.service` after the firmware and persist mounts and before
+BlueZ. Keep both modules out of early autoload paths.
+
+1. Make `/run/fw/qca` point to `.` for the flat WCN3990 firmware. Load `drivers/bluetooth/btqca.ko`.
+2. Read this headset's `/mnt/vendor/persist/bluetooth/.bt_nv.bin`. Verify the nine-byte record
+   starts with `01 01 06`. Write the remaining six bytes as 12 hex digits in file order to
+   `/sys/module/btqca/parameters/nvm_bdaddr`.
+3. Load `drivers/bluetooth/hci_uart.ko`. Check the public address with `btmgmt info` in reverse
+   byte order. Leave 4.4's startup and shutdown commands in place for boots of that kernel.
+
+### Board behavior
 
 The SteamOS DTB uses the bootloader's existing 1 MiB ramoops area. Save any previous crash
 logs before the first boot. USB uses the SuperSpeed PHY and Type-C orientation switch. The
 connector remains a device and power sink. There is no automatic VBUS source grant.
 
 The governor starts as `schedutil`. Nicolas’ `device/holo-perf.sh` can select `interactive`
-and tune each cluster through its policy directory. Cooling uses the fan trips and hysteresis
+and tune each cluster through its policy directory. Clusters using scheduler load share the
+tick-rounded `timer_rate` window. Cooling uses the fan trips and hysteresis
 from the device tree. A cool standby request can keep the fan off across incidental wakes.
 
 This is a development build. Runtime GPU voltage calibration needs hardware verification.
