@@ -74,6 +74,26 @@ static int syncboss_enum_frame_size(struct v4l2_subdev *sd,
 	return 0;
 }
 
+/* MCU group periods selected by MontereyCameraProvider for 60/50 Hz mains.
+ * Enumeration only. Setting the period remains a group command on SyncBoss.
+ */
+static int syncboss_enum_frame_interval(struct v4l2_subdev *sd,
+					struct v4l2_subdev_state *state,
+					struct v4l2_subdev_frame_interval_enum *fie)
+{
+	static const u32 periods_us[] = { 33333, 40000 };
+	struct v4l2_subdev_format fmt = { .pad = fie->pad };
+
+	if (fie->stream || fie->index >= ARRAY_SIZE(periods_us) ||
+	    syncboss_format(sd, state, &fmt) || fie->code != fmt.format.code ||
+	    fie->width != fmt.format.width || fie->height != fmt.format.height)
+		return -EINVAL;
+
+	fie->interval.numerator = periods_us[fie->index];
+	fie->interval.denominator = 1000000;
+	return 0;
+}
+
 static int syncboss_arm(struct v4l2_subdev *sd, int enable)
 {
 	/* Group start and stop use SyncBoss commands 44 and 45. */
@@ -87,6 +107,7 @@ static const struct v4l2_subdev_video_ops syncboss_video_ops = {
 static const struct v4l2_subdev_pad_ops syncboss_pad_ops = {
 	.enum_mbus_code = syncboss_enum_code,
 	.enum_frame_size = syncboss_enum_frame_size,
+	.enum_frame_interval = syncboss_enum_frame_interval,
 	.get_fmt = syncboss_format,
 	.set_fmt = syncboss_format,
 };
@@ -261,15 +282,27 @@ static int syncboss_sensor_driver_platform_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static void disable_cameras_locked(void)
+{
+	struct sensor_ctrl *sensor;
+
+	lockdep_assert_held(&sensor_ctrl_list_mutex);
+
+	list_for_each_entry(sensor, &sensor_ctrl_list, list) {
+		if (sensor->enabled)
+			syncboss_sensor_driver_suspend(sensor->pdev);
+	}
+}
+
 static void syncboss_sensor_platform_remove(struct platform_device *pdev)
 {
 	struct sensor_ctrl *sensor = platform_get_drvdata(pdev);
 
 	mutex_lock(&sensor_ctrl_list_mutex);
+	/* Losing one member invalidates the entire MCU camera group. */
+	disable_cameras_locked();
 	list_del(&sensor->list);
 	num_sensors--;
-	if (sensor->enabled)
-		syncboss_sensor_driver_suspend(pdev);
 	mutex_unlock(&sensor_ctrl_list_mutex);
 }
 
@@ -321,14 +354,8 @@ unwind:
 
 void disable_cameras(void)
 {
-	struct sensor_ctrl *sensor;
-
-	mutex_lock(&sensor_ctrl_list_mutex);
-	list_for_each_entry(sensor, &sensor_ctrl_list, list) {
-		if (sensor->enabled)
-			syncboss_sensor_driver_suspend(sensor->pdev);
-	}
-	mutex_unlock(&sensor_ctrl_list_mutex);
+	guard(mutex)(&sensor_ctrl_list_mutex);
+	disable_cameras_locked();
 }
 
 int get_num_cameras(void)

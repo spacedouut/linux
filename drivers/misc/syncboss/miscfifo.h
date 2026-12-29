@@ -31,10 +31,12 @@ struct miscfifo {
 
 	/* state below */
 	struct {
-		wait_queue_head_t wait;
 		struct list_head list;
 		struct rw_semaphore rw_lock;
 	} clients;
+
+	/* Latched producer error; readers sample without taking clients.rw_lock. */
+	int error;
 
 	/* device that registered this miscfifo */
 	struct device *dev;
@@ -42,12 +44,19 @@ struct miscfifo {
 
 struct miscfifo_client {
 	struct miscfifo *mf;
+	wait_queue_head_t wait;
 	// If you must hold both the consumer and producter locks, the consumer lock
 	// must be acquired first and released last!
 	struct mutex consumer_lock; // hold while reading from the fifo, in case of multiple consumers
 	struct mutex producer_lock; // hold while writing to the fifo, in case of multiple producers
 	struct mutex context_lock;  // hold while accessing 'context'
 	struct kfifo_rec_ptr_1 fifo;
+	/* Lifetime totals after filtering, protected by producer_lock. */
+	u64 records_queued;
+	u64 records_dropped;
+	u64 records_flushed;
+	/* Read by fdinfo without waiting for a faulting userspace copy. */
+	atomic64_t records_read;
 	bool logged_fifo_full;
 	struct list_head node;
 	void *context;
@@ -96,6 +105,9 @@ int miscfifo_send_buf(struct miscfifo *mf, const u8 *buf, size_t len);
  */
 void miscfifo_clear(struct miscfifo *mf);
 
+/* Set a negative producer error and wake readers, or clear it for a new session. */
+void miscfifo_set_error(struct miscfifo *mf, int error);
+
 /**
  * Call this function from the open() file_operation for the chardev hosting
  * this interface.
@@ -133,18 +145,6 @@ ssize_t miscfifo_fop_read(struct file *file,
 unsigned int miscfifo_fop_poll(struct file *file,
 	struct poll_table_struct *pt);
 int miscfifo_fop_release(struct inode *inode, struct file *file);
-
-/**
- * Allow to extract as many entries from the fifo as available that completely
- * fit into the provided buffer.
- *
- * @param file file handle
- * @param buf User buffer into which data will be copied.
- * @param len Length of user buffer.
- * @param off Unused.
- */
-ssize_t miscfifo_fop_read_many(struct file *file,
-	char __user *buf, size_t len, loff_t *off);
 
 /**
  * Set context pointer that will be passed to the packet filtering

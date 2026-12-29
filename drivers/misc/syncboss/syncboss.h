@@ -17,6 +17,8 @@ struct syncboss_stats {
 	atomic_t num_bad_magic_numbers;
 	atomic_t num_bad_checksums;
 	atomic_t num_rejected_transactions;
+	atomic_t num_spi_timeouts;
+	atomic_t num_packet_overflows;
 
 	s32 last_awake_dur_ms;
 	s32 last_asleep_dur_ms;
@@ -28,7 +30,8 @@ struct syncboss_msg {
 	struct spi_message spi_msg;
 	struct spi_transfer spi_xfer;
 	size_t transaction_bytes;
-	struct syncboss_transaction tx;
+	/* Keep both ends of the wire buffer off shared DMA cache lines. */
+	struct syncboss_transaction tx __aligned(ARCH_DMA_MINALIGN);
 };
 
 struct syncboss_stream_settings {
@@ -111,14 +114,6 @@ struct syncboss_dev_data {
 	/* Published before wake_up_process(), immutable until kthread_stop(). */
 	struct syncboss_stream_settings active;
 
-	/*
-	 * For long work items we don't want to monopolize the system shared workqueue with.
-	 */
-	struct workqueue_struct *syncboss_pm_workqueue;
-
-	/* Used to wait for events on resume to complete before allowing suspend */
-	struct completion pm_resume_completion;
-	struct work_struct resume_work;
 	bool wake_armed;
 
 	/* Handle to the task that is performing the periodic SPI
@@ -135,13 +130,12 @@ struct syncboss_dev_data {
 	/* Queue of messages to send and related state. */
 	struct mutex msg_queue_lock;
 	int msg_queue_item_count;
+	/* Fatal transport error, protected by msg_queue_lock. */
+	int stream_error;
 	struct list_head msg_queue_list;
 
-	/* Buffer for RX data */
-	struct rx_history_elem *rx_elem;
-
-	/* The total number of SPI transactions that have ocurred so far */
-	u64 transaction_ctr;
+	/* The packed history ABI has an unaligned payload at byte 25. */
+	struct syncboss_transaction *rx;
 
 	/* Mutex that protects the state of this structure */
 	struct mutex state_mutex;
@@ -177,20 +171,14 @@ struct syncboss_dev_data {
 	 */
 	atomic64_t last_te_timestamp_ns;
 
-	/* Regulator for the nRF */
-	struct regulator *mcu_core;
-
 	/* Regulator for IMU */
 	struct regulator *imu_core;
 
 	/* Regulator for Magnetometer */
 	struct regulator *mag_core;
 
-	/* RF Power Amplifier */
-	struct regulator *rf_amp;
-
-	/* Hall Sensor Power  */
-	struct regulator *hall_sensor;
+	bool imu_enabled;
+	bool mag_enabled;
 
 	/* CPU cores used to schedule SPI transactions */
 	struct cpumask cpu_affinity;
@@ -251,6 +239,6 @@ struct syncboss_dev_data {
 int syncboss_init_sysfs_attrs(struct syncboss_dev_data *devdata);
 void syncboss_deinit_sysfs_attrs(struct syncboss_dev_data *devdata);
 
-void syncboss_pin_reset(struct syncboss_dev_data *devdata);
+int syncboss_pin_reset(struct syncboss_dev_data *devdata);
 
 #endif

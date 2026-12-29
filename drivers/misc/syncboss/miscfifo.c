@@ -32,14 +32,24 @@ ssize_t miscfifo_fop_read(struct file *file,
 
 	mutex_lock(&client->consumer_lock);
 	while (!miscfifo_record_ready(client)) {
+		/* Pair with error publication after the last FIFO write. */
+		rc = smp_load_acquire(&client->mf->error);
+		if (rc) {
+			/* Recheck after acquiring the producer error publication. */
+			if (miscfifo_record_ready(client))
+				break;
+			goto exit_unlock;
+		}
+
 		if (file->f_flags & O_NONBLOCK) {
 			rc = -EAGAIN;
 			goto exit_unlock;
 		}
 
 		mutex_unlock(&client->consumer_lock);
-		rc = wait_event_interruptible(client->mf->clients.wait,
-					      !kfifo_is_empty(&client->fifo));
+		rc = wait_event_interruptible(client->wait,
+					      !kfifo_is_empty(&client->fifo) ||
+					      READ_ONCE(client->mf->error));
 		if (rc)
 			return rc;
 		mutex_lock(&client->consumer_lock);
@@ -47,67 +57,12 @@ ssize_t miscfifo_fop_read(struct file *file,
 
 	if (kfifo_peek_len(&client->fifo) <= len) {
 		rc = kfifo_to_user(&client->fifo, buf, len, &copied);
-		rc = (rc == 0) ? copied : -EFAULT;
+		if (!rc) {
+			atomic64_inc(&client->records_read);
+			rc = copied;
+		}
 	} else
 		rc = -ENOBUFS;
-exit_unlock:
-	mutex_unlock(&client->consumer_lock);
-
-	return rc;
-}
-
-ssize_t miscfifo_fop_read_many(struct file *file,
-	char __user *buf, size_t len, loff_t *off)
-{
-	ssize_t rc;
-	unsigned int total_copied = 0;
-	struct miscfifo_client *client = file->private_data;
-
-	mutex_lock(&client->consumer_lock);
-	while (!miscfifo_record_ready(client)) {
-		if (file->f_flags & O_NONBLOCK) {
-			rc = -EAGAIN;
-			goto exit_unlock;
-		}
-
-		mutex_unlock(&client->consumer_lock);
-		rc = wait_event_interruptible(client->mf->clients.wait,
-					      !kfifo_is_empty(&client->fifo));
-		if (rc)
-			return rc;
-		mutex_lock(&client->consumer_lock);
-	}
-
-	if (kfifo_peek_len(&client->fifo) > len) {
-		rc = -ENOBUFS;
-		goto exit_unlock;
-	}
-
-	while (true) {
-		unsigned int copied;
-
-		/*
-		 * Check whether there is data in the queue, or whether the
-		 * next record might not fit into the user buffer. If either
-		 * condition is true, we will exit the loop and return the
-		 * data we have copied out so far.
-		 *
-		 * Note: kfifo_peek_len might return a garbage value if
-		 * the fifo is empty, hence we need the explicit check whether
-		 * the fifo is empty, so that we don't copy out zero bytes
-		 * in kfifo_to_user.
-		 */
-		if (!miscfifo_record_ready(client) || kfifo_peek_len(&client->fifo) > len)
-			break;
-		rc = kfifo_to_user(&client->fifo, buf, len, &copied);
-		if (rc != 0)
-			break;
-
-		total_copied += copied;
-		buf += copied;
-		len -= copied;
-	}
-	rc = total_copied;
 exit_unlock:
 	mutex_unlock(&client->consumer_lock);
 
@@ -118,10 +73,14 @@ unsigned int miscfifo_fop_poll(struct file *file,
 	struct poll_table_struct *pt)
 {
 	struct miscfifo_client *client = file->private_data;
+	int error;
 
 	/* epoll installs its callback only on registration, even if ready. */
-	poll_wait(file, &client->mf->clients.wait, pt);
-	return kfifo_is_empty(&client->fifo) ? 0 : POLLIN;
+	poll_wait(file, &client->wait, pt);
+	/* Pair with error publication before testing FIFO readiness. */
+	error = smp_load_acquire(&client->mf->error);
+	return (kfifo_is_empty(&client->fifo) ? 0 : EPOLLIN | EPOLLRDNORM) |
+		(error ? EPOLLERR : 0);
 }
 
 int miscfifo_fop_release(struct inode *inode, struct file *file)
@@ -167,6 +126,7 @@ int miscfifo_fop_open(struct file *file, struct miscfifo *mf)
 	}
 
 	client->mf = mf;
+	init_waitqueue_head(&client->wait);
 	rc = kfifo_alloc(&client->fifo, mf->config.kfifo_size, GFP_KERNEL);
 	if (rc)
 		goto exit_free_client;
@@ -222,23 +182,41 @@ int miscfifo_send_buf(struct miscfifo *mf, const u8 *buf, size_t len)
 		mutex_lock(&client->producer_lock);
 		/* Record-mode kfifo_in() inserts the whole record or nothing. */
 		if (kfifo_in(&client->fifo, buf, len) == len) {
+			client->records_queued++;
 			client->logged_fifo_full = false;
-		} else {
-			if (!client->logged_fifo_full) {
-				dev_info_ratelimited(mf->dev, "miscfifo %s opened by %s is full",
-						     client->file->f_path.dentry->d_name.name,
-						     client->name);
-				client->logged_fifo_full = true;
-			}
-			rc++;
+			mutex_unlock(&client->producer_lock);
+			/* Exclusive pollers on other opens cannot consume this wake. */
+			wake_up_interruptible_poll(&client->wait, EPOLLIN | EPOLLRDNORM);
+			continue;
 		}
 
+		client->records_dropped++;
+		if (!client->logged_fifo_full) {
+			dev_info_ratelimited(mf->dev, "miscfifo %s opened by %s is full",
+					     client->file->f_path.dentry->d_name.name,
+					     client->name);
+			client->logged_fifo_full = true;
+		}
+		rc++;
 		mutex_unlock(&client->producer_lock);
 	}
 	up_read(&mf->clients.rw_lock);
 
-	wake_up_interruptible(&mf->clients.wait);
 	return rc;
+}
+
+void miscfifo_set_error(struct miscfifo *mf, int error)
+{
+	struct miscfifo_client *client;
+
+	/* Serialize publication with open and release, including their waitqueues. */
+	down_write(&mf->clients.rw_lock);
+	/* Publish prior FIFO writes before readers observe the error. */
+	smp_store_release(&mf->error, error);
+	if (error)
+		list_for_each_entry(client, &mf->clients.list, node)
+			wake_up_interruptible_poll(&client->wait, EPOLLERR);
+	up_write(&mf->clients.rw_lock);
 }
 
 void miscfifo_clear(struct miscfifo *mf)
@@ -250,6 +228,9 @@ void miscfifo_clear(struct miscfifo *mf)
 		mutex_lock(&client->consumer_lock);
 		mutex_lock(&client->producer_lock);
 
+		/* Both locks held. Account only unread records across all clears. */
+		client->records_flushed = client->records_queued -
+					  atomic64_read(&client->records_read);
 		kfifo_reset(&client->fifo);
 		client->logged_fifo_full = false;
 
@@ -275,7 +256,6 @@ static int miscfifo_register(struct device *dev, struct miscfifo *mf)
 	mf->dev = dev;
 	init_rwsem(&mf->clients.rw_lock);
 	INIT_LIST_HEAD(&mf->clients.list);
-	init_waitqueue_head(&mf->clients.wait);
 	return 0;
 }
 

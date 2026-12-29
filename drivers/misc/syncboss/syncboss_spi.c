@@ -13,6 +13,7 @@
 #include <linux/poll.h>
 #include <linux/pm.h>
 #include <linux/sched.h>
+#include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/suspend.h>
 #include <linux/time64.h>
@@ -63,6 +64,8 @@ static const struct of_device_id oculus_syncboss_table[] = {
 #define SPI_DATA_MAGIC_NUM 0xDEFEC8ED
 
 #define SYNCBOSS_MISCFIFO_SIZE 1024
+/* Per-open stream backlog: 95 42-byte records including kfifo headers. */
+#define SYNCBOSS_STREAM_MISCFIFO_SIZE 4096
 
 #define SYNCBOSS_NSYNC_MISCFIFO_SIZE 256
 
@@ -201,29 +204,27 @@ static void read_prox_cal(struct syncboss_dev_data *devdata)
 		dev_warn_ratelimited(&devdata->spi->dev, "Missing or invalid proximity calibration\n");
 }
 
-static void syncboss_inc_mcu_client_count_locked(struct syncboss_dev_data *devdata)
+static int syncboss_inc_mcu_client_count_locked(struct syncboss_dev_data *devdata)
 {
-	lockdep_assert_held(&devdata->state_mutex);
-	BUG_ON(devdata->mcu_client_count < 0);
+	int ret;
 
-	if (devdata->mcu_client_count++ == 0) {
-		dev_info(&devdata->spi->dev, "Releasing MCU from reset");
-		gpiod_set_value_cansleep(devdata->gpio_reset, 0);
-		/*
-		 * Wait for syncboss to be awake after reset.
-		 *
-		 * Ignoring the return value here because wait_for_syncboss_wake_state logs
-		 * its own errors. Also, current callers eventually double-check the state.
-		 *
-		 * We double-check the state already after all current calls to this
-		 * function prior to requiring a particular state. If we add cases where
-		 * this is not true or if there is long-running work that can be done in
-		 * parallel with waiting for syncboss to be awake, we may want to propagate
-		 * a reset_released signal to callers so they can choose when to execute
-		 * the wait.
-		 */
-		wait_for_syncboss_wake_state(devdata, true);
+	lockdep_assert_held(&devdata->state_mutex);
+	if (!devdata->mcu_client_count) {
+		ret = gpiod_set_value_cansleep(devdata->gpio_reset, 0);
+		if (ret)
+			return ret;
+
+		/* A slow boot can still recover via wake_mcu_if_asleep(). */
+		ret = wait_for_syncboss_wake_state(devdata, true);
+		if (ret && (ret != -ETIMEDOUT ||
+			    !devdata->next_stream_settings.transaction_length)) {
+			if (gpiod_set_value_cansleep(devdata->gpio_reset, 1))
+				dev_err(&devdata->spi->dev, "Failed to restore reset\n");
+			return ret;
+		}
 	}
+	devdata->mcu_client_count++;
+	return 0;
 }
 
 static void syncboss_dec_mcu_client_count_locked(struct syncboss_dev_data *devdata)
@@ -233,12 +234,15 @@ static void syncboss_dec_mcu_client_count_locked(struct syncboss_dev_data *devda
 
 	if (--devdata->mcu_client_count == 0) {
 		dev_info(&devdata->spi->dev, "Asserting MCU reset");
-		gpiod_set_value_cansleep(devdata->gpio_reset, 1);
+		if (gpiod_set_value_cansleep(devdata->gpio_reset, 1))
+			dev_err(&devdata->spi->dev, "Failed to assert reset\n");
+		scoped_guard(mutex, &devdata->powerstate_lock)
+			devdata->eat_next_system_up_event = false;
 	}
 }
 
 static int start_streaming_locked(struct syncboss_dev_data *devdata);
-static void stop_streaming_locked(struct syncboss_dev_data *devdata);
+static int stop_streaming_locked(struct syncboss_dev_data *devdata);
 
 static int syncboss_inc_streaming_client_count_locked(struct syncboss_dev_data *devdata)
 {
@@ -261,11 +265,22 @@ static int syncboss_inc_streaming_client_count_locked(struct syncboss_dev_data *
 		if (devdata->has_prox)
 			read_prox_cal(devdata);
 
-		syncboss_inc_mcu_client_count_locked(devdata);
-
-		dev_info(&devdata->spi->dev, "Starting streaming thread work");
-		status = start_streaming_locked(devdata);
+		status = syncboss_inc_mcu_client_count_locked(devdata);
 		if (status)
+			return status;
+	}
+
+	/* A failed worker is reaped only when the last stream client closes. */
+	mutex_lock(&devdata->msg_queue_lock);
+	status = devdata->stream_error;
+	mutex_unlock(&devdata->msg_queue_lock);
+	if (status && devdata->streaming_client_count)
+		return status;
+
+	/* After a failed resume existing handles still own the MCU reference. */
+	if (!devdata->is_streaming) {
+		status = start_streaming_locked(devdata);
+		if (status && !devdata->streaming_client_count)
 			syncboss_dec_mcu_client_count_locked(devdata);
 	}
 
@@ -284,7 +299,8 @@ static int syncboss_dec_streaming_client_count_locked(struct syncboss_dev_data *
 	--devdata->streaming_client_count;
 	if (devdata->streaming_client_count == 0) {
 		dev_info(&devdata->spi->dev, "Stopping streaming thread work");
-		stop_streaming_locked(devdata);
+		if (devdata->is_streaming)
+			stop_streaming_locked(devdata);
 
 		syncboss_dec_mcu_client_count_locked(devdata);
 	}
@@ -373,7 +389,7 @@ static int open_powerstate_fifo(struct syncboss_dev_data *devdata, struct file *
 	return 0;
 }
 
-static void update_powerstate_locked(struct syncboss_dev_data *devdata);
+static int update_powerstate_locked(struct syncboss_dev_data *devdata);
 
 static int syncboss_powerstate_open(struct inode *inode, struct file *f)
 {
@@ -398,15 +414,25 @@ static int syncboss_powerstate_open(struct inode *inode, struct file *f)
 
 	++devdata->powerstate_client_count;
 	if (devdata->powerstate_client_count == 1) {
-		syncboss_inc_mcu_client_count_locked(devdata);
+		status = syncboss_inc_mcu_client_count_locked(devdata);
+		if (status)
+			goto release_reader;
 
 		if (devdata->has_prox)
 			read_prox_cal(devdata);
 
 		dev_info(&devdata->spi->dev, "Enabling powerstate events");
-		update_powerstate_locked(devdata);
+		status = update_powerstate_locked(devdata);
+		if (status) {
+			syncboss_dec_mcu_client_count_locked(devdata);
+			goto release_reader;
+		}
 	}
+	goto out;
 
+release_reader:
+	--devdata->powerstate_client_count;
+	miscfifo_fop_release(inode, f);
 out:
 	mutex_unlock(&devdata->state_mutex);
 	return status;
@@ -426,7 +452,8 @@ static int syncboss_powerstate_release(struct inode *inode, struct file *file)
 
 	if (devdata->powerstate_client_count == 0) {
 		dev_info(&devdata->spi->dev, "Disabling powerstate events");
-		update_powerstate_locked(devdata);
+		if (update_powerstate_locked(devdata))
+			dev_err(&devdata->spi->dev, "Failed to disable proximity\n");
 		syncboss_dec_mcu_client_count_locked(devdata);
 	}
 
@@ -544,17 +571,13 @@ static s64 ktime_get_ms(void)
 	return ktime_to_ms(ktime_get());
 }
 
-void syncboss_pin_reset(struct syncboss_dev_data *devdata)
+int syncboss_pin_reset(struct syncboss_dev_data *devdata)
 {
-	if (!devdata->gpio_reset) {
-		dev_err(&devdata->spi->dev,
-			"Cannot reset SyncBoss since reset pin was not specified in device tree");
-		return;
-	}
+	int ret;
 
-	dev_info(&devdata->spi->dev, "Pin-resetting SyncBoss");
-
-	gpiod_set_value_cansleep(devdata->gpio_reset, 1);
+	ret = gpiod_set_value_cansleep(devdata->gpio_reset, 1);
+	if (ret)
+		return ret;
 	msleep(SYNCBOSS_RESET_TIME_MS);
 
 	/*
@@ -564,7 +587,12 @@ void syncboss_pin_reset(struct syncboss_dev_data *devdata)
 	scoped_guard(mutex, &devdata->powerstate_lock)
 		devdata->eat_next_system_up_event = true;
 	devdata->last_reset_time_ms = ktime_get_ms();
-	gpiod_set_value_cansleep(devdata->gpio_reset, 0);
+	ret = gpiod_set_value_cansleep(devdata->gpio_reset, 0);
+	if (ret) {
+		guard(mutex)(&devdata->powerstate_lock);
+		devdata->eat_next_system_up_event = false;
+	}
+	return ret;
 }
 
 static int syncboss_release(struct inode *inode, struct file *f)
@@ -696,12 +724,32 @@ static const struct file_operations fops = {
 	.poll = NULL
 };
 
+static void syncboss_stream_fdinfo(struct seq_file *m, struct file *file)
+{
+	struct miscfifo_client *client = file->private_data;
+	u64 queued, dropped, consumed, flushed;
+
+	mutex_lock(&client->producer_lock);
+	queued = client->records_queued;
+	dropped = client->records_dropped;
+	consumed = atomic64_read(&client->records_read);
+	flushed = client->records_flushed;
+	mutex_unlock(&client->producer_lock);
+
+	seq_printf(m, "syncboss-records-queued:\t%llu\n", queued);
+	seq_printf(m, "syncboss-records-dropped:\t%llu\n", dropped);
+	seq_printf(m, "syncboss-records-read:\t%llu\n", consumed);
+	seq_printf(m, "syncboss-records-flushed:\t%llu\n", flushed);
+}
+
 static const struct file_operations stream_fops = {
+	.show_fdinfo = syncboss_stream_fdinfo,
 	.open = syncboss_stream_open,
 	.release = syncboss_stream_release,
 	.read = miscfifo_fop_read,
 	.poll = miscfifo_fop_poll,
-	.unlocked_ioctl = syncboss_stream_ioctl
+	.unlocked_ioctl = syncboss_stream_ioctl,
+	.compat_ioctl = compat_ptr_ioctl,
 };
 
 static const struct file_operations control_fops = {
@@ -759,15 +807,6 @@ static int syncboss_snoop_write_locked(struct syncboss_dev_data *devdata, u8 pac
 	return 0;
 }
 
-static unsigned long copy_buffer(void *dest, const void *src, size_t count, bool from_user)
-{
-	if (from_user)
-		return copy_from_user(dest, src, count);
-
-	memcpy(dest, src, count);
-	return 0;
-}
-
 /*
  * Queue a packet for transmission to the MCU.
  * Packets queued before the kthread has been created will be queued until it has been.
@@ -776,13 +815,16 @@ static unsigned long copy_buffer(void *dest, const void *src, size_t count, bool
  * Responses to any command packets will not be received until the thread is woken (ex.
  * streaming is started).
  */
-static ssize_t queue_tx_packet(struct syncboss_dev_data *devdata, const void *buf, size_t count, bool from_user)
+static ssize_t queue_tx_packet(struct syncboss_dev_data *devdata,
+			       const void *buf, size_t count)
 {
 	int status = 0;
 	struct syncboss_msg *smsg = NULL;
 	struct spi_transfer *spi_xfer = NULL;
 	void *dest;
 	u8 packet_type;
+
+	lockdep_assert_held(&devdata->state_mutex);
 
 	if (!count || count > MAX_TRANSACTION_DATA_LENGTH ||
 	    count + sizeof(struct transaction_header) > devdata->active.transaction_length) {
@@ -795,18 +837,17 @@ static ssize_t queue_tx_packet(struct syncboss_dev_data *devdata, const void *bu
 	 * if there is room.
 	 */
 	mutex_lock(&devdata->msg_queue_lock);
+	if (devdata->stream_error) {
+		status = devdata->stream_error;
+		mutex_unlock(&devdata->msg_queue_lock);
+		return status;
+	}
 	if (!list_empty(&devdata->msg_queue_list)) {
 		smsg = list_last_entry(&devdata->msg_queue_list, struct syncboss_msg, list);
 		if (smsg->transaction_bytes + count <= devdata->active.transaction_length) {
 			dest = smsg->tx.data.raw_data + smsg->transaction_bytes
 					- sizeof(struct transaction_header);
-			if (copy_buffer(dest, buf, count, from_user)) {
-				/* The worker sends the entire padded transaction. */
-				memset(dest, 0, count);
-				dev_err(&devdata->spi->dev, "copy_buffer to existing smsg failed!\n");
-				mutex_unlock(&devdata->msg_queue_lock);
-				return -EINVAL;
-			}
+			memcpy(dest, buf, count);
 			packet_type = ((struct syncboss_data *)dest)->type;
 			status = syncboss_snoop_write_locked(devdata, packet_type);
 			if (status) {
@@ -822,17 +863,11 @@ static ssize_t queue_tx_packet(struct syncboss_dev_data *devdata, const void *bu
 		}
 		smsg = NULL;
 	}
-	mutex_unlock(&devdata->msg_queue_lock);
-
-	/*
-	 * If we're here, we can't combine transactions. Create a new one, in
-	 * its own message.
-	 */
-	if (devdata->msg_queue_item_count > MAX_MSG_QUEUE_ITEMS) {
-		dev_warn_ratelimited(&devdata->spi->dev, "msg queue is full\n");
-		status = -EBUSY;
-		goto err;
+	if (devdata->msg_queue_item_count >= MAX_MSG_QUEUE_ITEMS) {
+		mutex_unlock(&devdata->msg_queue_lock);
+		return -EBUSY;
 	}
+	mutex_unlock(&devdata->msg_queue_lock);
 
 	smsg = kzalloc(sizeof(*smsg), GFP_KERNEL | GFP_DMA);
 	if (!smsg) {
@@ -841,17 +876,13 @@ static ssize_t queue_tx_packet(struct syncboss_dev_data *devdata, const void *bu
 	}
 
 	dest = &smsg->tx.data.raw_data;
-	if (copy_buffer(dest, buf, count, from_user)) {
-		dev_err(&devdata->spi->dev, "copy_buffer failed!\n");
-		status = -EINVAL;
-		goto err;
-	}
+	memcpy(dest, buf, count);
 	smsg->transaction_bytes = sizeof(smsg->tx.header) + count;
 	smsg->tx.header.magic_num = SPI_DATA_MAGIC_NUM;
 
 	spi_xfer = &smsg->spi_xfer;
 	spi_xfer->tx_buf = &smsg->tx;
-	spi_xfer->rx_buf = devdata->rx_elem->buf;
+	spi_xfer->rx_buf = devdata->rx;
 	spi_xfer->len = devdata->active.transaction_length;
 	spi_xfer->bits_per_word = 8;
 	spi_xfer->speed_hz = devdata->active.spi_max_clk_rate;
@@ -862,12 +893,12 @@ static ssize_t queue_tx_packet(struct syncboss_dev_data *devdata, const void *bu
 
 	/* Enqueue the new message */
 	mutex_lock(&devdata->msg_queue_lock);
-	/* Check the count again, this time under the lock in case it changed. */
-	if (devdata->msg_queue_item_count > MAX_MSG_QUEUE_ITEMS) {
-		dev_warn(&devdata->spi->dev, "msg queue is now full\n");
-		status = -EBUSY;
+	/* The worker can fail while allocation drops the queue lock. */
+	if (devdata->stream_error) {
+		status = devdata->stream_error;
 		goto err_locked;
 	}
+	/* Only the worker could have removed entries during allocation. */
 	packet_type = ((struct syncboss_data *)dest)->type;
 	status = syncboss_snoop_write_locked(devdata, packet_type);
 	if (status)
@@ -979,7 +1010,7 @@ static bool recent_reset_event(struct syncboss_dev_data *devdata)
 
 static bool spi_nrf_sanity_check_trans(struct syncboss_dev_data *devdata)
 {
-	const struct syncboss_transaction *trans = (struct syncboss_transaction *)devdata->rx_elem->buf;
+	const struct syncboss_transaction *trans = devdata->rx;
 
 	if (trans->header.magic_num != SPI_DATA_MAGIC_NUM) {
 		/*
@@ -1006,12 +1037,9 @@ static bool spi_nrf_sanity_check_trans(struct syncboss_dev_data *devdata)
 	return true;
 }
 
-static int process_rx_data(struct syncboss_dev_data *devdata,
-			    u64 prev_transaction_start_time_ns,
-			    u64 prev_transaction_end_time_ns)
+static int process_rx_data(struct syncboss_dev_data *devdata)
 {
-	struct rx_history_elem *rx_elem = devdata->rx_elem;
-	const struct syncboss_transaction *trans = (struct syncboss_transaction *) rx_elem->buf;
+	const struct syncboss_transaction *trans = devdata->rx;
 	const struct syncboss_data *current_packet;
 	const uint8_t *trans_end;
 
@@ -1040,14 +1068,9 @@ static int process_rx_data(struct syncboss_dev_data *devdata,
 #if defined(CONFIG_DYNAMIC_DEBUG)
 	print_hex_dump_bytes("syncboss received: ",
 			     DUMP_PREFIX_OFFSET,
-			     rx_elem->buf,
+			     trans,
 			     devdata->active.transaction_length);
 #endif
-
-	rx_elem->rx_ctr = ++devdata->transaction_ctr;
-	rx_elem->transaction_start_time_ns = prev_transaction_start_time_ns;
-	rx_elem->transaction_end_time_ns = prev_transaction_end_time_ns;
-	rx_elem->transaction_length = devdata->active.transaction_length;
 
 	/*
 	 * Iterate over the packets and distribute them to either the
@@ -1062,6 +1085,7 @@ static int process_rx_data(struct syncboss_dev_data *devdata,
 		 * within the rx buffer and doesn't overflow
 		 */
 		if (current_packet->data_len > trans_end - current_packet->data) {
+			atomic_inc(&devdata->stats.num_packet_overflows);
 			dev_err_ratelimited(&devdata->spi->dev, "Data packet overflow");
 			break;
 		}
@@ -1187,6 +1211,11 @@ static int syncboss_spi_transfer_thread(void *ptr)
 	dev_info(&spi->dev, "  Min time between trans. : %ld us",
 		 min_time_between_transactions_ns / NSEC_PER_USEC);
 
+	/*
+	 * Keep BLSP12 exclusive through retries and the final sleep command.
+	 * Open and close can run in different tasks, so own the mutex here.
+	 */
+	spi_bus_lock(spi->controller);
 	while (!kthread_should_stop()) {
 		if (smsg == NULL) {
 			/*
@@ -1251,23 +1280,27 @@ static int syncboss_spi_transfer_thread(void *ptr)
 #endif
 
 		prev_transaction_start_time_ns = ktime_get_boottime_ns();
-		status = spi_sync(spi, &smsg->spi_msg);
+		status = spi_sync_locked(spi, &smsg->spi_msg);
 		prev_transaction_end_time_ns = ktime_get_boottime_ns();
 
 		if (status != 0) {
-			dev_err(&spi->dev, "spi_sync failed with error %d", status);
+			dev_err_ratelimited(&spi->dev, "spi_sync_locked failed with error %d",
+					    status);
 
 			if (status == -ETIMEDOUT) {
-				/* Retry if needed and keep going */
+				atomic_inc(&devdata->stats.num_spi_timeouts);
 				continue;
 			}
 
+			mutex_lock(&devdata->msg_queue_lock);
+			devdata->stream_error = status;
+			mutex_unlock(&devdata->msg_queue_lock);
+			miscfifo_set_error(&devdata->stream_fifo, status);
+			miscfifo_set_error(&devdata->control_fifo, status);
 			break;
 		}
 
-		status = process_rx_data(devdata,
-					 prev_transaction_start_time_ns,
-					 prev_transaction_end_time_ns);
+		status = process_rx_data(devdata);
 		if (status < 0) {
 			/* Retry the transaction */
 			continue;
@@ -1279,6 +1312,8 @@ static int syncboss_spi_transfer_thread(void *ptr)
 		smsg = NULL;
 	}
 
+	spi_bus_unlock(spi->controller);
+
 	if (smsg != devdata->default_smsg)
 		kfree(smsg);
 
@@ -1289,7 +1324,7 @@ static int syncboss_spi_transfer_thread(void *ptr)
 	return status;
 }
 
-static void push_prox_cal_and_enable_wake(struct syncboss_dev_data *devdata,
+static int push_prox_cal_and_enable_wake(struct syncboss_dev_data *devdata,
 					  bool enable)
 {
 	u8 message_buf[sizeof(struct syncboss_data) +
@@ -1300,16 +1335,17 @@ static void push_prox_cal_and_enable_wake(struct syncboss_dev_data *devdata,
 	struct prox_config_data *prox_cal =
 		(struct prox_config_data *)message->data;
 	size_t data_len = 0;
+	int ret;
 
-	if (!devdata->has_prox || !prox_cal_valid(devdata))
-		return;
+	if (!devdata->has_prox || (enable && !prox_cal_valid(devdata)))
+		return 0;
 
 	if (enable) {
 		/* The calibration packet must fit before we send its version. */
 		if (sizeof(struct transaction_header) + sizeof(message_buf) >
 		    devdata->active.transaction_length) {
 			dev_warn(&devdata->spi->dev, "Transaction too short for proximity calibration\n");
-			return;
+			return -EMSGSIZE;
 		}
 
 		/* Set prox config version */
@@ -1322,8 +1358,9 @@ static void push_prox_cal_and_enable_wake(struct syncboss_dev_data *devdata,
 		prox_cfg_version->config_version = devdata->prox_config_version;
 
 		data_len = sizeof(struct syncboss_data) + message->data_len;
-		if (queue_tx_packet(devdata, message, data_len, false) < 0)
-			goto queue_error;
+		ret = queue_tx_packet(devdata, message, data_len);
+		if (ret < 0)
+			return ret;
 
 		/* Set prox calibration */
 		message->type = SYNCBOSS_SET_DATA_MESSAGE_TYPE;
@@ -1336,8 +1373,9 @@ static void push_prox_cal_and_enable_wake(struct syncboss_dev_data *devdata,
 		prox_cal->prox_canc = (u16)devdata->prox_canc;
 
 		data_len = sizeof(struct syncboss_data) + message->data_len;
-		if (queue_tx_packet(devdata, message, data_len, false) < 0)
-			goto queue_error;
+		ret = queue_tx_packet(devdata, message, data_len);
+		if (ret < 0)
+			return ret;
 	}
 
 	/* Enable or disable prox */
@@ -1347,18 +1385,8 @@ static void push_prox_cal_and_enable_wake(struct syncboss_dev_data *devdata,
 	message->data_len = 0;
 
 	data_len = sizeof(struct syncboss_data) + message->data_len;
-	if (queue_tx_packet(devdata, message, data_len, false) >= 0)
-		return;
-
-queue_error:
-	dev_warn_ratelimited(&devdata->spi->dev, "Failed to queue proximity settings\n");
-}
-
-static bool is_mcu_awake(const struct syncboss_dev_data *devdata)
-{
-	if (devdata->gpio_wakeup)
-		return gpiod_get_value_cansleep(devdata->gpio_wakeup) == 1;
-	return true;
+	ret = queue_tx_packet(devdata, message, data_len);
+	return ret < 0 ? ret : 0;
 }
 
 static int wait_for_syncboss_wake_state(struct syncboss_dev_data *devdata,
@@ -1373,7 +1401,13 @@ static int wait_for_syncboss_wake_state(struct syncboss_dev_data *devdata,
 
 	dev_info(&devdata->spi->dev, "Waiting for syncboss to be %s", awakestr);
 	for (now = starttime; now < deadline; now = ktime_get_ms()) {
-		if (is_mcu_awake(devdata) == awake) {
+		int level = gpiod_get_value_cansleep(devdata->gpio_wakeup);
+
+		if (level < 0) {
+			*stat = -1;
+			return level;
+		}
+		if (level == awake) {
 			elapsed = ktime_get_ms() - starttime;
 			if (elapsed > SYNCBOSS_SLEEP_WAKE_TIMEOUT_MS) {
 				WARN(true, "SyncBoss %s took too long (after %lldms)",
@@ -1412,7 +1446,7 @@ static int create_default_smsg_locked(struct syncboss_dev_data *devdata)
 
 	spi_xfer = &default_smsg->spi_xfer;
 	spi_xfer->tx_buf = &default_smsg->tx;
-	spi_xfer->rx_buf = devdata->rx_elem->buf;
+	spi_xfer->rx_buf = devdata->rx;
 	spi_xfer->len = devdata->active.transaction_length;
 	spi_xfer->bits_per_word = 8;
 	spi_message_init(&default_smsg->spi_msg);
@@ -1442,7 +1476,7 @@ static void query_wake_reason(struct syncboss_dev_data *devdata)
 	message->data[0] = SYNCBOSS_WAKEUP_REASON_MESSAGE_TYPE;
 
 	data_len = sizeof(struct syncboss_data) + message->data_len;
-	queue_tx_packet(devdata, message, data_len, /* from_user */ false);
+	queue_tx_packet(devdata, message, data_len);
 }
 
 static int send_dummy_smsg(struct syncboss_dev_data *devdata)
@@ -1472,9 +1506,11 @@ static int send_dummy_smsg(struct syncboss_dev_data *devdata)
 static int wake_mcu_if_asleep(struct syncboss_dev_data *devdata)
 {
 	int status = 0;
-	bool mcu_awake = is_mcu_awake(devdata);
+	int mcu_awake = gpiod_get_value_cansleep(devdata->gpio_wakeup);
 
-	if (mcu_awake)
+	if (mcu_awake < 0)
+		return mcu_awake;
+	if (mcu_awake && !devdata->force_reset_on_open)
 		return 0;
 
 	/*
@@ -1507,12 +1543,36 @@ static int wake_mcu_if_asleep(struct syncboss_dev_data *devdata)
 			 "Force-resetting MCU (mcu awake: %d, force on open: %d)",
 			 !!mcu_awake,
 			 !!devdata->force_reset_on_open);
-		syncboss_pin_reset(devdata);
+		status = syncboss_pin_reset(devdata);
+		if (status)
+			return status;
 
 		status = wait_for_syncboss_wake_state(devdata, true);
 	}
 
 	return status;
+}
+
+/* The two consumers share L28. Keep a failed disable vote for retry. */
+static int disable_stream_power(struct syncboss_dev_data *devdata)
+{
+	int ret = 0, status;
+
+	if (devdata->imu_enabled) {
+		ret = regulator_disable(devdata->imu_core);
+		if (!ret)
+			devdata->imu_enabled = false;
+	}
+	if (devdata->mag_enabled) {
+		status = regulator_disable(devdata->mag_core);
+		if (!status)
+			devdata->mag_enabled = false;
+		else if (!ret)
+			ret = status;
+	}
+	if (ret)
+		dev_err(&devdata->spi->dev, "Failed to disable stream power: %d\n", ret);
+	return ret;
 }
 
 static int start_streaming_locked(struct syncboss_dev_data *devdata)
@@ -1531,69 +1591,30 @@ static int start_streaming_locked(struct syncboss_dev_data *devdata)
 	}
 	devdata->active = devdata->next_stream_settings;
 
-	if (devdata->hall_sensor) {
-		status = regulator_enable(devdata->hall_sensor);
-		if (status < 0) {
-			dev_err(&devdata->spi->dev,
-					"Failed to enable hall sensor power: %d",
-					status);
-			goto error;
-		}
-	}
-
-	if (devdata->mcu_core) {
-		status = regulator_enable(devdata->mcu_core);
-		if (status < 0) {
-			dev_err(&devdata->spi->dev,
-					"Failed to enable MCU power: %d",
-					status);
-			goto error;
-		}
-	}
-
-	if (devdata->imu_core) {
+	if (!devdata->imu_enabled) {
 		status = regulator_enable(devdata->imu_core);
-		if (status < 0) {
-			dev_err(&devdata->spi->dev,
-					"Failed to enable IMU power: %d",
-					status);
-			goto error;
-		}
+		if (status)
+			goto disable_power;
+		devdata->imu_enabled = true;
 	}
-
-	if (devdata->mag_core) {
+	if (!devdata->mag_enabled) {
 		status = regulator_enable(devdata->mag_core);
-		if (status < 0) {
-			dev_err(&devdata->spi->dev,
-					"Failed to enable mag power: %d",
-					status);
-			goto disable_imu;
-		}
-	}
-
-	if (devdata->rf_amp) {
-		status = regulator_enable(devdata->rf_amp);
-		if (status < 0) {
-			dev_err(&devdata->spi->dev,
-					"Failed to enable rf amp power: %d",
-					status);
-			goto disable_mag;
-		}
+		if (status)
+			goto disable_power;
+		devdata->mag_enabled = true;
 	}
 
 	status = wake_mcu_if_asleep(devdata);
 	if (status)
-		goto disable_mag;
+		goto disable_power;
 
 	status = create_default_smsg_locked(devdata);
 	if (status)
-		goto disable_mag;
+		goto disable_power;
 
 	devdata->force_reset_on_open = false;
 
 	dev_info(&devdata->spi->dev, "Starting stream");
-
-	devdata->transaction_ctr = 0;
 
 	/*
 	 * The worker thread should not be running yet, so the worker
@@ -1615,10 +1636,24 @@ static int start_streaming_locked(struct syncboss_dev_data *devdata)
 		cpumask_pr_args(&devdata->cpu_affinity));
 	kthread_bind_mask(devdata->worker, &devdata->cpu_affinity);
 
+	/* A failed session retains its records until a new one starts. */
+	if (devdata->stream_error) {
+		miscfifo_clear(&devdata->stream_fifo);
+		miscfifo_clear(&devdata->control_fifo);
+	}
+	miscfifo_set_error(&devdata->stream_fifo, 0);
+	miscfifo_set_error(&devdata->control_fifo, 0);
+	mutex_lock(&devdata->msg_queue_lock);
+	devdata->stream_error = 0;
+	mutex_unlock(&devdata->msg_queue_lock);
 	WRITE_ONCE(devdata->is_streaming, true);
 	wake_up_process(devdata->worker);
 
-	push_prox_cal_and_enable_wake(devdata, devdata->powerstate_client_count > 0);
+	status = push_prox_cal_and_enable_wake(devdata, devdata->powerstate_client_count > 0);
+	if (status) {
+		stop_streaming_locked(devdata);
+		return status;
+	}
 
 	/* Ask for the wake reason so powerstate0 has something to report */
 	if (devdata->has_wake_reasons)
@@ -1628,17 +1663,14 @@ static int start_streaming_locked(struct syncboss_dev_data *devdata)
 
 error_after_prepare_msg:
 	destroy_default_smsg_locked(devdata);
-disable_mag:
-	regulator_disable(devdata->mag_core);
-disable_imu:
-	regulator_disable(devdata->imu_core);
-error:
+disable_power:
+	disable_stream_power(devdata);
 	return status;
 }
 
-static void shutdown_syncboss_mcu_locked(struct syncboss_dev_data *devdata)
+static int shutdown_syncboss_mcu_locked(struct syncboss_dev_data *devdata)
 {
-	int is_asleep = 0;
+	int ret;
 	struct syncboss_data message = {
 		.type = SYNCBOSS_SHUTDOWN_MESSAGE_TYPE,
 		.sequence_id = 0,
@@ -1651,21 +1683,14 @@ static void shutdown_syncboss_mcu_locked(struct syncboss_dev_data *devdata)
 	dev_info(&devdata->spi->dev, "Telling SyncBoss to go to sleep");
 
 	/* Send command to put the MCU to sleep */
-	queue_tx_packet(devdata, &message, sizeof(message), /* from_user */ false);
-
-	/*
-	 * Wait for shutdown.  The gpio_wakeup line will go low when things are
-	 * fully shut down
-	 */
-	is_asleep = (wait_for_syncboss_wake_state(devdata,
-						  /*awake*/false) == 0);
-
-	if (!is_asleep) {
-		dev_err(&devdata->spi->dev,
-			"SyncBoss failed to sleep within %dms. Forcing reset on next open.",
-			SYNCBOSS_SLEEP_WAKE_TIMEOUT_WITH_GRACE_MS);
+	ret = queue_tx_packet(devdata, &message, sizeof(message));
+	if (ret >= 0)
+		ret = wait_for_syncboss_wake_state(devdata, false);
+	if (ret) {
+		dev_err(&devdata->spi->dev, "MCU shutdown failed (%d), reset on restart\n", ret);
 		devdata->force_reset_on_open = true;
 	}
+	return ret;
 }
 
 static void syncboss_on_camera_release(struct syncboss_dev_data *devdata)
@@ -1678,21 +1703,21 @@ static void syncboss_on_camera_release(struct syncboss_dev_data *devdata)
 #endif
 }
 
-static void stop_streaming_locked(struct syncboss_dev_data *devdata)
+static int stop_streaming_locked(struct syncboss_dev_data *devdata)
 {
-	int status;
+	int status, ret;
 	struct syncboss_msg *smsg, *temp_smsg;
 
 	if (!devdata->is_streaming) {
 		dev_warn(&devdata->spi->dev, "streaming already stopped");
-		return;
+		return 0;
 	}
 
 	dev_info(&devdata->spi->dev, "Stopping stream");
 	WRITE_ONCE(devdata->is_streaming, false);
 
 	/* Tell syncboss to go to sleep */
-	shutdown_syncboss_mcu_locked(devdata);
+	status = shutdown_syncboss_mcu_locked(devdata);
 
 	if (devdata->cameras_enabled) {
 		dev_warn(&devdata->spi->dev,
@@ -1702,6 +1727,14 @@ static void stop_streaming_locked(struct syncboss_dev_data *devdata)
 
 	kthread_stop(devdata->worker);
 	devdata->worker = NULL;
+	/* The transfer can fail after the shutdown command was queued. */
+	mutex_lock(&devdata->msg_queue_lock);
+	if (devdata->stream_error) {
+		devdata->force_reset_on_open = true;
+		if (!status)
+			status = devdata->stream_error;
+	}
+	mutex_unlock(&devdata->msg_queue_lock);
 	/*
 	 * Now that device comm is totally down, signal the SYSTEM_DOWN
 	 * event
@@ -1722,71 +1755,30 @@ static void stop_streaming_locked(struct syncboss_dev_data *devdata)
 	destroy_default_smsg_locked(devdata);
 
 	/*
-	 * Clear any unread fifo events that userspace has not yet read, so these
-	 * don't get confused for messages from the new streaming session once
-	 * streaming is resumed.
+	 * Keep failed-session records readable until the next start. Normal
+	 * stops discard unread records so they cannot outlive their session.
 	 */
-	miscfifo_clear(&devdata->stream_fifo);
-	miscfifo_clear(&devdata->control_fifo);
-
-	if (devdata->rf_amp) {
-		status = regulator_disable(devdata->rf_amp);
-		if (status < 0) {
-			dev_warn(&devdata->spi->dev,
-					"Failed to disable rf amp power: %d",
-					status);
-		}
+	if (!devdata->stream_error) {
+		miscfifo_clear(&devdata->stream_fifo);
+		miscfifo_clear(&devdata->control_fifo);
 	}
 
-	if (devdata->mcu_core) {
-		status = regulator_disable(devdata->mcu_core);
-		if (status < 0) {
-			dev_warn(&devdata->spi->dev,
-					"Failed to disable MCU power: %d",
-					status);
-		}
-	}
-
-	if (devdata->imu_core) {
-		status = regulator_disable(devdata->imu_core);
-		if (status < 0) {
-			dev_warn(&devdata->spi->dev,
-					"Failed to disable IMU power: %d",
-					status);
-		}
-	}
-
-	if (devdata->mag_core) {
-		status = regulator_disable(devdata->mag_core);
-		if (status < 0) {
-			dev_warn(&devdata->spi->dev,
-					"Failed to disable mag power: %d",
-					status);
-		}
-	}
-
-	if (devdata->hall_sensor) {
-		status = regulator_disable(devdata->hall_sensor);
-		if (status < 0) {
-			dev_warn(&devdata->spi->dev,
-					"Failed to disable hall sensor power: %d",
-					status);
-		}
-	}
+	ret = disable_stream_power(devdata);
+	return status ?: ret;
 }
 
-static void update_powerstate_locked(struct syncboss_dev_data *devdata)
+static int update_powerstate_locked(struct syncboss_dev_data *devdata)
 {
+	int ret;
+
 	lockdep_assert_held(&devdata->state_mutex);
 
-	if (devdata->is_streaming) {
-		push_prox_cal_and_enable_wake(devdata, devdata->powerstate_client_count > 0);
-		return;
-	}
+	if (devdata->is_streaming)
+		return push_prox_cal_and_enable_wake(devdata, devdata->powerstate_client_count > 0);
 
 	/* The first real stream will apply the request once the HAL sets a length. */
 	if (!devdata->next_stream_settings.transaction_length)
-		return;
+		return 0;
 
 	/*
 	 * A temporary stream applies the current reader count at startup.
@@ -1795,11 +1787,13 @@ static void update_powerstate_locked(struct syncboss_dev_data *devdata)
 	scoped_guard(mutex, &devdata->powerstate_lock)
 		devdata->silence_all_powerstate_events = true;
 
-	if (!start_streaming_locked(devdata))
-		stop_streaming_locked(devdata);
+	ret = start_streaming_locked(devdata);
+	if (!ret)
+		ret = stop_streaming_locked(devdata);
 
 	scoped_guard(mutex, &devdata->powerstate_lock)
 		devdata->silence_all_powerstate_events = false;
+	return ret;
 }
 
 static irqreturn_t isr_primary_wakeup(int irq, void *p)
@@ -1844,10 +1838,6 @@ static irqreturn_t timesync_irq_handler(int irq, void *p)
 	return IRQ_HANDLED;
 }
 
-#ifdef CONFIG_PM
-static void do_syncboss_resume_work(struct work_struct *work);
-#endif
-
 static int init_syncboss_dev_data(struct syncboss_dev_data *devdata,
 				   struct spi_device *spi)
 {
@@ -1861,7 +1851,6 @@ static int init_syncboss_dev_data(struct syncboss_dev_data *devdata,
 	devdata->next_stream_settings.min_time_between_transactions_ns =
 		SYNCBOSS_DEFAULT_MIN_TIME_BETWEEN_TRANSACTIONS_NS;
 	devdata->next_stream_settings.spi_max_clk_rate = SYNCBOSS_DEFAULT_SPI_MAX_CLK_RATE;
-	devdata->transaction_ctr = 0;
 	devdata->next_stream_settings.poll_prio = SYNCBOSS_DEFAULT_POLL_PRIO;
 
 	devdata->prox_canc = INVALID_PROX_CAL_VALUE;
@@ -1873,12 +1862,6 @@ static int init_syncboss_dev_data(struct syncboss_dev_data *devdata,
 	cpumask_setall(&devdata->cpu_affinity);
 	dev_info(&devdata->spi->dev, "Initial SPI thread cpu affinity: %*pb\n",
 		cpumask_pr_args(&devdata->cpu_affinity));
-
-#ifdef CONFIG_PM
-	INIT_WORK(&devdata->resume_work, do_syncboss_resume_work);
-#endif
-	init_completion(&devdata->pm_resume_completion);
-	complete_all(&devdata->pm_resume_completion);
 
 	devdata->gpio_reset = devm_gpiod_get(&spi->dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(devdata->gpio_reset))
@@ -1903,10 +1886,6 @@ static int init_syncboss_dev_data(struct syncboss_dev_data *devdata,
 	devdata->mag_core = devm_regulator_get(&spi->dev, "oculus,mag-core");
 	if (IS_ERR(devdata->mag_core))
 		return PTR_ERR(devdata->mag_core);
-
-	devdata->syncboss_pm_workqueue = create_singlethread_workqueue("syncboss_pm_workqueue");
-	if (!devdata->syncboss_pm_workqueue)
-		return -ENOMEM;
 
 	devdata->has_prox = of_property_read_bool(node, "oculus,syncboss-has-prox");
 	devdata->has_no_prox_cal = of_property_read_bool(node, "oculus,syncboss-has-no-prox-cal");
@@ -1944,11 +1923,10 @@ static int syncboss_probe(struct spi_device *spi)
 	if (status < 0)
 		goto error;
 
-	devdata->rx_elem = devm_kzalloc(dev, sizeof(*devdata->rx_elem),
-					GFP_KERNEL | GFP_DMA);
-	if (!devdata->rx_elem) {
+	devdata->rx = devm_kzalloc(dev, sizeof(*devdata->rx), GFP_KERNEL | GFP_DMA);
+	if (!devdata->rx) {
 		status = -ENOMEM;
-		goto error_after_devdata_init;
+		goto error;
 	}
 
 	mutex_init(&devdata->msg_queue_lock);
@@ -1965,10 +1943,10 @@ static int syncboss_probe(struct spi_device *spi)
 	if (status < 0) {
 		dev_err(dev, "%s failed to register misc device, error %d",
 			__func__, status);
-		goto error_after_devdata_init;
+		goto error;
 	}
 
-	devdata->stream_fifo.config.kfifo_size = SYNCBOSS_MISCFIFO_SIZE;
+	devdata->stream_fifo.config.kfifo_size = SYNCBOSS_STREAM_MISCFIFO_SIZE;
 	devdata->stream_fifo.config.filter_fn = should_send_stream_packet;
 	status = devm_miscfifo_register(dev, &devdata->stream_fifo);
 	if (status < 0) {
@@ -2112,8 +2090,6 @@ error_after_stream_register:
 	misc_deregister(&devdata->misc_stream);
 error_after_misc_register:
 	misc_deregister(&devdata->misc);
-error_after_devdata_init:
-	destroy_workqueue(devdata->syncboss_pm_workqueue);
 error:
 	return status;
 }
@@ -2124,10 +2100,10 @@ static void syncboss_remove(struct spi_device *spi)
 
 	devdata = (struct syncboss_dev_data *)dev_get_drvdata(&spi->dev);
 
+	if (devdata->wake_armed && disable_irq_wake(devdata->wakeup_irq))
+		dev_err(&spi->dev, "Failed to disarm wake IRQ on removal\n");
+	disable_stream_power(devdata);
 	device_init_wakeup(&spi->dev, false);
-	flush_workqueue(devdata->syncboss_pm_workqueue);
-	destroy_workqueue(devdata->syncboss_pm_workqueue);
-
 	syncboss_deinit_sysfs_attrs(devdata);
 
 	misc_deregister(&devdata->misc_stream);
@@ -2156,27 +2132,58 @@ static ssize_t syncboss_write(struct file *filp, const char __user *buf,
 	struct syncboss_dev_data *devdata =
 		container_of(filp->private_data, struct syncboss_dev_data,
 			     misc);
+	u8 data[MAX_TRANSACTION_DATA_LENGTH];
+	int ret;
 
-	return queue_tx_packet(devdata, buf, count, /* from_user */ true);
+	if (!count || count > sizeof(data))
+		return -EINVAL;
+
+	/* Fault in user data before taking either stream or queue locks. */
+	if (copy_from_user(data, buf, count))
+		return -EFAULT;
+
+	ret = mutex_lock_interruptible(&devdata->state_mutex);
+	if (ret)
+		return ret;
+
+	/* A command fd can survive a stream stop and failed restart. */
+	if (!devdata->is_streaming)
+		ret = -EIO;
+	else
+		ret = queue_tx_packet(devdata, data, count);
+	mutex_unlock(&devdata->state_mutex);
+
+	return ret;
 }
 
 #ifdef CONFIG_PM
-static int syncboss_suspend(struct device *dev)
+static int syncboss_restart_locked(struct syncboss_dev_data *devdata)
 {
-	struct syncboss_dev_data *devdata =
-		(struct syncboss_dev_data *)dev_get_drvdata(dev);
+	struct device *dev = &devdata->spi->dev;
+	int ret = 0, status;
 
-	if (!completion_done(&devdata->pm_resume_completion)) {
-		int ret;
+	if (devdata->wake_armed) {
+		ret = disable_irq_wake(devdata->wakeup_irq);
+		if (!ret)
+			devdata->wake_armed = false;
+		else
+			dev_err(dev, "Failed to disarm wake IRQ: %d\n", ret);
+	}
 
-		dev_warn(dev, "Trying to suspend before previous syncboss resume has completed. Waiting for that to finish.\n");
-		ret = wait_for_completion_timeout(&devdata->pm_resume_completion,
-			msecs_to_jiffies(SYNCBOSS_SLEEP_WAKE_TIMEOUT_MS));
-		if (ret <= 0) {
-			dev_err(dev, "Aborting suspend due unexpectedly-long in-progress resume.\n");
-			return -EBUSY;
+	if (devdata->streaming_client_count && !devdata->is_streaming) {
+		status = start_streaming_locked(devdata);
+		if (status) {
+			dev_err(dev, "Failed to restart stream: %d\n", status);
+			return status;
 		}
 	}
+	return ret;
+}
+
+static int syncboss_suspend(struct device *dev)
+{
+	struct syncboss_dev_data *devdata = dev_get_drvdata(dev);
+	int ret = 0;
 
 	if (!mutex_trylock(&devdata->state_mutex)) {
 		dev_info(dev, "Aborting suspend due to in-progress syncboss state change.\n");
@@ -2184,17 +2191,20 @@ static int syncboss_suspend(struct device *dev)
 	}
 
 	/* Fail before stopping the stream if the wake line cannot be armed. */
+	if (devdata->wake_armed) {
+		ret = disable_irq_wake(devdata->wakeup_irq);
+		if (ret)
+			goto out;
+		devdata->wake_armed = false;
+	}
 	if (device_may_wakeup(dev)) {
-		int ret = enable_irq_wake(devdata->wakeup_irq);
-
-		if (ret) {
-			mutex_unlock(&devdata->state_mutex);
-			return ret;
-		}
+		ret = enable_irq_wake(devdata->wakeup_irq);
+		if (ret)
+			goto out;
 		devdata->wake_armed = true;
 	}
 
-	if (devdata->streaming_client_count > 0) {
+	if (devdata->is_streaming) {
 		dev_info(dev, "Stopping streaming for suspend");
 
 		/* A still-covered sensor reports ON again when streaming resumes. */
@@ -2204,46 +2214,26 @@ static int syncboss_suspend(struct device *dev)
 				devdata->eat_prox_on_events = true;
 		}
 
-		stop_streaming_locked(devdata);
+		ret = stop_streaming_locked(devdata);
+		if (ret) {
+			scoped_guard(mutex, &devdata->powerstate_lock)
+				devdata->eat_prox_on_events = false;
+			/* PM does not resume the device that failed suspend. */
+			syncboss_restart_locked(devdata);
+		}
 	}
+out:
 	mutex_unlock(&devdata->state_mutex);
-
-	return 0;
-}
-
-static void do_syncboss_resume_work(struct work_struct *work)
-{
-	struct syncboss_dev_data *devdata =
-		container_of(work, struct syncboss_dev_data, resume_work);
-	struct device *dev = &devdata->spi->dev;
-	int status;
-
-	mutex_lock(&devdata->state_mutex);
-	if (devdata->streaming_client_count > 0) {
-		dev_info(dev, "Resuming streaming after suspend");
-		status = start_streaming_locked(devdata);
-		if (status)
-			dev_err(dev, "%s: failed to resume streaming (%d)", __func__, status);
-	}
-
-	mutex_unlock(&devdata->state_mutex);
-
-	complete_all(&devdata->pm_resume_completion);
+	return ret;
 }
 
 static int syncboss_resume(struct device *dev)
 {
 	struct syncboss_dev_data *devdata = dev_get_drvdata(dev);
 
-	if (devdata->wake_armed) {
-		disable_irq_wake(devdata->wakeup_irq);
-		devdata->wake_armed = false;
-	}
-
-	reinit_completion(&devdata->pm_resume_completion);
-	queue_work(devdata->syncboss_pm_workqueue, &devdata->resume_work);
-
-	return 0;
+	/* Finish before thawing clients that still hold stream handles. */
+	guard(mutex)(&devdata->state_mutex);
+	return syncboss_restart_locked(devdata);
 }
 
 #else

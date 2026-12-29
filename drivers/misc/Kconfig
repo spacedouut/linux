@@ -678,16 +678,26 @@ config SYNCBOSS_CAMERA_CONTROL
 	  the device tree, also expose the sensors as V4L2 subdevices.
 	  SyncBoss firmware controls synchronized start and stop.
 
-config MONTEREY_ASHMEM
-	tristate "Quest 1 ashmem tracking regions (EXPERIMENTAL)"
-	depends on ARM64 && !COMPAT && TMPFS && ANDROID_BINDER_IPC && SYNCBOSS && m
+config MONTEREY_SOC_COMPAT
+	bool
+
+config MONTEREY_IPD
+	select MONTEREY_SOC_COMPAT
+	tristate "Oculus Quest lens separation slider compatibility"
+	depends on ARCH_QCOM && OF && IIO && SYSFS
 	help
-	  Provide non-executable /dev/ashmem shared regions for isolated
-	  tests of the Quest 1 Android 10 tracking stack. Only the LP64
-	  region name, size, protection mask and in-bounds mappings are
-	  implemented. There is no pinning, purging or read/seek support.
-	  Leave this off on SteamOS. The mere presence of /dev/ashmem
-	  may select a tracking stack that also needs the legacy camera
-	  and ADSP RPC interfaces.
+	  Expose the Monterey potentiometer at the legacy VADC sysfs path
+	  used by the Quest SteamVR driver. The PM8998 IIO driver performs
+	  the conversion and userspace applies the factory calibration.
+	  Say N if only the standard IIO voltage interface is needed.
+
+config MONTEREY_ASHMEM
+	tristate "Quest 1 ashmem tracking regions"
+	depends on ARM64 && TMPFS && ANDROID_BINDER_IPC && SYNCBOSS && m
+	help
+	  Provide non-executable /dev/ashmem shared regions for the Quest 1
+	  Android 10 tracking stack. Supports name, size, protection, mapping
+	  and pin/purge operations. Read and seek are unsupported. Load with
+	  the matching legacy camera and ADSP RPC interfaces.
 
 endmenu

@@ -23,10 +23,10 @@ static ssize_t reset_store(struct device *dev, struct device_attribute *attr,
 				status);
 			return status;
 		}
-		syncboss_pin_reset(devdata);
+		status = syncboss_pin_reset(devdata);
 		mutex_unlock(&devdata->state_mutex);
-
-		status = count;
+		if (!status)
+			status = count;
 	} else {
 		dev_err(dev, "Invalid argument: \"%s\".	 Must be 1", buf);
 		status = -EINVAL;
@@ -350,13 +350,17 @@ static ssize_t stats_show(struct device *dev,
 		"\n"
 		"last_awake_dur_ms:        : %d\n"
 		"last_asleep_dur_ms:       : %d\n"
+		"num_spi_timeouts          : %u\n"
+		"num_packet_overflows      : %u\n"
 		"",
 		atomic_read(&devdata->stats.num_bad_magic_numbers),
 		atomic_read(&devdata->stats.num_bad_checksums),
 		atomic_read(&devdata->stats.num_rejected_transactions),
 
 		devdata->stats.last_awake_dur_ms,
-		devdata->stats.last_asleep_dur_ms
+		devdata->stats.last_asleep_dur_ms,
+		atomic_read(&devdata->stats.num_spi_timeouts),
+		atomic_read(&devdata->stats.num_packet_overflows)
 	);
 
 	mutex_unlock(&devdata->state_mutex);
@@ -382,6 +386,8 @@ static ssize_t stats_store(struct device *dev,
 	atomic_set(&devdata->stats.num_bad_magic_numbers, 0);
 	atomic_set(&devdata->stats.num_bad_checksums, 0);
 	atomic_set(&devdata->stats.num_rejected_transactions, 0);
+	atomic_set(&devdata->stats.num_spi_timeouts, 0);
+	atomic_set(&devdata->stats.num_packet_overflows, 0);
 	devdata->stats.last_awake_dur_ms = 0;
 	devdata->stats.last_asleep_dur_ms = 0;
 	mutex_unlock(&devdata->state_mutex);

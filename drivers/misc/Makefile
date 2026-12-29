@@ -75,4 +75,6 @@ obj-y				+= keba/
 obj-y				+= amd-sbi/
 obj-$(CONFIG_MISC_RP1)		+= rp1/
 obj-$(CONFIG_SYNCBOSS)		+= syncboss/
+obj-$(CONFIG_MONTEREY_SOC_COMPAT)	+= monterey-soc.o
+obj-$(CONFIG_MONTEREY_IPD)	+= monterey-ipd.o
 obj-$(CONFIG_MONTEREY_ASHMEM)	+= monterey-ashmem.o
