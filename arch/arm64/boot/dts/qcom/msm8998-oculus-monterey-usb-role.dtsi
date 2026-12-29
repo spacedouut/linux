@@ -2,7 +2,7 @@
 
 /*
  * Use the QSCRATCH role callbacks of the single-node DWC3 binding.
- * Include instead of monterey-usb3.dtsi in role-switch test builds.
+ * The connector remains a sink until a VBUS owner is available.
  */
 /delete-node/ &usb3;
 

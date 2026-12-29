@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-/* Opt in only after saving any previous bootloader crash log. */
+/* Use the bootloader reservation with the Quest 4.4 pstore layout. */
 / {
 	reserved-memory {
 		/delete-node/ memory@9d300000;

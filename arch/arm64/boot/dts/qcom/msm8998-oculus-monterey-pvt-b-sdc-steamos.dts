@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include "msm8998-oculus-monterey-pvt-b-sdc-ufs.dts"
+#include "msm8998-oculus-monterey-ramoops.dtsi"
+#include "msm8998-oculus-monterey-usb-role.dtsi"
 #include "msm8998-oculus-monterey-display.dtsi"
 #include "msm8998-oculus-monterey-audio.dtsi"
 #include "msm8998-oculus-monterey-cooling.dtsi"
