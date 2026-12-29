@@ -251,6 +251,8 @@ int a540_gpmu_set_rate(struct msm_gpu *gpu, unsigned long rate)
 		dev_err_ratelimited(dev, "GPMU pre-change failed: %d\n", pre);
 		/* Never leave a higher clock waiting for firmware to recover. */
 		ret = dev_pm_opp_set_rate(dev, low);
+		if (!ret && clk_get_rate(gpu->core_clk) != low)
+			dev_err_ratelimited(dev, "GPMU fallback clock did not reach low rate\n");
 		return ret ?: pre;
 	}
 
