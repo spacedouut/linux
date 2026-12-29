@@ -21,13 +21,18 @@ extern int qcom_scm_camera_update_camnoc_qos(uint32_t use_case_id,
 		uint32_t qos_cnt, struct qcom_scm_camera_qos *scm_buf);
 extern bool qcom_scm_dcvs_ca_available(void);
 extern bool qcom_scm_dcvs_core_available(void);
+extern bool qcom_scm_dcvs_v2_available(void);
 extern int qcom_scm_dcvs_reset(void);
 extern int qcom_scm_dcvs_init_v2(phys_addr_t addr, size_t size,
 			int *version);
+extern int qcom_scm_dcvs_init_v2_table(const u32 *table, size_t count,
+			int *version, bool *attempted);
 extern int qcom_scm_dcvs_update(int level, s64 total_time,
 			s64 busy_time);
 extern int qcom_scm_dcvs_update_v2(int level, s64 total_time,
 			s64 busy_time);
+extern int qcom_scm_dcvs_update_v2_delta(int level, s64 total_time,
+			s64 busy_time, s32 *delta);
 extern int qcom_scm_dcvs_update_ca_v2(int level, s64 total_time,
 			s64 busy_time, int context_count);
 extern int qcom_scm_dcvs_init_ca_v2(phys_addr_t addr, size_t size);
@@ -71,6 +76,11 @@ static inline bool qcom_scm_dcvs_core_available(void)
 	return false;
 }
 
+static inline bool qcom_scm_dcvs_v2_available(void)
+{
+	return false;
+}
+
 static inline int qcom_scm_dcvs_reset(void)
 {
 	return -EPERM;
@@ -82,6 +92,14 @@ static inline int qcom_scm_dcvs_init_v2(phys_addr_t addr, size_t size,
 	return -EPERM;
 }
 
+static inline int qcom_scm_dcvs_init_v2_table(const u32 *table, size_t count,
+			int *version, bool *attempted)
+{
+	if (attempted)
+		*attempted = false;
+	return -EPERM;
+}
+
 static inline int qcom_scm_dcvs_update(int level, s64 total_time,
 			s64 busy_time)
 {
@@ -90,6 +108,12 @@ static inline int qcom_scm_dcvs_update(int level, s64 total_time,
 
 static inline int qcom_scm_dcvs_update_v2(int level, s64 total_time,
 			s64 busy_time)
+{
+	return -EPERM;
+}
+
+static inline int qcom_scm_dcvs_update_v2_delta(int level, s64 total_time,
+			s64 busy_time, s32 *delta)
 {
 	return -EPERM;
 }
