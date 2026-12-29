@@ -65,13 +65,25 @@ config TYPEC_ANX7411
 	  module will be called anx7411.ko.
 
 config TYPEC_QCOM_PMI8998
-	tristate "Qualcomm PMI8998 Type-C orientation detection"
+	tristate "Qualcomm PMI8998 Type-C sink and role detection"
 	depends on MFD_SPMI_PMIC
+	select USB_ROLE_SWITCH
 	help
-	  Read CC orientation from the PMI8998 USBIN block and route
-	  SuperSpeed lanes on firmware-configured sink ports. This does
-	  not change the charger configuration or negotiate roles.
+	  Read CC status from the PMI8998 USBIN block, report sink current
+	  capability and orientation, and optionally hand the USB data role
+	  to a standard USB role switch on the connector. This driver is
+	  sink-only and does not control VBUS or charger policy.
 	  Select this for PMI8998 boards with a reversible USB connector.
+
+config TYPEC_PMI8998_OTG
+	bool "Experimental owner-controlled Quest 1 Type-C host handoff"
+	depends on QCOM_SPMI_RRADC=y
+	depends on TYPEC_QCOM_PMI8998=y && TYPEC_MONTEREY_SOURCE
+	depends on USB_DWC3_DUAL_ROLE && !TYPEC_PMI8998_LEGACY
+	help
+	  Accept an explicit source grant for a debounced Rd attachment.
+	  The power owner must provide independent isolation and VBUS
+	  measurement. No automatic grant or CC policy change.
 
 config TYPEC_RT1719
 	tristate "Richtek RT1719 Sink Only Type-C controller driver"
@@ -119,13 +131,23 @@ config TYPEC_WUSB3801
 	  If you choose to build this driver as a dynamically linked module, the
 	  module will be called wusb3801.ko.
 
+config TYPEC_PMI8998_LEGACY
+	bool "Experimental PMI8998 SMB2 legacy cable detection"
+	depends on TYPEC_QCOM_PMI8998=y && TYPEC_PMI8998_SINK_PHY && POWER_SUPPLY=y
+	help
+	  Provide the deferred boot and post-PD Type-C detection sequence
+	  for an exclusive in-kernel power owner. This interrupts VBUS and
+	  requires independent isolation. No automatic start. Leave off on
+	  firmware-managed ports.
+
 config TYPEC_PMI8998_SINK_PHY
-	bool "Experimental Qualcomm PMI8998 PD sink transport"
+	bool "Experimental Qualcomm PMI8998 PD transport"
 	depends on TYPEC=y && MFD_SPMI_PMIC=y && REGULATOR
 	help
-	  Build a sink-only PMI8998 PD transport. It starts only through
+	  Build the PMI8998 PD transport. It starts only through
 	  an explicit call from an owner with a validated handoff. It has
-	  no automatic probe, source support or charger programming.
+	  no automatic probe or charger programming. The OTG owner may
+	  also use it for a fixed 5 V offer on VS1.
 	  Leave disabled for firmware-managed ports.
 
 source "drivers/usb/typec/mux/Kconfig"

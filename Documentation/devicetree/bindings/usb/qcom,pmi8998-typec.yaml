@@ -11,7 +11,7 @@ maintainers:
 
 description:
   The PMI8998 USBIN peripheral reports CC attachment and orientation on
-  firmware-configured sink ports. The charger retains power policy control.
+  sink and dual-role ports. The charger retains power policy control.
 
 properties:
   compatible:
@@ -21,8 +21,10 @@ properties:
     maxItems: 1
 
   interrupts:
+    minItems: 1
     items:
       - description: USBIN Type-C change
+      - description: USBIN source change for owner-controlled APSD detection
 
   connector:
     type: object
@@ -30,10 +32,21 @@ properties:
     properties:
       compatible:
         const: usb-c-connector
-      data-role:
-        const: device
-      power-role:
-        const: sink
+    oneOf:
+      - properties:
+          data-role:
+            const: device
+          power-role:
+            const: sink
+      - properties:
+          data-role:
+            const: dual
+          power-role:
+            const: dual
+          try-power-role:
+            const: sink
+        required:
+          - try-power-role
     required:
       - data-role
       - power-role

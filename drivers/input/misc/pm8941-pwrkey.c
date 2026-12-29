@@ -163,14 +163,14 @@ static irqreturn_t pm8941_pwrkey_irq(int irq, void *_data)
 		}
 	}
 
-	err = regmap_read(pwrkey->regmap, pwrkey->baseaddr + PON_RT_STS, &sts);
-	if (err)
-		return IRQ_HANDLED;
-
-	/* Catch presses during device suspend, before the IRQ core takes over. */
+	/* The wake IRQ is valid even if reading the key state fails. */
 	if (pwrkey->monterey_pon && device_may_wakeup(pwrkey->dev) &&
 	    pm_suspend_in_progress())
 		pm_wakeup_hard_event(pwrkey->dev);
+
+	err = regmap_read(pwrkey->regmap, pwrkey->baseaddr + PON_RT_STS, &sts);
+	if (err)
+		return IRQ_HANDLED;
 
 	sts &= pwrkey->data->status_bit;
 

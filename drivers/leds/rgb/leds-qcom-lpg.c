@@ -91,7 +91,8 @@ struct lpg_data;
  * @lut_mask:	mask in LUT to start pattern generator for this channel
  * @subtype:	PMIC hardware block subtype
  * @sdam_offset:	channel offset in LPG SDAM
- * @in_use:	channel is exposed to LED framework
+ * @fan:		Monterey cooling PWM with checked register writes
+ * @in_use:	channel is reserved from PWM requests
  * @color:	color of the LED attached to this channel
  * @dtest_line:	DTEST line for output, or 0 if disabled
  * @dtest_value: DTEST line configuration
@@ -121,6 +122,7 @@ struct lpg_channel {
 	unsigned int subtype;
 	u32 sdam_offset;
 
+	bool fan;
 	bool in_use;
 
 	int color;
@@ -545,13 +547,14 @@ static void lpg_calc_duty(struct lpg_channel *chan, uint64_t duty)
 	chan->pwm_value = min(val, max);
 }
 
-static void lpg_apply_freq(struct lpg_channel *chan)
+static int lpg_apply_freq(struct lpg_channel *chan)
 {
 	unsigned long val;
 	struct lpg *lpg = chan->lpg;
+	int ret;
 
 	if (!chan->enabled)
-		return;
+		return 0;
 
 	val = chan->clk_sel;
 
@@ -574,41 +577,43 @@ static void lpg_apply_freq(struct lpg_channel *chan)
 		break;
 	}
 
-	regmap_write(lpg->map, chan->base + LPG_SIZE_CLK_REG, val);
+	ret = regmap_write(lpg->map, chan->base + LPG_SIZE_CLK_REG, val);
+	if (ret && chan->fan)
+		return ret;
 
 	val = FIELD_PREP(PWM_FREQ_PRE_DIV_MASK, chan->pre_div_sel) |
 	      FIELD_PREP(PWM_FREQ_EXP_MASK, chan->pre_div_exp);
-	regmap_write(lpg->map, chan->base + LPG_PREDIV_CLK_REG, val);
+	return regmap_write(lpg->map, chan->base + LPG_PREDIV_CLK_REG, val);
 }
 
 #define LPG_ENABLE_GLITCH_REMOVAL	BIT(5)
 
-static void lpg_enable_glitch(struct lpg_channel *chan)
+static int lpg_enable_glitch(struct lpg_channel *chan)
 {
 	struct lpg *lpg = chan->lpg;
 
-	regmap_update_bits(lpg->map, chan->base + PWM_TYPE_CONFIG_REG,
-			   LPG_ENABLE_GLITCH_REMOVAL, 0);
+	return regmap_update_bits(lpg->map, chan->base + PWM_TYPE_CONFIG_REG,
+				  LPG_ENABLE_GLITCH_REMOVAL, 0);
 }
 
-static void lpg_disable_glitch(struct lpg_channel *chan)
+static int lpg_disable_glitch(struct lpg_channel *chan)
 {
 	struct lpg *lpg = chan->lpg;
 
-	regmap_update_bits(lpg->map, chan->base + PWM_TYPE_CONFIG_REG,
-			   LPG_ENABLE_GLITCH_REMOVAL,
-			   LPG_ENABLE_GLITCH_REMOVAL);
+	return regmap_update_bits(lpg->map, chan->base + PWM_TYPE_CONFIG_REG,
+				  LPG_ENABLE_GLITCH_REMOVAL,
+				  LPG_ENABLE_GLITCH_REMOVAL);
 }
 
-static void lpg_apply_pwm_value(struct lpg_channel *chan)
+static int lpg_apply_pwm_value(struct lpg_channel *chan)
 {
 	struct lpg *lpg = chan->lpg;
 	u16 val = chan->pwm_value;
 
 	if (!chan->enabled)
-		return;
+		return 0;
 
-	regmap_bulk_write(lpg->map, chan->base + PWM_VALUE_REG, &val, sizeof(val));
+	return regmap_bulk_write(lpg->map, chan->base + PWM_VALUE_REG, &val, sizeof(val));
 }
 
 #define LPG_PATTERN_CONFIG_LO_TO_HI	BIT(4)
@@ -701,10 +706,11 @@ static void lpg_apply_lut_control(struct lpg_channel *chan)
 #define LPG_ENABLE_CONTROL_SRC_PWM		BIT(2)
 #define LPG_ENABLE_CONTROL_RAMP_GEN		BIT(1)
 
-static void lpg_apply_control(struct lpg_channel *chan)
+static int lpg_apply_control(struct lpg_channel *chan)
 {
 	unsigned int ctrl;
 	struct lpg *lpg = chan->lpg;
+	int ret;
 
 	ctrl = LPG_ENABLE_CONTROL_BUFFER_TRISTATE;
 
@@ -716,23 +722,27 @@ static void lpg_apply_control(struct lpg_channel *chan)
 	else
 		ctrl |= LPG_ENABLE_CONTROL_SRC_PWM;
 
-	regmap_write(lpg->map, chan->base + PWM_ENABLE_CONTROL_REG, ctrl);
+	ret = regmap_write(lpg->map, chan->base + PWM_ENABLE_CONTROL_REG, ctrl);
+	if (ret && chan->fan)
+		return ret;
 
 	/*
 	 * Due to LPG hardware bug, in the PWM mode, having enabled PWM,
 	 * We have to write PWM values one more time.
 	 */
 	if (chan->enabled)
-		lpg_apply_pwm_value(chan);
+		return lpg_apply_pwm_value(chan);
+
+	return ret;
 }
 
 #define LPG_SYNC_PWM	BIT(0)
 
-static void lpg_apply_sync(struct lpg_channel *chan)
+static int lpg_apply_sync(struct lpg_channel *chan)
 {
 	struct lpg *lpg = chan->lpg;
 
-	regmap_write(lpg->map, chan->base + PWM_SYNC_REG, LPG_SYNC_PWM);
+	return regmap_write(lpg->map, chan->base + PWM_SYNC_REG, LPG_SYNC_PWM);
 }
 
 static int lpg_parse_dtest(struct lpg *lpg)
@@ -785,6 +795,29 @@ static void lpg_apply_dtest(struct lpg_channel *chan)
 	regmap_write(lpg->map, chan->base + PWM_SEC_ACCESS_REG, 0xa5);
 	regmap_write(lpg->map, chan->base + PWM_DTEST_REG(chan->dtest_line),
 		     chan->dtest_value);
+}
+
+/*
+ * As in qpnp-lpg, propagate PWM programming errors to the fan consumer.
+ * The dedicated channel has no pattern or SDAM state.
+ */
+static int monterey_fan_apply(struct lpg_channel *chan)
+{
+	int ret;
+
+	ret = lpg_disable_glitch(chan);
+	if (!ret)
+		ret = lpg_apply_freq(chan);
+	if (!ret)
+		ret = lpg_apply_pwm_value(chan);
+	if (!ret)
+		ret = lpg_apply_control(chan);
+	if (!ret)
+		ret = lpg_apply_sync(chan);
+	if (!ret)
+		ret = lpg_enable_glitch(chan);
+
+	return ret;
 }
 
 static void lpg_apply(struct lpg_channel *chan)
@@ -1267,6 +1300,8 @@ static int lpg_pwm_apply(struct pwm_chip *chip, struct pwm_device *pwm,
 {
 	struct lpg *lpg = lpg_pwm_from_chip(chip);
 	struct lpg_channel *chan = &lpg->channels[pwm->hwpwm];
+	struct lpg_channel previous;
+	bool fan = chan->fan;
 	int ret = 0;
 
 	if (state->polarity != PWM_POLARITY_NORMAL)
@@ -1274,6 +1309,8 @@ static int lpg_pwm_apply(struct pwm_chip *chip, struct pwm_device *pwm,
 
 	mutex_lock(&lpg->lock);
 
+	if (fan)
+		previous = *chan;
 	if (state->enabled) {
 		ret = lpg_calc_freq(chan, state->period);
 		if (ret < 0)
@@ -1283,7 +1320,20 @@ static int lpg_pwm_apply(struct pwm_chip *chip, struct pwm_device *pwm,
 	}
 	chan->enabled = state->enabled;
 
-	lpg_apply(chan);
+	if (fan) {
+		ret = monterey_fan_apply(chan);
+		if (ret) {
+			/*
+			 * PWM core still caches the last good state. Restore it
+			 * here in case a full-speed retry hits that cache.
+			 */
+			*chan = previous;
+			if (chan->period && monterey_fan_apply(chan))
+				dev_err_ratelimited(lpg->dev, "Could not restore fan PWM\n");
+		}
+	} else {
+		lpg_apply(chan);
+	}
 
 out_unlock:
 	mutex_unlock(&lpg->lock);
@@ -1636,6 +1686,186 @@ static int lpg_init_sdam(struct lpg *lpg)
 	return 0;
 }
 
+/*
+ * The Monterey power indicator uses the QPNP driver in PWM mode. For
+ * 1000 us and the board's 6/9-bit sizes, its nearest-period search picks
+ * 19.2 MHz / 5 / 2^3 at 9 bits. The generic LPG search rounds down to a
+ * different period. Keep the original integer scaling and enable order.
+ */
+static int monterey_duty(struct lpg_channel *chan, unsigned int value)
+{
+	struct regmap *map = chan->lpg->map;
+	unsigned int ns = (NSEC_PER_MSEC / LED_FULL) * value;
+	unsigned int duty = (ns << 9) / NSEC_PER_MSEC;
+	int ret;
+
+	/* The post-enable latch workaround needs both bytes written. */
+	ret = regmap_write_bits(map, chan->base + PWM_VALUE_REG + 1,
+				BIT(0), duty >> 8);
+	if (ret)
+		return ret;
+	ret = regmap_write(map, chan->base + PWM_VALUE_REG, duty & 0xff);
+	if (ret || chan->subtype == LPG_SUBTYPE_LPG)
+		return ret;
+
+	return regmap_write(map, chan->base + PWM_SYNC_REG, LPG_SYNC_PWM);
+}
+
+static int monterey_pwm_enable(struct lpg_channel *chan, bool on)
+{
+	unsigned int mask = LPG_ENABLE_CONTROL_OUTPUT;
+	unsigned int val = on ? mask : 0;
+
+	if (chan->subtype != LPG_SUBTYPE_PWM) {
+		mask |= BIT(6) | LPG_ENABLE_CONTROL_RAMP_GEN | LPG_ENABLE_CONTROL_SRC_PWM;
+		val |= LPG_ENABLE_CONTROL_SRC_PWM;
+		if (on)
+			val |= BIT(6);
+		if (chan->subtype != LPG_SUBTYPE_LPG_LITE) {
+			mask |= BIT(5);
+			if (on)
+				val |= BIT(5);
+		}
+	}
+
+	return regmap_update_bits(chan->lpg->map, chan->base + PWM_ENABLE_CONTROL_REG,
+				  mask, val);
+}
+
+static int monterey_led_off(struct lpg_channel *chan)
+{
+	int ret, gate;
+
+	ret = monterey_pwm_enable(chan, false);
+	gate = triled_set(chan->lpg, chan->triled_mask, 0);
+	chan->enabled = false;
+
+	return ret ?: gate;
+}
+
+static int monterey_led_set(struct led_classdev *cdev, enum led_brightness value)
+{
+	struct lpg_led *led = container_of(cdev, struct lpg_led, cdev);
+	struct lpg_channel *chan = led->channels[0];
+	struct lpg *lpg = led->lpg;
+	unsigned int size;
+	int ret;
+
+	guard(mutex)(&lpg->lock);
+	if (value > LED_FULL)
+		return -EINVAL;
+	if (!value)
+		return monterey_led_off(chan);
+
+	ret = monterey_duty(chan, value);
+	if (ret)
+		goto off;
+	if (chan->enabled)
+		goto gate;
+
+	size = chan->subtype == LPG_SUBTYPE_PWM ? PWM_SIZE_SELECT_MASK : GENMASK(5, 4);
+	ret = regmap_update_bits(lpg->map, chan->base + LPG_SIZE_CLK_REG,
+				 size | PWM_CLK_SELECT_MASK, size | 3);
+	if (ret)
+		goto off;
+	ret = regmap_update_bits(lpg->map, chan->base + LPG_PREDIV_CLK_REG,
+				 PWM_FREQ_PRE_DIV_MASK | PWM_FREQ_EXP_MASK,
+				 FIELD_PREP(PWM_FREQ_PRE_DIV_MASK, 2) | 3);
+	if (ret)
+		goto off;
+	ret = regmap_update_bits(lpg->map, chan->base + PWM_TYPE_CONFIG_REG,
+				 LPG_ENABLE_GLITCH_REMOVAL | GENMASK(3, 0), 0);
+	if (ret)
+		goto off;
+
+gate:
+	/* qpnp_rgb_set checks the gate on every nonzero update. */
+	ret = triled_set(lpg, chan->triled_mask, chan->triled_mask);
+	if (ret)
+		goto off;
+	if (chan->enabled)
+		return 0;
+	ret = monterey_pwm_enable(chan, true);
+	if (ret)
+		goto off;
+	/* Re-latch the duty after enabling PWM, as in lpg_apply_control(). */
+	ret = monterey_duty(chan, value);
+	if (ret)
+		goto off;
+	ret = regmap_update_bits(lpg->map, chan->base + PWM_TYPE_CONFIG_REG,
+				 LPG_ENABLE_GLITCH_REMOVAL, LPG_ENABLE_GLITCH_REMOVAL);
+	if (ret)
+		goto off;
+	chan->enabled = true;
+	return 0;
+
+off:
+	monterey_led_off(chan);
+	return ret;
+}
+
+static int monterey_add_led(struct lpg *lpg, struct device_node *np)
+{
+	static const char * const names[] = { "blue", "green", "red" };
+	struct led_init_data init = { .fwnode = of_fwnode_handle(np) };
+	struct lpg_channel *chan;
+	struct lpg_led *led;
+	unsigned int reg, max;
+	int ret;
+
+	if (of_property_read_u32(np, "reg", &reg) || reg < 3 || reg > 5 ||
+	    of_property_match_string(np, "label", names[reg - 3]) != 0 ||
+	    of_property_read_u32(np, "max-brightness", &max) || max != LED_FULL)
+		return -EINVAL;
+
+	chan = &lpg->channels[reg - 1];
+	if (chan->subtype != LPG_SUBTYPE_LPG && chan->subtype != LPG_SUBTYPE_PWM &&
+	    chan->subtype != LPG_SUBTYPE_LPG_LITE)
+		return -ENODEV;
+
+	led = devm_kzalloc(lpg->dev, struct_size(led, channels, 1), GFP_KERNEL);
+	if (!led)
+		return -ENOMEM;
+	led->lpg = lpg;
+	led->num_channels = 1;
+	led->channels[0] = chan;
+	led->cdev.flags = LED_REJECT_NAME_CONFLICT;
+	led->cdev.max_brightness = LED_FULL;
+	led->cdev.brightness_set_blocking = monterey_led_set;
+
+	/* qpnp_rgb_init selects VPH and enables auto trickle indication. */
+	ret = regmap_update_bits(lpg->map, lpg->triled_base + TRI_LED_SRC_SEL,
+				 GENMASK(1, 0), 1);
+	if (ret)
+		return ret;
+	ret = regmap_update_bits(lpg->map, lpg->triled_base + TRI_LED_ATC_CTL,
+				 chan->triled_mask, chan->triled_mask);
+	if (ret)
+		return ret;
+	ret = monterey_led_off(chan);
+	if (ret)
+		return ret;
+
+	return devm_led_classdev_register_ext(lpg->dev, &led->cdev, &init);
+}
+
+static void monterey_add_leds(struct lpg *lpg)
+{
+	struct device_node *np = lpg->dev->of_node;
+	unsigned int source;
+	int ret;
+
+	if (of_property_read_u32(np, "qcom,power-source", &source) || source != 1)
+		return;
+
+	lpg->triled_base = lpg->data->triled_base;
+	for_each_available_child_of_node_scoped(np, child) {
+		ret = monterey_add_led(lpg, child);
+		if (ret)
+			dev_warn(lpg->dev, "Failed to register %pOFn: %d\n", child, ret);
+	}
+}
+
 static int lpg_probe(struct platform_device *pdev)
 {
 	const struct lpg_data *data;
@@ -1663,6 +1893,21 @@ static int lpg_probe(struct platform_device *pdev)
 	ret = lpg_init_channels(lpg);
 	if (ret < 0)
 		return ret;
+
+	/* Publish the fan PWM independently of the optional power LED. */
+	if (of_device_is_compatible(pdev->dev.of_node, "qcom,pmi8998-lpg") &&
+	    (of_machine_is_compatible("oculus,monterey-pvt-b-sdc") ||
+	     of_machine_is_compatible("oculus,monterey-pvt-sdc"))) {
+		for (i = 0; i < lpg->num_channels; i++)
+			lpg->channels[i].in_use = i != 5;
+
+		lpg->channels[5].fan = true;
+		ret = lpg_add_pwm(lpg);
+		if (ret)
+			return ret;
+		monterey_add_leds(lpg);
+		return 0;
+	}
 
 	ret = lpg_parse_dtest(lpg);
 	if (ret < 0)

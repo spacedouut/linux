@@ -19,14 +19,20 @@ properties:
     maxItems: 1
 
   interrupts:
-    maxItems: 4
+    minItems: 4
+    maxItems: 8
 
   interrupt-names:
+    minItems: 4
     items:
       - const: usb-plugin
       - const: bat-ov
       - const: wdog-bark
       - const: usbin-icl-change
+      - const: otg-overcurrent
+      - const: otg-fail
+      - const: otg-oc-dis-sw-sts
+      - const: testmode-change-detect
 
   io-channels:
     items:
@@ -51,6 +57,43 @@ required:
 
 allOf:
   - $ref: power-supply.yaml#
+  - if:
+      properties:
+        compatible:
+          const: qcom,pm660-charger
+    then:
+      properties:
+        interrupts:
+          maxItems: 4
+        interrupt-names:
+          maxItems: 4
+  - if:
+      properties:
+        interrupts:
+          minItems: 5
+    then:
+      properties:
+        interrupt-names:
+          minItems: 5
+    else:
+      properties:
+        interrupt-names:
+          maxItems: 4
+
+  - if:
+      properties:
+        interrupts:
+          minItems: 6
+    then:
+      properties:
+        interrupts:
+          minItems: 8
+        interrupt-names:
+          minItems: 8
+    else:
+      properties:
+        interrupt-names:
+          maxItems: 5
 
 additionalProperties: false
 

@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/* Explicit power-owner builds only. No source grant at probe. */
+#include "msm8998-oculus-monterey-usb-role.dtsi"
+
+&pmi8998_typec {
+	connector {
+		power-role = "dual";
+		data-role = "dual";
+		try-power-role = "sink";
+	};
+};
+
+/* The owner uses the sibling platform device only after sink exclusion. */
+&pmi8998_lsid0 {
+	pmi8998_pdphy: usb-pdphy@1700 {
+		compatible = "qcom,qpnp-pdphy";
+		reg = <0x1700>;
+		vdd-pdphy-supply = <&vreg_l24a>;
+		interrupts = <0x2 0x17 0x0 IRQ_TYPE_EDGE_RISING>,
+			     <0x2 0x17 0x1 IRQ_TYPE_EDGE_RISING>,
+			     <0x2 0x17 0x2 IRQ_TYPE_EDGE_RISING>,
+			     <0x2 0x17 0x3 IRQ_TYPE_EDGE_RISING>,
+			     <0x2 0x17 0x4 IRQ_TYPE_EDGE_RISING>,
+			     <0x2 0x17 0x5 IRQ_TYPE_EDGE_RISING>,
+			     <0x2 0x17 0x6 IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "sig-tx", "sig-rx", "msg-tx", "msg-rx",
+				  "msg-tx-failed", "msg-tx-discarded", "msg-rx-discarded";
+	};
+};

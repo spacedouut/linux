@@ -464,6 +464,7 @@ struct qmp_usbc {
 	struct phy *usb_phy;
 	enum phy_mode mode;
 	unsigned int usb_init_count;
+	bool usb_running;
 
 	struct phy *dp_phy;
 	unsigned int dp_aux_cfg;
@@ -1081,32 +1082,50 @@ static int qmp_usbc_check_phy_status(struct qmp_usbc *qmp, bool is_dp)
 	return 0;
 }
 
+/* A failed orientation change leaves the consumer initialized but idle. */
+static int qmp_usbc_usb_start(struct qmp_usbc *qmp)
+{
+	struct phy *phy = qmp->usb_phy;
+	int ret;
+
+	ret = qmp_usbc_com_init(phy);
+	if (ret)
+		return ret;
+
+	qmp_usbc_set_phy_mode(qmp, false);
+	ret = qmp_usbc_usb_power_on(phy);
+	if (ret) {
+		qmp_usbc_com_exit(phy);
+		return ret;
+	}
+
+	qmp->usb_running = true;
+	return 0;
+}
+
+static void qmp_usbc_usb_stop(struct qmp_usbc *qmp)
+{
+	if (!qmp->usb_running)
+		return;
+
+	qmp_usbc_usb_power_off(qmp->usb_phy);
+	qmp_usbc_com_exit(qmp->usb_phy);
+	qmp->usb_running = false;
+}
+
 static int qmp_usbc_usb_enable(struct phy *phy)
 {
 	struct qmp_usbc *qmp = phy_get_drvdata(phy);
 	int ret;
 
-	mutex_lock(&qmp->phy_mutex);
-
+	guard(mutex)(&qmp->phy_mutex);
 	ret = qmp_usbc_check_phy_status(qmp, false);
 	if (ret)
-		goto out_unlock;
+		return ret;
 
-	ret = qmp_usbc_com_init(phy);
-	if (ret)
-		goto out_unlock;
-
-	qmp_usbc_set_phy_mode(qmp, false);
-
-	ret = qmp_usbc_usb_power_on(phy);
-	if (ret) {
-		qmp_usbc_com_exit(phy);
-		goto out_unlock;
-	}
-
-	qmp->usb_init_count++;
-out_unlock:
-	mutex_unlock(&qmp->phy_mutex);
+	ret = qmp_usbc_usb_start(qmp);
+	if (!ret)
+		qmp->usb_init_count++;
 
 	return ret;
 }
@@ -1114,13 +1133,11 @@ out_unlock:
 static int qmp_usbc_usb_disable(struct phy *phy)
 {
 	struct qmp_usbc *qmp = phy_get_drvdata(phy);
-	int ret;
 
+	guard(mutex)(&qmp->phy_mutex);
 	qmp->usb_init_count--;
-	ret = qmp_usbc_usb_power_off(phy);
-	if (ret)
-		return ret;
-	return qmp_usbc_com_exit(phy);
+	qmp_usbc_usb_stop(qmp);
+	return 0;
 }
 
 static int qmp_usbc_usb_set_mode(struct phy *phy, enum phy_mode mode, int submode)
@@ -1365,7 +1382,7 @@ static int __maybe_unused qmp_usbc_runtime_suspend(struct device *dev)
 
 	dev_vdbg(dev, "Suspending QMP phy, mode:%d\n", qmp->mode);
 
-	if (!qmp->usb_init_count && !qmp->dp_init_count) {
+	if (!qmp->usb_running && !qmp->dp_init_count) {
 		dev_vdbg(dev, "PHY not initialized, bailing out\n");
 		return 0;
 	}
@@ -1385,7 +1402,7 @@ static int __maybe_unused qmp_usbc_runtime_resume(struct device *dev)
 
 	dev_vdbg(dev, "Resuming QMP phy, mode:%d\n", qmp->mode);
 
-	if (!qmp->usb_init_count && !qmp->dp_init_count) {
+	if (!qmp->usb_running && !qmp->dp_init_count) {
 		dev_vdbg(dev, "PHY not initialized, bailing out\n");
 		return 0;
 	}
@@ -1704,25 +1721,28 @@ static int qmp_usbc_typec_switch_set(struct typec_switch_dev *sw,
 				      enum typec_orientation orientation)
 {
 	struct qmp_usbc *qmp = typec_switch_get_drvdata(sw);
+	int ret;
 
-	if (orientation == qmp->orientation || orientation == TYPEC_ORIENTATION_NONE)
+	if (orientation == TYPEC_ORIENTATION_NONE)
 		return 0;
 
+	ret = pm_runtime_resume_and_get(qmp->dev);
+	if (ret < 0)
+		return ret;
+
 	mutex_lock(&qmp->phy_mutex);
-	qmp->orientation = orientation;
-
-	if (qmp->usb_init_count) {
-		qmp_usbc_usb_power_off(qmp->usb_phy);
-		qmp_usbc_com_exit(qmp->usb_phy);
-
-		qmp_usbc_com_init(qmp->usb_phy);
-		qmp_usbc_set_phy_mode(qmp, false);
-		qmp_usbc_usb_power_on(qmp->usb_phy);
+	if (orientation != qmp->orientation) {
+		qmp_usbc_usb_stop(qmp);
+		qmp->orientation = orientation;
 	}
 
+	/* Retry a failed restart even if the plug has not moved. */
+	if (qmp->usb_init_count && !qmp->usb_running)
+		ret = qmp_usbc_usb_start(qmp);
 	mutex_unlock(&qmp->phy_mutex);
+	pm_runtime_put(qmp->dev);
 
-	return 0;
+	return ret;
 }
 
 static void qmp_usbc_typec_unregister(void *data)
@@ -1940,10 +1960,6 @@ static int qmp_usbc_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	ret = qmp_usbc_typec_switch_register(qmp);
-	if (ret)
-		return ret;
-
 	ret = qmp_usbc_parse_tcsr(qmp);
 	if (ret)
 		return ret;
@@ -1993,6 +2009,10 @@ static int qmp_usbc_probe(struct platform_device *pdev)
 	}
 
 	of_node_put(np);
+
+	ret = qmp_usbc_typec_switch_register(qmp);
+	if (ret)
+		return ret;
 
 	phy_provider = devm_of_phy_provider_register(dev, qmp_usbc_phy_xlate);
 

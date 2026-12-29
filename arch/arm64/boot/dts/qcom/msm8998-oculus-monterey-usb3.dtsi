@@ -2,6 +2,8 @@
 
 /* The boot firmware retains ownership of charging and PD. */
 &pmi8998_typec {
+	interrupts = <0x2 0x13 0x7 IRQ_TYPE_EDGE_RISING>,
+		     <0x2 0x13 0x5 IRQ_TYPE_EDGE_RISING>;
 	status = "okay";
 
 	connector {

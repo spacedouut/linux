@@ -15,6 +15,21 @@ description:
 
 allOf:
   - $ref: thermal-sensor.yaml#
+  - if:
+      required: ["qcom,battery-data"]
+    then:
+      required: [interrupts, io-channels]
+      properties:
+        interrupts:
+          minItems: 7
+        interrupt-names:
+          minItems: 7
+    else:
+      properties:
+        interrupts:
+          maxItems: 1
+        interrupt-names:
+          maxItems: 1
 
 properties:
   compatible:
@@ -23,8 +38,45 @@ properties:
   reg:
     maxItems: 1
 
+  interrupts:
+    minItems: 1
+    maxItems: 8
+
+  interrupt-names:
+    minItems: 1
+    items:
+      - const: soc-update
+      - const: batt-missing
+      - const: soc-ready
+      - const: chg-state-change
+      - const: usbin-plugin
+      - const: dcin-plugin
+      - const: batt-temp-delta
+      - const: msoc-delta
+
+  io-channels:
+    maxItems: 1
+
+  io-channel-names:
+    const: rradc_batt_id
+
+  qcom,fg-force-load-profile:
+    type: boolean
+    description: Load the selected VS1 profile on mismatch when permitted by the power owner.
+
+  qcom,battery-data:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: VS1 Gen3 pack profiles indexed by the measured battery resistance.
+
   '#thermal-sensor-cells':
     const: 0
+
+dependencies:
+  qcom,fg-force-load-profile: ["qcom,battery-data"]
+  io-channels: [io-channel-names, "qcom,battery-data"]
+  io-channel-names: [io-channels]
+  interrupts: [interrupt-names]
+  interrupt-names: [interrupts]
 
 required:
   - compatible

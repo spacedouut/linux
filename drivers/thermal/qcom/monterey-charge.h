@@ -3,11 +3,26 @@
 #define MONTEREY_CHARGE_H
 
 /* VS1 battery-data in order. A tie retains the first profile. */
-static inline int monterey_pack_id(int adc5, int adc15, int adc150)
+static inline int monterey_match_kohm(int kohm)
 {
 	static const int ids[] = { 10, 15, 19, 30, 100 };
-	int kohm, best = 0, distance = 1000;
+	int best = 0, distance = 1000;
 	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(ids); i++) {
+		int delta = abs(ids[i] - kohm);
+
+		if (delta <= ids[i] * 15 / 100 && delta < distance) {
+			distance = delta;
+			best = ids[i];
+		}
+	}
+	return best;
+}
+
+static inline int monterey_pack_id(int adc5, int adc15, int adc150)
+{
+	int kohm;
 
 	if (adc5 < 0 || adc5 > 1023 || adc15 < 0 || adc15 > 1023 ||
 	    adc150 < 0 || adc150 > 1023)
@@ -21,15 +36,7 @@ static inline int monterey_pack_id(int adc5, int adc15, int adc150)
 	else
 		kohm = adc5 * 2500 / (1024 * 5);
 
-	for (i = 0; i < ARRAY_SIZE(ids); i++) {
-		int delta = abs(ids[i] - kohm);
-
-		if (delta <= ids[i] * 15 / 100 && delta < distance) {
-			distance = delta;
-			best = ids[i];
-		}
-	}
-	return best;
+	return monterey_match_kohm(kohm);
 }
 
 /* Zero means no previous range. Hysteresis only applies to adjacent ranges. */

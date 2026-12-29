@@ -425,7 +425,7 @@ static int rradc_read_status_in_cont_mode(struct rradc_chip *chip,
 {
 	const struct rradc_channel *chan = &rradc_chans[chan_address];
 	const struct iio_chan_spec *iio_chan = &rradc_iio_chans[chan_address];
-	int ret, i;
+	int ret, err, i;
 
 	if (chan->trigger_mask == 0) {
 		dev_err(chip->dev, "Channel doesn't have a trigger mask\n");
@@ -464,20 +464,22 @@ static int rradc_read_status_in_cont_mode(struct rradc_chip *chip,
 		ret = -ETIMEDOUT;
 	}
 
-	rradc_disable_continuous_mode(chip);
+	err = rradc_disable_continuous_mode(chip);
+	if (!ret)
+		ret = err;
 
 disable_trigger:
-	regmap_clear_bits(chip->regmap, chip->base + chan->trigger_addr,
-			  chan->trigger_mask);
+	err = regmap_clear_bits(chip->regmap, chip->base + chan->trigger_addr,
+				chan->trigger_mask);
 
-	return ret;
+	return ret ?: err;
 }
 
 static int rradc_prepare_batt_id_conversion(struct rradc_chip *chip,
 					    enum rradc_channel_id chan_address,
 					    u16 *data)
 {
-	int ret;
+	int ret, err;
 
 	ret = regmap_set_bits(chip->regmap, chip->base + RR_ADC_BATT_ID_CTRL,
 			      RR_ADC_BATT_ID_CTRL_CHANNEL_CONV);
@@ -497,18 +499,21 @@ static int rradc_prepare_batt_id_conversion(struct rradc_chip *chip,
 	ret = rradc_read_status_in_cont_mode(chip, chan_address);
 
 	/* Reset registers back to default values */
-	regmap_clear_bits(chip->regmap, chip->base + RR_ADC_BATT_ID_TRIGGER,
-			  RR_ADC_TRIGGER_CTL);
+	err = regmap_clear_bits(chip->regmap, chip->base + RR_ADC_BATT_ID_TRIGGER,
+				RR_ADC_TRIGGER_CTL);
+	if (!ret)
+		ret = err;
 
 out_disable_batt_id:
-	regmap_clear_bits(chip->regmap, chip->base + RR_ADC_BATT_ID_CTRL,
-			  RR_ADC_BATT_ID_CTRL_CHANNEL_CONV);
+	err = regmap_clear_bits(chip->regmap, chip->base + RR_ADC_BATT_ID_CTRL,
+				RR_ADC_BATT_ID_CTRL_CHANNEL_CONV);
 
-	return ret;
+	return ret ?: err;
 }
 
 static int rradc_do_conversion(struct rradc_chip *chip,
-			       enum rradc_channel_id chan_address, u16 *data)
+			       enum rradc_channel_id chan_address, u16 *data,
+			       int *processed)
 {
 	const struct rradc_channel *chan = &rradc_chans[chan_address];
 	const struct iio_chan_spec *iio_chan = &rradc_iio_chans[chan_address];
@@ -590,6 +595,12 @@ static int rradc_do_conversion(struct rradc_chip *chip,
 		 */
 		*data = le16_to_cpu(buf[0]);
 	}
+
+	/* The selected bias belongs to this conversion. Scale before
+	 * another reader can select a different current.
+	 */
+	if (processed)
+		ret = chan->scale_fn(chip, *data, processed);
 
 unlock_out:
 	mutex_unlock(&chip->conversion_lock);
@@ -744,7 +755,7 @@ static int rradc_read_raw(struct iio_dev *indio_dev,
 	case IIO_CHAN_INFO_OFFSET:
 		return rradc_read_offset(chip, chan_spec->address, val);
 	case IIO_CHAN_INFO_RAW:
-		ret = rradc_do_conversion(chip, chan_spec->address, &adc_code);
+		ret = rradc_do_conversion(chip, chan_spec->address, &adc_code, NULL);
 		if (ret < 0)
 			return ret;
 
@@ -754,11 +765,10 @@ static int rradc_read_raw(struct iio_dev *indio_dev,
 		chan = &rradc_chans[chan_spec->address];
 		if (!chan->scale_fn)
 			return -EINVAL;
-		ret = rradc_do_conversion(chip, chan_spec->address, &adc_code);
+		ret = rradc_do_conversion(chip, chan_spec->address, &adc_code, val);
 		if (ret < 0)
 			return ret;
 
-		*val = chan->scale_fn(chip, adc_code, val);
 		return IIO_VAL_INT;
 	default:
 		return -EINVAL;
@@ -848,7 +858,8 @@ static const struct rradc_channel rradc_chans[RR_ADC_CHAN_MAX] = {
 static const struct iio_chan_spec rradc_iio_chans[RR_ADC_CHAN_MAX] = {
 	{
 		.type = IIO_RESISTANCE,
-		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),
+		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |
+				      BIT(IIO_CHAN_INFO_PROCESSED),
 		.address = RR_ADC_BATT_ID,
 		.channel = 0,
 		.indexed = 1,

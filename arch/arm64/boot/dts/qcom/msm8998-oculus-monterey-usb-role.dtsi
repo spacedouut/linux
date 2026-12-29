@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/*
+ * Use the QSCRATCH role callbacks of the single-node DWC3 binding.
+ * Include instead of monterey-usb3.dtsi in role-switch test builds.
+ */
+/delete-node/ &usb3;
+
+&soc {
+	usb3: usb3_dwc3: usb@a800000 {
+		compatible = "qcom,msm8998-dwc3", "qcom,snps-dwc3";
+		reg = <0x0a800000 0xf8c00>;
+
+		clocks = <&gcc GCC_CFG_NOC_USB3_AXI_CLK>,
+			 <&gcc GCC_USB30_MASTER_CLK>,
+			 <&gcc GCC_AGGRE1_USB3_AXI_CLK>,
+			 <&gcc GCC_USB30_SLEEP_CLK>,
+			 <&gcc GCC_USB30_MOCK_UTMI_CLK>;
+		clock-names = "cfg_noc", "core", "iface", "sleep", "mock_utmi";
+		assigned-clocks = <&gcc GCC_USB30_MOCK_UTMI_CLK>,
+				  <&gcc GCC_USB30_MASTER_CLK>;
+		assigned-clock-rates = <19200000>, <120000000>;
+
+		interrupts = <GIC_SPI 131 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 180 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 347 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 243 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "dwc_usb3", "pwr_event", "qusb2_phy", "ss_phy_irq";
+		power-domains = <&gcc USB_30_GDSC>;
+		resets = <&gcc GCC_USB_30_BCR>;
+
+		dr_mode = "otg";
+		usb-role-switch;
+		role-switch-default-mode = "peripheral";
+		snps,dis_u2_susphy_quirk;
+		snps,dis_enblslpm_quirk;
+		snps,parkmode-disable-ss-quirk;
+		snps,has-lpm-erratum;
+		snps,hird-threshold = /bits/ 8 <0x10>;
+	};
+};
+
+#include "msm8998-oculus-monterey-usb3.dtsi"

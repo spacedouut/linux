@@ -9,6 +9,9 @@ menuconfig POWER_SUPPLY
 
 if POWER_SUPPLY
 
+config PMI8998_IMA
+	bool
+
 config POWER_SUPPLY_DEBUG
 	bool "Power supply debug"
 	help
@@ -1181,6 +1184,7 @@ config CHARGER_QCOM_SMB2
 
 config CHARGER_MONTEREY
 	bool "Experimental Quest 1 primary charge reduction"
+	select PMI8998_IMA
 	depends on POWER_SUPPLY=y && QCOM_PMI8998_BATT_INFO=y
 	depends on MONTEREY_CHARGE_POLICY && CHARGER_QCOM_SMB2=n
 	select CRC32
@@ -1189,6 +1193,15 @@ config CHARGER_MONTEREY
 	  a verified Quest PVT or PVT B. Requires exclusive gauge access
 	  and independent pack, input and safety supervision. Even profile
 	  checks issue MEM_IF writes. No automatic activation. Leave off.
+
+config TYPEC_MONTEREY_SOURCE
+	bool "Experimental Quest 1 PMI8998 VBUS source transitions"
+	depends on CHARGER_MONTEREY
+	help
+	  Provide the VS1 OTG sequence to an exclusive power owner with
+	  independent voltage measurement and emergency isolation. No
+	  regulator registration, role changes or automatic activation.
+	  Leave disabled while firmware owns the port.
 
 config TYPEC_MONTEREY_SINK
 	bool "Experimental Quest 1 fixed 5 V PD sink"

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Read-only pack thermometry from the firmware-configured Gen3 gauge. */
 #include <linux/debugfs.h>
+#include <linux/delay.h>
+#include <linux/iio/consumer.h>
 #include <linux/devm-helpers.h>
 #include <linux/seq_file.h>
 #include <linux/math64.h>
@@ -8,6 +10,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/power/monterey.h>
+#include <linux/power/pmi8998-report.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
 #include <linux/thermal.h>
@@ -82,6 +85,12 @@ static const struct thermal_zone_device_ops pmi8998_pack_ops = {
 };
 
 #if IS_ENABLED(CONFIG_QCOM_PMI8998_BATT_DIAGNOSTICS)
+/* Gen3 rounds to whole kelvin before the battery ABI conversion. */
+static int pmi8998_decic(int mc)
+{
+	return (DIV_ROUND_CLOSEST(mc + 273000, 1000) - 273) * 10;
+}
+
 static int pmi8998_gauge_ready(struct regmap *map)
 {
 	unsigned int status;
@@ -138,6 +147,10 @@ static int pmi8998_read_capacity(struct regmap *map, int *capacity)
 /* SMB2 shares the gauge's SPMI slave. Never start the charger or RRADC. */
 #define SMB2_STATUS1		0x1006
 #define SMB2_STATE		GENMASK(2, 0)
+#define SMB2_TRICKLE		0
+#define SMB2_PRECHARGE		1
+#define SMB2_FAST		2
+#define SMB2_FULLON		3
 #define SMB2_TERMINATE		5
 #define SMB2_INHIBIT		6
 #define SMB2_DISABLED		7
@@ -165,20 +178,30 @@ static int pmi8998_read_capacity(struct regmap *map, int *capacity)
 #define SMB2_VALID		BIT(0)
 
 struct pmi8998_pack {
+	struct pmi8998_report *report;
+	const struct monterey_gauge_provider *provider;
 	struct regmap *map;
 	bool v1;
 	struct power_supply *battery;
 	struct power_supply *usb;
 	struct power_supply *dc;
 	struct delayed_work poll;
+	int last_temp;
 	int last_health;
+	bool resumed;
+	bool sleeping;
 	int last_icl;
 	int last_usb_type;
 	int last_status;
+	int last_charge_type;
 	int last_capacity;
 	unsigned int last_path;
 #if IS_ENABLED(CONFIG_MONTEREY_CHARGE_POLICY)
 	bool monterey;
+	union {
+		u8 profile[148];
+		u8 image[224];
+	};
 	struct mutex vote_lock;
 	struct monterey_ranges ranges[2];
 	int id_kohm;
@@ -213,7 +236,26 @@ static bool pmi8998_online(unsigned int path, unsigned int input)
 	return (path & SMB2_VALID) && (path & input);
 }
 
-static int pmi8998_status(struct regmap *map, unsigned int path, int *value)
+static int pmi8998_charge_type(unsigned int state, int status)
+{
+	if (status != POWER_SUPPLY_STATUS_CHARGING)
+		return POWER_SUPPLY_CHARGE_TYPE_NONE;
+
+	switch (state) {
+	case SMB2_TRICKLE:
+	case SMB2_PRECHARGE:
+		return POWER_SUPPLY_CHARGE_TYPE_TRICKLE;
+	case SMB2_FAST:
+	case SMB2_FULLON:
+		return POWER_SUPPLY_CHARGE_TYPE_FAST;
+	default:
+		/* SMB2 taper has no corresponding Linux charge type. */
+		return POWER_SUPPLY_CHARGE_TYPE_UNKNOWN;
+	}
+}
+
+static int pmi8998_status(struct regmap *map, unsigned int path, int *value,
+			  int *charge_type)
 {
 	unsigned int state, enables, qnovo;
 	int ret;
@@ -243,6 +285,7 @@ static int pmi8998_status(struct regmap *map, unsigned int path, int *value)
 			*value = POWER_SUPPLY_STATUS_NOT_CHARGING;
 	}
 
+	*charge_type = pmi8998_charge_type(state, *value);
 	return 0;
 }
 
@@ -253,7 +296,7 @@ static int pmi8998_input_property(struct power_supply *psy,
 	struct pmi8998_pack *pack = power_supply_get_drvdata(psy);
 	struct pmi8998_usbin in;
 	bool usb = psy->desc->type == POWER_SUPPLY_TYPE_USB;
-	unsigned int data;
+	unsigned int data, before, after;
 	int ret;
 
 	switch (prop) {
@@ -268,9 +311,21 @@ static int pmi8998_input_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
 		if (!usb)
 			return -EINVAL;
+		/* ICL status can retain the previous source's limit after unplug. */
+		ret = regmap_read(pack->map, SMB2_USB_RT_STS, &before);
+		if (ret)
+			return ret;
+		if (!(before & SMB2_PLUGIN))
+			return -ENODATA;
 		ret = regmap_read(pack->map, SMB2_ICL_STATUS, &data);
 		if (ret)
 			return ret;
+		ret = regmap_read(pack->map, SMB2_USB_RT_STS, &after);
+		if (ret)
+			return ret;
+		/* Omit a lost limit without aborting the USB change uevent. */
+		if (!(after & SMB2_PLUGIN))
+			return -ENODATA;
 		val->intval = data * 25000;
 		return 0;
 	case POWER_SUPPLY_PROP_ONLINE:
@@ -348,7 +403,7 @@ static int pmi8998_pack_property(struct power_supply *psy,
 	struct pmi8998_pack *pack = power_supply_get_drvdata(psy);
 	struct regmap *map = pack->map;
 	unsigned int status, hw;
-	int ret, temp;
+	int ret, temp, charge_type, charge_status;
 
 	ret = regmap_read(map, BATT_INFO_INT_RT_STS, &status);
 	if (ret)
@@ -364,17 +419,25 @@ static int pmi8998_pack_property(struct power_supply *psy,
 		return -ENODATA;
 
 	switch (prop) {
+	case POWER_SUPPLY_PROP_TECHNOLOGY:
+		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
+		return 0;
 	case POWER_SUPPLY_PROP_HEALTH:
 		ret = regmap_read(map, SMB2_STATUS2, &status);
 		if (ret)
 			return ret;
 		val->intval = pmi8998_health(status);
 		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_TYPE:
 	case POWER_SUPPLY_PROP_STATUS:
 		ret = regmap_read(map, SMB2_POWER_PATH, &status);
 		if (ret)
 			return ret;
-		return pmi8998_status(map, status, &val->intval);
+		ret = pmi8998_status(map, status, &charge_status, &charge_type);
+		if (ret)
+			return ret;
+		val->intval = prop == POWER_SUPPLY_PROP_STATUS ? charge_status : charge_type;
+		return 0;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 		return pmi8998_measure(pack, prop == POWER_SUPPLY_PROP_VOLTAGE_NOW,
@@ -397,7 +460,7 @@ static int pmi8998_pack_property(struct power_supply *psy,
 		ret = pmi8998_read_temp(map, &temp);
 		if (ret)
 			return ret == -EAGAIN ? -ENODATA : ret;
-		val->intval = DIV_ROUND_CLOSEST(temp, 100);
+		val->intval = pmi8998_decic(temp);
 		return 0;
 	default:
 		return -EINVAL;
@@ -407,8 +470,10 @@ static int pmi8998_pack_property(struct power_supply *psy,
 static const enum power_supply_property pmi8998_pack_props[] = {
 #if IS_ENABLED(CONFIG_QCOM_PMI8998_SMB2_DIAGNOSTICS)
 	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_TECHNOLOGY,
 	POWER_SUPPLY_PROP_HEALTH,
 	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_CHARGE_TYPE,
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
@@ -449,6 +514,54 @@ static int monterey_read_pack_id(struct regmap *map)
 }
 
 #if IS_ENABLED(CONFIG_CHARGER_MONTEREY)
+/* Sample twice so a path or termination transition cannot prime the gauge
+ * from a mixture of two charger states. Inhibit is full but not done.
+ */
+static int monterey_gauge_sample(struct regmap *map, struct pmi8998_event *e)
+{
+	unsigned int usb, dc, path, state, qnovo;
+	int temp, type;
+
+	if (pmi8998_gauge_ready(map) || pmi8998_read_temp(map, &temp) ||
+	    regmap_read(map, SMB2_USB_RT_STS, &usb) ||
+	    regmap_read(map, SMB2_DC_RT_STS, &dc) ||
+	    regmap_read(map, SMB2_POWER_PATH, &path) ||
+	    regmap_read(map, SMB2_STATUS1, &state) ||
+	    regmap_read(map, SMB2_QNOVO_CMD, &qnovo) ||
+	    pmi8998_status(map, path, &e->status, &type))
+		return -ENODATA;
+
+	e->input = (usb | dc) & SMB2_PLUGIN;
+	e->done = (state & SMB2_STATE) == SMB2_TERMINATE;
+	e->qnovo = qnovo & SMB2_QNOVO_ENABLE;
+	e->temp = pmi8998_decic(temp);
+	if ((e->done && e->status != POWER_SUPPLY_STATUS_FULL) ||
+	    (!e->input && e->status == POWER_SUPPLY_STATUS_CHARGING))
+		return -EAGAIN;
+	return 0;
+}
+
+int monterey_gauge_event(struct regmap *map, struct pmi8998_event *event)
+{
+	struct pmi8998_event a = {}, b = {
+		.min_temp = 150, .max_temp = 450, .start_pct = 15,
+		.max_inc = 5, .max_dec = 100,
+	};
+	int ret;
+
+	ret = monterey_gauge_sample(map, &a);
+	if (ret)
+		return ret;
+	ret = monterey_gauge_sample(map, &b);
+	if (ret)
+		return ret;
+	if (a.input != b.input || a.done != b.done || a.qnovo != b.qnovo ||
+	    a.temp != b.temp || a.status != b.status)
+		return -EAGAIN;
+	*event = b;
+	return 0;
+}
+
 /*
  * Apply only to a fresh, independently identified pack. Keep diagnostic
  * history separate. Without a complete history require the smaller vote
@@ -484,11 +597,11 @@ int monterey_pack_limits(struct regmap *map, bool v1, const struct monterey_perm
 	if (jeita[0] < 62 || jeita[1] < 82 || jeita[2] > 160 || jeita[3] > 160 ||
 	    jeita[0] >= jeita[1] || jeita[1] >= jeita[2] || jeita[2] > jeita[3] ||
 	    temp <= jeita[1] * 500 - 30000 || temp >= jeita[2] * 500 - 30000 ||
-	    limits->current_ua <= 0 || limits->current_ua > 1900000 ||
+	    limits->current_ua > 1900000 ||
 	    uv < 3600000 || uv >= 4300000 || permit->profile < 0 || permit->profile > 1)
 		return -EPERM;
 
-	decic = ((temp + 273000 + 500) / 1000 - 273) * 10;
+	decic = pmi8998_decic(temp);
 	ranges.fcc = decic > 150 ? 2 : 1;
 	ranges.fv = 2;
 	ranges.step = permit->profile ? 2 : 1;
@@ -497,6 +610,7 @@ int monterey_pack_limits(struct regmap *map, bool v1, const struct monterey_perm
 	if (vote.disabled || !ranges.step)
 		return -EPERM;
 
+	/* The caller checks the sign against the live USB power path. */
 	limits->fcc_ua = min(vote.fcc_ua, permit->fcc_ua);
 	limits->fv_uv = min(vote.fv_uv, permit->fv_uv);
 	limits->voltage_uv = uv;
@@ -504,29 +618,35 @@ int monterey_pack_limits(struct regmap *map, bool v1, const struct monterey_perm
 }
 #endif
 
-static void monterey_sample(struct pmi8998_pack *pack, bool charging)
+static bool monterey_sample(struct pmi8998_pack *pack, bool charging)
 {
+	struct monterey_ranges previous[2];
+	bool changed;
 	int id = 0, temp, uv, i;
 
 	if (!pack->monterey)
-		return;
+		return false;
 
 	if (charging && !pmi8998_read_temp(pack->map, &temp) &&
 	    !pmi8998_measure(pack, true, &uv) && uv > 0)
 		id = monterey_read_pack_id(pack->map);
 
 	mutex_lock(&pack->vote_lock);
-	if (!id || id != pack->id_kohm)
+	memcpy(previous, pack->ranges, sizeof(previous));
+	changed = id != pack->id_kohm;
+	if (!id || changed)
 		memset(pack->ranges, 0, sizeof(pack->ranges));
 	pack->id_kohm = id;
 	if (id) {
 		/* Match Gen3 rounding to whole kelvin before converting to deci-C. */
-		pack->temp_decic = ((temp + 273000 + 500) / 1000 - 273) * 10;
+		pack->temp_decic = pmi8998_decic(temp);
 		pack->voltage_uv = uv;
 		for (i = 0; i < 2; i++)
 			monterey_update_ranges(&pack->ranges[i], i, pack->temp_decic, uv);
 	}
+	changed |= memcmp(previous, pack->ranges, sizeof(previous)) != 0;
 	mutex_unlock(&pack->vote_lock);
+	return changed;
 }
 
 static int monterey_votes_show(struct seq_file *s, void *unused)
@@ -576,13 +696,18 @@ static void monterey_init_votes(struct device *dev, struct pmi8998_pack *pack)
 		return;
 
 	mutex_init(&pack->vote_lock);
+	pack->monterey = true;
 	file = debugfs_create_file("monterey_charge_votes", 0400, NULL, pack,
 				   &monterey_votes_fops);
-	if (!IS_ERR_OR_NULL(file) && !devm_add_action_or_reset(dev, monterey_remove_votes, file))
-		pack->monterey = true;
+	if (!IS_ERR_OR_NULL(file)) {
+		int ret = devm_add_action_or_reset(dev, monterey_remove_votes, file);
+
+		if (ret)
+			dev_dbg(dev, "charge votes debugfs unavailable: %d\n", ret);
+	}
 }
 #else
-static void monterey_sample(struct pmi8998_pack *pack, bool charging) { }
+static bool monterey_sample(struct pmi8998_pack *pack, bool charging) { return false; }
 static void monterey_init_votes(struct device *dev, struct pmi8998_pack *pack) { }
 #endif
 
@@ -593,27 +718,34 @@ static void pmi8998_poll(struct work_struct *work)
 						 struct pmi8998_pack, poll);
 	union power_supply_propval val;
 	unsigned int path, usb, dc;
-	int status, capacity, health, icl;
+	int status, capacity, health, icl, charge_type, temp;
+	bool path_valid, votes_changed;
 
-	if (regmap_read(pack->map, SMB2_POWER_PATH, &path) ||
-	    regmap_read(pack->map, SMB2_USB_RT_STS, &usb) ||
-	    regmap_read(pack->map, SMB2_DC_RT_STS, &dc)) {
-		monterey_sample(pack, false);
-		goto requeue;
-	}
+	path_valid = !regmap_read(pack->map, SMB2_POWER_PATH, &path) &&
+		     !regmap_read(pack->map, SMB2_USB_RT_STS, &usb) &&
+		     !regmap_read(pack->map, SMB2_DC_RT_STS, &dc);
 
 	if (pmi8998_pack_property(pack->battery, POWER_SUPPLY_PROP_CAPACITY, &val))
 		capacity = -1;
 	else
 		capacity = val.intval;
 
-	if (pmi8998_status(pack->map, path, &status))
+	if (!path_valid || pmi8998_status(pack->map, path, &status, &charge_type)) {
 		status = POWER_SUPPLY_STATUS_UNKNOWN;
+		charge_type = POWER_SUPPLY_CHARGE_TYPE_UNKNOWN;
+	}
 
-	monterey_sample(pack, capacity >= 0 && status == POWER_SUPPLY_STATUS_CHARGING);
-	path &= SMB2_USE_USB | SMB2_USE_DC | SMB2_VALID;
-	path |= (usb & SMB2_PLUGIN) << 8;
-	path |= (dc & SMB2_PLUGIN) << 16;
+	votes_changed = monterey_sample(pack, capacity >= 0 &&
+					status == POWER_SUPPLY_STATUS_CHARGING);
+	if (path_valid) {
+		path &= SMB2_USE_USB | SMB2_USE_DC | SMB2_VALID;
+		path |= (usb & SMB2_PLUGIN) << 8;
+		path |= (dc & SMB2_PLUGIN) << 16;
+	}
+	if (pmi8998_pack_property(pack->battery, POWER_SUPPLY_PROP_TEMP, &val))
+		temp = INT_MIN;
+	else
+		temp = val.intval;
 	if (pmi8998_pack_property(pack->battery, POWER_SUPPLY_PROP_HEALTH, &val))
 		health = POWER_SUPPLY_HEALTH_UNKNOWN;
 	else
@@ -624,22 +756,29 @@ static void pmi8998_poll(struct work_struct *work)
 		icl = val.intval;
 	if (pmi8998_input_property(pack->usb, POWER_SUPPLY_PROP_USB_TYPE, &val))
 		val.intval = POWER_SUPPLY_USB_TYPE_UNKNOWN;
-	if (path != pack->last_path || val.intval != pack->last_usb_type ||
-	    icl != pack->last_icl)
+	if (path_valid && (path != pack->last_path ||
+	    val.intval != pack->last_usb_type || icl != pack->last_icl))
 		power_supply_changed(pack->usb);
-	pack->last_usb_type = val.intval;
-	pack->last_icl = icl;
-	if (path != pack->last_path)
+	if (path_valid) {
+		pack->last_usb_type = val.intval;
+		pack->last_icl = icl;
+	}
+	if (path_valid && path != pack->last_path)
 		power_supply_changed(pack->dc);
-	if (path != pack->last_path || status != pack->last_status ||
+	if (pack->resumed || temp != pack->last_temp || votes_changed ||
+	    (path_valid && path != pack->last_path) ||
+	    status != pack->last_status || charge_type != pack->last_charge_type ||
 	    capacity != pack->last_capacity || health != pack->last_health)
 		power_supply_changed(pack->battery);
 
-	pack->last_path = path;
+	if (path_valid)
+		pack->last_path = path;
+	pack->resumed = false;
+	pack->last_temp = temp;
 	pack->last_status = status;
+	pack->last_charge_type = charge_type;
 	pack->last_health = health;
 	pack->last_capacity = capacity;
-requeue:
 	queue_delayed_work(system_freezable_power_efficient_wq, &pack->poll,
 			   msecs_to_jiffies(5000));
 }
@@ -686,24 +825,297 @@ static int pmi8998_register_pack(struct device *dev, struct regmap *map, bool v1
 	ret = devm_delayed_work_autocancel(dev, &pack->poll, pmi8998_poll);
 	if (ret)
 		return ret;
-	dev_set_drvdata(dev, &pack->poll);
+	dev_set_drvdata(dev, pack);
 	queue_delayed_work(system_freezable_power_efficient_wq, &pack->poll, 0);
 	return 0;
 }
 #endif
 
+#if IS_ENABLED(CONFIG_CHARGER_MONTEREY)
+static void monterey_gauge_drop(struct pmi8998_pack *pack)
+{
+	if (!pack || !pack->report)
+		return;
+	pmi8998_report_detach(pack->report);
+	pack->report = NULL;
+	pack->provider->release(pack->provider->ctx);
+	pack->provider = NULL;
+}
+
+#define VS1_BATT_MISS_CFG	(BATT_INFO_BASE + 0x6b)
+#define VS1_BM_FROM_ID		BIT(0)
+
+/* qpnp-fg-gen3.c fg_get_batt_id(). Only a pinned VS1 owner may
+ * temporarily disable detection by ID. Restore it even on ADC failure.
+ */
+static int monterey_gauge_identify(struct regmap *map, struct iio_channel *channel)
+{
+	unsigned int cfg, after;
+	int ret, restore, ohms, temp;
+
+	if (pmi8998_gauge_ready(map) || pmi8998_read_temp(map, &temp) ||
+	    regmap_read(map, VS1_BATT_MISS_CFG, &cfg) || !(cfg & VS1_BM_FROM_ID))
+		return -ENODATA;
+	ret = regmap_clear_bits(map, VS1_BATT_MISS_CFG, VS1_BM_FROM_ID);
+	if (!ret && (regmap_read(map, VS1_BATT_MISS_CFG, &after) ||
+		     after != (cfg & ~VS1_BM_FROM_ID)))
+		ret = -EIO;
+	if (!ret) {
+		ret = iio_read_channel_processed(channel, &ohms);
+		if (!ret)
+			msleep(200);
+	}
+	restore = regmap_set_bits(map, VS1_BATT_MISS_CFG, VS1_BM_FROM_ID);
+	if (restore || regmap_read(map, VS1_BATT_MISS_CFG, &after) || after != cfg)
+		return -EUCLEAN;
+	if (ret)
+		return ret < 0 ? ret : -EIO;
+	if (ohms <= 0 || ohms % 1000 || pmi8998_read_temp(map, &temp) ||
+	    pmi8998_gauge_ready(map))
+		return -ENODATA;
+	return monterey_match_kohm(ohms / 1000) ?: -ENODEV;
+}
+
+static int monterey_gauge_profile(struct device_node *node, int id, u8 *image)
+{
+	struct device_node *table __free(device_node) = of_parse_phandle(node,
+								"qcom,battery-data", 0);
+	bool found = false;
+	u32 kohm, tolerance;
+
+	if (!table || of_property_read_u32(table, "qcom,batt-id-range-pct", &tolerance) ||
+	    tolerance != 15)
+		return -EINVAL;
+	for_each_available_child_of_node_scoped(table, child) {
+		if (of_property_read_u32(child, "qcom,batt-id-kohm", &kohm))
+			return -EINVAL;
+		if (kohm != id)
+			continue;
+		if (found || of_property_count_u8_elems(child, "qcom,fg-profile-data") != 224 ||
+		    of_property_read_u8_array(child, "qcom,fg-profile-data", image, 224))
+			return -EINVAL;
+		found = true;
+	}
+	return found ? 0 : -ENODEV;
+}
+
+/* Verify the same grant before and after ADC settling. The owner must pin
+ * detector control and exclusion through restoration even on expiration.
+ */
+static int monterey_gauge_select(struct pmi8998_pack *pack,
+				  struct pmi8998_report_owner *owner)
+{
+	struct device *dev = pack->battery->dev.parent;
+	struct iio_channel *channel;
+	u64 generation = 0, expiry = 0, again = 0, until = 0, now;
+	int id, ret;
+
+	if (!IS_REACHABLE(CONFIG_QCOM_SPMI_RRADC))
+		return -EOPNOTSUPP;
+	if (!owner->native_writes || !owner->native_events || owner->vs1_profile ||
+	    owner->reload_image || owner->prime || owner->save || owner->verify_prime ||
+	    owner->snapshot || !owner->verify || !pmi8998_sleep_policy(owner))
+		return -EINVAL;
+	channel = iio_channel_get(dev, "rradc_batt_id");
+	if (IS_ERR(channel))
+		return PTR_ERR(channel);
+	ret = owner->verify(owner->ctx, &generation, &expiry);
+	if (ret || !generation || expiry <= ktime_get_boottime_ns()) {
+		iio_channel_release(channel);
+		return ret < 0 ? ret : -ESTALE;
+	}
+	id = monterey_gauge_identify(pack->map, channel);
+	iio_channel_release(channel);
+	if (id < 0)
+		return id;
+	if (id != monterey_read_pack_id(pack->map))
+		return -ESTALE;
+	ret = monterey_gauge_profile(dev->of_node, id, pack->image);
+	if (ret)
+		return ret;
+	ret = owner->verify(owner->ctx, &again, &until);
+	now = ktime_get_boottime_ns();
+	if (ret || again != generation || now >= expiry || now >= until)
+		return ret < 0 ? ret : -ESTALE;
+	owner->acquired_generation = generation;
+	owner->acquired_until = expiry;
+	owner->vs1_profile = &pack->profile;
+	owner->vs1_id_kohm = id;
+	if (owner->allow_profile_reload &&
+	    of_property_read_bool(dev->of_node, "qcom,fg-force-load-profile"))
+		owner->reload_image = &pack->image;
+	return id;
+}
+
+/* RRADC data can be stale. A mismatch vetoes the operation, while a
+ * match never replaces the provider's physical pack and generation checks.
+ */
+static inline int monterey_gauge_check_pack(struct regmap *map, int id)
+{
+	unsigned int cfg;
+	int temp;
+
+	if (pmi8998_gauge_ready(map) || pmi8998_read_temp(map, &temp) ||
+	    regmap_read(map, VS1_BATT_MISS_CFG, &cfg) || !(cfg & VS1_BM_FROM_ID) ||
+	    id <= 0 || monterey_read_pack_id(map) != id)
+		return -ESTALE;
+	return 0;
+}
+
+static int monterey_gauge_claim(struct pmi8998_pack *pack,
+				const struct monterey_gauge_provider *provider)
+{
+	struct pmi8998_report_owner owner = {};
+	struct pmi8998_report *report;
+	int id, ret;
+
+	if (pack->report)
+		return -EBUSY;
+	if (provider->acquire_vs1) {
+		ret = provider->acquire_vs1(provider->ctx, &owner);
+		if (ret)
+			return ret < 0 ? ret : -EPERM;
+		id = monterey_gauge_select(pack, &owner);
+		owner.check_pack = monterey_gauge_check_pack;
+		if (id < 0) {
+			ret = id;
+			goto release;
+		}
+	} else {
+		id = monterey_read_pack_id(pack->map);
+		if (!id || pmi8998_gauge_ready(pack->map))
+			return -ENODATA;
+		ret = provider->acquire(provider->ctx, id, &owner);
+		if (ret)
+			return ret < 0 ? ret : -EPERM;
+	}
+	if ((!provider->acquire_vs1 && (owner.allow_profile_reload || owner.reload_image)) ||
+	    !owner.native_events || !pmi8998_sleep_policy(&owner) || !owner.verify ||
+	    (owner.discard_history && !provider->acquire_vs1) ||
+	    (!owner.native_writes && !owner.verify_prime) ||
+	    (owner.vs1_profile && owner.vs1_id_kohm != id) ||
+	    id != monterey_read_pack_id(pack->map)) {
+		ret = -ESTALE;
+		goto release;
+	}
+	report = pmi8998_report_attach(pack->battery, pack->map, &owner, NULL);
+	if (IS_ERR(report)) {
+		ret = PTR_ERR(report);
+		goto release;
+	}
+	pack->provider = provider;
+	pack->report = report;
+	return 0;
+release:
+	provider->release(provider->ctx);
+	return ret;
+}
+
+/* Single built-in board provider. No DT-derived authority.
+ * Register during serialized early init, before the platform driver.
+ */
+static const struct monterey_gauge_provider *boot_provider __ro_after_init;
+
+int __init monterey_gauge_boot_provider(const struct monterey_gauge_provider *provider)
+{
+	if (!provider || !provider->acquire_vs1 || provider->acquire || !provider->release)
+		return -EINVAL;
+	if (boot_provider)
+		return -EBUSY;
+	boot_provider = provider;
+	return 0;
+}
+
+/* Probe already holds the device lock. Never recurse through bind(). */
+static int monterey_gauge_boot(struct pmi8998_pack *pack)
+{
+	if (!boot_provider || !pack || !pack->monterey)
+		return 0;
+	return monterey_gauge_claim(pack, boot_provider);
+}
+
+static struct platform_driver pmi8998_pack_driver;
+
+int monterey_gauge_bind(struct power_supply *battery,
+			const struct monterey_gauge_provider *provider, bool bind)
+{
+	struct pmi8998_pack *pack;
+	struct device *dev;
+	int ret = -ENODEV;
+
+	if (!battery || battery->desc != &pmi8998_pack_desc || !battery->dev.parent ||
+	    !provider || !provider->release || !!provider->acquire == !!provider->acquire_vs1)
+		return -EINVAL;
+	dev = battery->dev.parent;
+	device_lock(dev);
+	if (dev->driver != &pmi8998_pack_driver.driver)
+		goto unlock;
+	pack = dev_get_drvdata(dev);
+	if (!pack || !pack->monterey || pack->battery != battery)
+		goto unlock;
+	if (pack->sleeping) {
+		ret = -EBUSY;
+	} else if (bind) {
+		ret = monterey_gauge_claim(pack, provider);
+	} else if (pack->provider == provider) {
+		monterey_gauge_drop(pack);
+		ret = 0;
+	}
+unlock:
+	device_unlock(dev);
+	return ret;
+}
+
+static void pmi8998_pack_remove(struct platform_device *pdev)
+{
+	monterey_gauge_drop(dev_get_drvdata(&pdev->dev));
+}
+
+static int pmi8998_pack_suspend(struct device *dev)
+{
+	struct pmi8998_pack *pack = dev_get_drvdata(dev);
+	int ret;
+
+	if (!pack)
+		return 0;
+	pack->sleeping = true;
+	if (!pack->report)
+		return 0;
+	ret = pmi8998_report_suspend(pack->report);
+	if (ret) {
+		pack->sleeping = false;
+		monterey_gauge_drop(pack);
+	}
+	return ret;
+}
+#else
+#define pmi8998_pack_suspend NULL
+#endif
+
 static int pmi8998_pack_resume(struct device *dev)
 {
-	struct delayed_work *poll = dev_get_drvdata(dev);
+#if IS_ENABLED(CONFIG_QCOM_PMI8998_BATT_DIAGNOSTICS)
+	struct pmi8998_pack *pack = dev_get_drvdata(dev);
 
 	/* Recheck firmware-managed inputs on thaw, even after a short sleep. */
-	if (poll)
-		mod_delayed_work(system_freezable_power_efficient_wq, poll, 0);
+	if (pack) {
+		/* The freezable worker cannot run until devices have resumed. */
+#if IS_ENABLED(CONFIG_CHARGER_MONTEREY)
+		pack->sleeping = false;
+		if (pack->report && pmi8998_report_resume(pack->report)) {
+			dev_warn(dev, "gauge continuity lost, dropping report\n");
+			monterey_gauge_drop(pack);
+		}
+#endif
+		pack->resumed = true;
+		mod_delayed_work(system_freezable_power_efficient_wq, &pack->poll, 0);
+	}
+#endif
 
 	return 0;
 }
 
-static DEFINE_SIMPLE_DEV_PM_OPS(pmi8998_pack_pm_ops, NULL, pmi8998_pack_resume);
+static DEFINE_SIMPLE_DEV_PM_OPS(pmi8998_pack_pm_ops, pmi8998_pack_suspend, pmi8998_pack_resume);
 
 static int pmi8998_pack_probe(struct platform_device *pdev)
 {
@@ -748,6 +1160,11 @@ static int pmi8998_pack_probe(struct platform_device *pdev)
 		dev_warn(dev, "battery diagnostics unavailable: %d\n", ret);
 	} else {
 		devres_remove_group(dev, NULL);
+#if IS_ENABLED(CONFIG_CHARGER_MONTEREY)
+		ret = monterey_gauge_boot(dev_get_drvdata(dev));
+		if (ret)
+			dev_warn(dev, "APPS gauge unavailable: %d\n", ret);
+#endif
 	}
 #endif
 	return 0;
@@ -761,6 +1178,9 @@ MODULE_DEVICE_TABLE(of, pmi8998_pack_match);
 
 static struct platform_driver pmi8998_pack_driver = {
 	.probe = pmi8998_pack_probe,
+#if IS_ENABLED(CONFIG_CHARGER_MONTEREY)
+	.remove = pmi8998_pack_remove,
+#endif
 	.driver = {
 		.name = "pmi8998-batt-info",
 		.of_match_table = pmi8998_pack_match,
