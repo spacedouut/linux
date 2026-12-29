@@ -7,8 +7,8 @@ common commit `6843a162df60`. Older experiments are preserved under `archive/mon
 ## Build the Quest 1 SteamOS snapshot
 
 This branch, `integration/quest1-steamos-7.2`, collects the Samsung PVT B port in one checkout.
-The [kernel snapshot](https://github.com/spacedouut/linux/commit/1139f6c689feb4f74a7f6279698c130412f9668a)
-contains the exact sources used for the 7.2 handoff. Development continues through the layers below.
+The [original kernel snapshot](https://github.com/spacedouut/linux/commit/1139f6c689feb4f74a7f6279698c130412f9668a)
+contains the sources from the first 7.2 handoff. The branch also includes the follow-up changes below.
 
 On Ubuntu, run these commands in a fresh directory. No headset, calibration log or firmware is needed
 to compile the kernel.
@@ -17,9 +17,10 @@ to compile the kernel.
 sudo apt-get install build-essential git gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu bc bison flex libelf-dev libssl-dev perl python3
 git clone --depth 1 --branch integration/quest1-steamos-7.2 https://github.com/spacedouut/linux.git
 cd linux
-export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION=''
-export KBUILD_BUILD_USER=monterey KBUILD_BUILD_HOST=builder KBUILD_BUILD_VERSION=1
-export KBUILD_BUILD_TIMESTAMP='2026-12-27T06:45:00Z'
+export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION=${LOCALVERSION-}
+export KBUILD_BUILD_USER=${KBUILD_BUILD_USER:-monterey} KBUILD_BUILD_HOST=${KBUILD_BUILD_HOST:-builder}
+export KBUILD_BUILD_VERSION=${KBUILD_BUILD_VERSION:-1}
+export KBUILD_BUILD_TIMESTAMP=${KBUILD_BUILD_TIMESTAMP:-2026-12-27T06:45:00Z}
 make monterey_defconfig
 make -j4 Image.gz modules qcom/msm8998-oculus-monterey-pvt-b-sdc-steamos.dtb
 ```
@@ -27,6 +28,14 @@ make -j4 Image.gz modules qcom/msm8998-oculus-monterey-pvt-b-sdc-steamos.dtb
 The kernel is in `arch/arm64/boot/Image.gz` and the DTB is under `arch/arm64/boot/dts/qcom/`.
 The SteamOS session uses `drivers/misc/monterey-ashmem.ko`, `drivers/bluetooth/btqca.ko` and
 `drivers/bluetooth/hci_uart.ko`. Firmware, the boot ramdisk and the installed OS remain separate.
+
+The SteamOS DTB uses the bootloader's existing 1 MiB ramoops area. Save any previous crash
+logs before the first boot. USB uses the SuperSpeed PHY and Type-C orientation switch. The
+connector remains a device and power sink. There is no automatic VBUS source grant.
+
+The governor starts as `schedutil`. Nicolas’ `device/holo-perf.sh` can select `interactive`
+and tune each cluster through its policy directory. Cooling uses the fan trips and hysteresis
+from the device tree. A cool standby request can keep the fan off across incidental wakes.
 
 This is a development build. Runtime GPU voltage calibration needs hardware verification.
 Earlier SteamVR sessions reported GPU translation faults and Wi-Fi DMA faults remain unresolved.

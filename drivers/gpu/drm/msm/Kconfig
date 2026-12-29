@@ -33,7 +33,7 @@ config DRM_MSM
 	  DRM/KMS driver for MSM/snapdragon.
 
 config DRM_MSM_A540_KGSL
-	bool "Adreno 540 KGSL compatibility for bring-up"
+	bool "Adreno 540 KGSL compatibility"
 	depends on DRM_MSM=y && ARM64 && ARM64_4K_PAGES
 	select DMABUF_HEAPS
 	select DMABUF_HEAPS_SYSTEM
@@ -44,29 +44,27 @@ config DRM_MSM_A540_KGSL
 	  KGSL command submission requires it too.
 
 config DRM_MSM_A540_TZ
-	bool "Adreno 540 TrustZone devfreq governor (experimental)"
+	bool "Adreno 540 TrustZone devfreq governor"
 	depends on DRM_MSM_A540_KGSL && PM_DEVFREQ && QCOM_SCM_ADDON
 	default n
 	help
-	  Register the experimental msm-adreno-tz governor. Firmware
+	  Register the msm-adreno-tz governor. Firmware
 	  compatibility and lifecycle require device validation.
 	  Use performance for a single OPP and DCVS for a full table.
-	  Leave disabled unless developing that governor.
 
 config DRM_MSM_A540_PRIVATE_VM
 	bool "Require private single-ring A540 GPU page tables"
 	depends on DRM_MSM_A540_KGSL && ARM_SMMU_QCOM=y
 	help
-	  Experimental bring-up only. Include msm8998-adreno-smmu.dtsi
+	  Include msm8998-adreno-smmu.dtsi
 	  after the SoC description. Require split translation and a private
 	  TTBR0 per open. Disable A540 preemption, native unprivileged submits,
 	  VM_BIND and in-ring submits. Device node permissions allow KGSL
 	  properties, contexts and buffer management without CAP_SYS_RAWIO.
 	  Private page tables do not validate GPU command streams.
-	  Leave disabled on normal systems.
 
 config DRM_MSM_A540_KGSL_RENDER
-	bool "Experimental A540 KGSL submission from render clients"
+	bool "A540 KGSL submission from render clients"
 	depends on DRM_MSM_A540_PRIVATE_VM && !DRM_MSM_GPU_SUDO
 	help
 	  Allow the owner of a KGSL file to submit indirect buffers and
@@ -74,8 +72,7 @@ config DRM_MSM_A540_KGSL_RENDER
 	  readback and same-address translation tests on each GPU start.
 	  Like downstream KGSL this trusts the command processor firmware
 	  to enforce IB privileges. This is not a software packet validator.
-	  For controlled testing with trusted clients only. Leave disabled
-	  on normal systems.
+	  Restrict access to the KGSL device node to trusted render clients.
 
 config DRM_MSM_GPU_STATE
 	bool
