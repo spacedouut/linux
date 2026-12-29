@@ -393,7 +393,7 @@ static struct miscdevice monterey_ashmem = {
 };
 /* An O_PATH fd can retain a backing inode after its last open file closes.
  * Its i_fop points into this module, so ordinary module removal is unsafe.
- * Deliberately omit an exit function; reboot to remove this experimental code.
+ * Omit an exit function so a modular build stays loaded.
  */
 static int __init monterey_ashmem_init(void)
 {

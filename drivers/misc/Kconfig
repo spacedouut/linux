@@ -693,11 +693,11 @@ config MONTEREY_IPD
 
 config MONTEREY_ASHMEM
 	tristate "Quest 1 ashmem tracking regions"
-	depends on ARM64 && TMPFS && ANDROID_BINDER_IPC && SYNCBOSS && m
+	depends on ARM64 && TMPFS
 	help
 	  Provide non-executable /dev/ashmem shared regions for the Quest 1
 	  Android 10 tracking stack. Supports name, size, protection, mapping
-	  and pin/purge operations. Read and seek are unsupported. Load with
-	  the matching legacy camera and ADSP RPC interfaces.
+	  and pin/purge operations. Read and seek are unsupported.
+	  A modular build cannot be unloaded while backing inodes may exist.
 
 endmenu
