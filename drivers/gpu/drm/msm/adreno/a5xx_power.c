@@ -263,8 +263,13 @@ int a540_gpmu_set_rate(struct msm_gpu *gpu, unsigned long rate)
 		a5xx_gpu->gpmu_fault = true;
 		dev_err_ratelimited(dev, "GPMU level change failed: OPP %d, post %d\n",
 				    ret, post);
-		if (actual != low && dev_pm_opp_set_rate(dev, low))
-			dev_err_ratelimited(dev, "GPMU fallback clock failed\n");
+		if (actual != low) {
+			int fallback = dev_pm_opp_set_rate(dev, low);
+
+			if (fallback || clk_get_rate(gpu->core_clk) != low)
+				dev_err_ratelimited(dev, "GPMU fallback clock failed: %d\n",
+						    fallback ?: -EIO);
+		}
 		return ret ?: post ?: -EIO;
 	}
 
