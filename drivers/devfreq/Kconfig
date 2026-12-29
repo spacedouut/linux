@@ -163,4 +163,14 @@ config ARM_SUN8I_A33_MBUS_DEVFREQ
 
 source "drivers/devfreq/event/Kconfig"
 
+config ARM_MSM8998_DEVFREQ
+	bool "MSM8998 v2 APSS and Adreno memory bandwidth"
+	depends on ARCH_QCOM && QCOM_CLK_SMD_RPM=y && ARM64
+	select DEVFREQ_GOV_PERFORMANCE
+	select DEVFREQ_GOV_POWERSAVE
+	help
+	  Enable active-only BIMC clock and EBI bandwidth requests on
+	  MSM8998 v2 systems where these are the exclusive Linux voters.
+	  Leave disabled with a separate BIMC interconnect provider.
+
 endif # PM_DEVFREQ
