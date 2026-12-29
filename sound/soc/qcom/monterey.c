@@ -22,6 +22,8 @@ module_param(bench_output, bool, 0400);
 MODULE_PARM_DESC(bench_output, "Permit explicit minimum-gain routes for off-head testing");
 
 #define MONTEREY_RATE	48000
+#define MONTEREY_JACK_RETRIES	3
+#define MONTEREY_JACK_DEBOUNCE_MS	150
 
 struct monterey {
 	struct snd_soc_card card;
@@ -39,6 +41,7 @@ struct monterey {
 	bool wide;
 	bool clocked;
 	int plugged;
+	unsigned int jack_retries;
 	struct delayed_work jack_work;
 	struct delayed_work start_work;
 	struct notifier_block ssr;
@@ -47,11 +50,13 @@ struct monterey {
 	unsigned int route;
 	u8 mic_volume[2];
 	bool mic;
+	bool mic_array;
 	bool playing;
 	bool capturing;
 	bool settled;
 	bool blocked;
 	bool adsp_down;
+	u32 adsp_epoch;
 };
 
 /* Auto is a card policy. Only pass physical outputs to the codec. */
@@ -92,12 +97,23 @@ static void monterey_switch_notify(struct monterey *m, unsigned int index)
 			       &m->switch_id[index]);
 }
 
+/* Report the selected UCM device even when Auto owns the route. */
+static unsigned int monterey_selected(struct monterey *m)
+{
+	if (m->route != MONTEREY_AUTO)
+		return m->route;
+	if (m->plugged < 0)
+		return CM7104_OFF;
+	return m->plugged ? CM7104_HEADPHONE : CM7104_SPEAKER;
+}
+
 /* A second plug can clear the route without changing Headphone Jack. */
 static void monterey_clear_route(struct monterey *m)
 {
 	if (m->route == CM7104_OFF)
 		return;
-	monterey_switch_notify(m, m->route);
+	if (monterey_selected(m))
+		monterey_switch_notify(m, monterey_selected(m));
 	m->route = CM7104_OFF;
 	snd_ctl_notify(m->card.snd_card, SNDRV_CTL_EVENT_MASK_VALUE, &m->route_id);
 }
@@ -126,10 +142,7 @@ static int monterey_output(struct monterey *m)
 			monterey_clear_route(m);
 		return ret;
 	}
-	if (m->route == MONTEREY_AUTO)
-		route = m->plugged ? CM7104_HEADPHONE : CM7104_SPEAKER;
-	else
-		route = m->route;
+	route = monterey_selected(m);
 
 	if (!monterey_allowed(m, route))
 		goto changed;
@@ -183,11 +196,24 @@ static void monterey_jack(struct work_struct *work)
 		    delayed_work_pending(&m->jack_work))
 			return;
 		plugged = monterey_detect(m);
+		/* An IRQ concurrent with the reads owns the next debounce. */
+		if (atomic_read(&m->pending_edges) ||
+		    delayed_work_pending(&m->jack_work))
+			return;
 		m->plugged = plugged;
-		if (plugged < 0)
+		if (plugged < 0) {
+			monterey_off(m);
 			monterey_clear_route(m);
-		else if (m->route == MONTEREY_AUTO && m->playing && m->settled)
-			monterey_output(m);
+			cm7104_set_output(m->codec, CM7104_OFF);
+			if (m->jack_retries++ < MONTEREY_JACK_RETRIES)
+				mod_delayed_work(system_percpu_wq, &m->jack_work,
+					msecs_to_jiffies(MONTEREY_JACK_DEBOUNCE_MS));
+		} else if (m->route == MONTEREY_AUTO) {
+			if (m->playing && m->settled)
+				monterey_output(m);
+			if (monterey_selected(m))
+				monterey_switch_notify(m, monterey_selected(m));
+		}
 	}
 	if (plugged >= 0)
 		snd_soc_jack_report(&m->jack, plugged ? SND_JACK_HEADPHONE : 0,
@@ -199,8 +225,12 @@ static void monterey_rescan(struct monterey *m)
 	/* Break before make, even when the combined jack stays asserted. */
 	if (monterey_off(m) || m->route != MONTEREY_AUTO)
 		monterey_clear_route(m);
+	else if (monterey_selected(m))
+		monterey_switch_notify(m, monterey_selected(m));
 	m->plugged = -1;
-	mod_delayed_work(system_percpu_wq, &m->jack_work, msecs_to_jiffies(150));
+	m->jack_retries = 0;
+	mod_delayed_work(system_percpu_wq, &m->jack_work,
+			 msecs_to_jiffies(MONTEREY_JACK_DEBOUNCE_MS));
 }
 
 static irqreturn_t monterey_irq(int irq, void *data)
@@ -238,8 +268,9 @@ static void monterey_capture_fault(struct monterey *m)
 
 static int monterey_capture(struct monterey *m, bool enable)
 {
-	int ret = cm7104_set_capture(m->codec, enable, m->mic_volume);
+	int ret;
 
+	ret = cm7104_set_capture(m->codec, enable, m->mic_array, m->mic_volume);
 	if (ret)
 		monterey_capture_fault(m);
 	return ret;
@@ -287,10 +318,30 @@ static int monterey_ssr(struct notifier_block *nb, unsigned long event, void *da
 	if (event == QCOM_SSR_BEFORE_SHUTDOWN) {
 		guard(mutex)(&m->lock);
 		m->adsp_down = true;
+		m->adsp_epoch++;
 		monterey_stop(m);
 	}
 	return NOTIFY_OK;
 }
+
+/* A stopped DSP invalidates open PCMs even before ALSA removes its nodes. */
+static ssize_t adsp_epoch_show(struct device *dev, struct device_attribute *attr,
+			       char *buf)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(dev_get_drvdata(dev));
+
+	guard(mutex)(&m->lock);
+	if (m->adsp_down)
+		return -EHOSTDOWN;
+	return sysfs_emit(buf, "%u\n", m->adsp_epoch);
+}
+static DEVICE_ATTR_RO(adsp_epoch);
+
+static struct attribute *monterey_attrs[] = {
+	&dev_attr_adsp_epoch.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(monterey);
 
 static void monterey_link_exit(struct snd_soc_pcm_runtime *rtd)
 {
@@ -298,6 +349,9 @@ static void monterey_link_exit(struct snd_soc_pcm_runtime *rtd)
 	int i;
 
 	monterey_quiesce(rtd->card);
+	/* The card has drained; the next binding must program its own clock. */
+	scoped_guard(mutex, &m->lock)
+		m->clocked = false;
 	if (m->notifier)
 		qcom_unregister_ssr_notifier(m->notifier, &m->ssr);
 	m->notifier = NULL;
@@ -315,7 +369,8 @@ static int monterey_link_init(struct snd_soc_pcm_runtime *rtd)
 	int i, ret;
 
 	m->blocked = true;
-	m->adsp_down = false;
+	scoped_guard(mutex, &m->lock)
+		m->adsp_down = false;
 	atomic_set(&m->pending_edges, 0);
 	memset(&m->jack, 0, sizeof(m->jack));
 	memset(m->irq, 0, sizeof(m->irq));
@@ -370,7 +425,7 @@ static int route_get(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
 
 static int monterey_set_route(struct monterey *m, unsigned int route, unsigned int source)
 {
-	unsigned int old = m->route;
+	unsigned int old = monterey_selected(m);
 	int ret;
 
 	if (route >= ARRAY_SIZE(outputs))
@@ -385,8 +440,8 @@ static int monterey_set_route(struct monterey *m, unsigned int route, unsigned i
 	ret = monterey_output(m);
 	if (old && old != source)
 		monterey_switch_notify(m, old);
-	if (m->route && m->route != source)
-		monterey_switch_notify(m, m->route);
+	if (monterey_selected(m) && monterey_selected(m) != source)
+		monterey_switch_notify(m, monterey_selected(m));
 	return ret ?: 1;
 }
 
@@ -396,6 +451,182 @@ static int route_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
 
 	guard(mutex)(&m->lock);
 	return monterey_set_route(m, val->value.enumerated.item[0], 0);
+}
+
+/* Meta DAC2 stereo steps, 0 through 87, in 0.75 dB increments. */
+static const DECLARE_TLV_DB_SCALE(headphone_volume_tlv, -6525, 75, 0);
+
+static int headphone_volume_get(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
+	u8 volume[2];
+	int ret;
+
+	guard(mutex)(&m->lock);
+	if (m->blocked || !m->codec)
+		return -EHOSTDOWN;
+	ret = cm7104_get_headphone_volume(m->codec, volume);
+	if (ret) {
+		monterey_stop(m);
+		cm7104_power_off(m->codec);
+		return ret;
+	}
+	val->value.integer.value[0] = volume[0];
+	val->value.integer.value[1] = volume[1];
+	return 0;
+}
+
+static int headphone_volume_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
+	u8 volume[2], old[2];
+	int i, ret, changed;
+
+	for (i = 0; i < 2; i++) {
+		if (val->value.integer.value[i] < 0 || val->value.integer.value[i] > 87)
+			return -EINVAL;
+		volume[i] = val->value.integer.value[i];
+	}
+	if ((volume[0] || volume[1]) &&
+	    (!IS_ENABLED(CONFIG_SND_SOC_MONTEREY_UNQUALIFIED_AUDIO) || !bench_output))
+		return -EPERM;
+
+	guard(mutex)(&m->lock);
+	if (m->blocked || !m->codec)
+		return -EHOSTDOWN;
+	ret = cm7104_get_headphone_volume(m->codec, old);
+	if (ret)
+		goto fail;
+	changed = !!memcmp(old, volume, sizeof(old));
+	/* Disconnect both amplifiers throughout the register transaction. */
+	ret = monterey_off(m);
+	if (ret)
+		goto fail;
+	ret = cm7104_set_headphone_volume(m->codec, volume);
+	if (ret)
+		goto fail;
+	ret = monterey_output(m);
+	if (ret)
+		goto fail;
+	return changed;
+fail:
+	monterey_stop(m);
+	cm7104_power_off(m->codec);
+	return ret;
+}
+
+static int speaker_volume_get(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
+	u8 volume[2];
+	int ret;
+
+	guard(mutex)(&m->lock);
+	if (m->blocked || !m->codec)
+		return -EHOSTDOWN;
+	ret = cm7104_get_speaker_volume(m->codec, volume);
+	if (ret) {
+		monterey_stop(m);
+		cm7104_power_off(m->codec);
+		return ret;
+	}
+	val->value.integer.value[0] = volume[0];
+	val->value.integer.value[1] = volume[1];
+	return 0;
+}
+
+static int speaker_volume_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
+	u8 volume[2], old[2];
+	int i, ret, changed;
+
+	for (i = 0; i < 2; i++) {
+		if (val->value.integer.value[i] < 0 || val->value.integer.value[i] > 31)
+			return -EINVAL;
+		volume[i] = val->value.integer.value[i];
+	}
+	if ((volume[0] || volume[1]) &&
+	    (!IS_ENABLED(CONFIG_SND_SOC_MONTEREY_UNQUALIFIED_AUDIO) || !bench_output))
+		return -EPERM;
+
+	guard(mutex)(&m->lock);
+	if (m->blocked || !m->codec)
+		return -EHOSTDOWN;
+	ret = cm7104_get_speaker_volume(m->codec, old);
+	if (ret)
+		goto fail;
+	changed = !!memcmp(old, volume, sizeof(old));
+	/* Disconnect both amplifiers throughout the register transaction. */
+	ret = monterey_off(m);
+	if (ret)
+		goto fail;
+	ret = cm7104_set_speaker_volume(m->codec, volume);
+	if (ret)
+		goto fail;
+	ret = monterey_output(m);
+	if (ret)
+		goto fail;
+	return changed;
+fail:
+	monterey_stop(m);
+	cm7104_power_off(m->codec);
+	return ret;
+}
+
+static const DECLARE_TLV_DB_SCALE(eq_band_tlv, -2000, 100, 0);
+static const DECLARE_TLV_DB_SCALE(eq_pre_tlv, -1200, 100, 0);
+
+static int eq_get(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
+	struct soc_mixer_control *mc = (void *)ctl->private_value;
+	u8 value;
+	int ret;
+
+	guard(mutex)(&m->lock);
+	if (m->blocked || !m->codec)
+		return -EHOSTDOWN;
+	ret = cm7104_get_eq(m->codec, mc->shift, &value);
+	if (!ret)
+		val->value.integer.value[0] = value;
+	return ret;
+}
+
+static int eq_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
+	struct soc_mixer_control *mc = (void *)ctl->private_value;
+	long value = val->value.integer.value[0];
+	u8 old;
+	int ret;
+
+	if (value < 0 || value > mc->max)
+		return -EINVAL;
+	if ((mc->shift || value) && (!IS_ENABLED(CONFIG_SND_SOC_MONTEREY_UNQUALIFIED_AUDIO) || !bench_output))
+		return -EPERM;
+	guard(mutex)(&m->lock);
+	if (m->blocked || !m->codec)
+		return -EHOSTDOWN;
+	ret = cm7104_get_eq(m->codec, mc->shift, &old);
+	if (ret)
+		goto fail;
+	if (old == value)
+		return 0;
+	ret = monterey_off(m);
+	if (ret)
+		goto fail;
+	ret = cm7104_set_eq(m->codec, mc->shift, value);
+	if (ret)
+		goto fail;
+	ret = monterey_output(m);
+	if (ret)
+		goto fail;
+	return 1;
+fail:
+	monterey_stop(m);
+	cm7104_power_off(m->codec);
+	return ret;
 }
 
 static const DECLARE_TLV_DB_SCALE(mic_volume_tlv, -1725, 75, 0);
@@ -434,6 +665,43 @@ static int mic_volume_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *v
 		return ret;
 	}
 	memcpy(m->mic_volume, volume, sizeof(volume));
+	return 1;
+}
+
+/*
+ * Raw capture and DSP array processing are independent. Opening the PCM
+ * must not enable the array when userspace supplies its own AEC.
+ */
+static int array_get(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
+
+	guard(mutex)(&m->lock);
+	val->value.integer.value[0] = m->mic_array;
+	return 0;
+}
+
+static int array_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
+{
+	struct monterey *m = snd_soc_card_get_drvdata(snd_kcontrol_chip(ctl));
+	long enable = val->value.integer.value[0];
+	int ret;
+
+	if (enable < 0 || enable > 1)
+		return -EINVAL;
+	guard(mutex)(&m->lock);
+	if (m->blocked || !m->codec)
+		return -EHOSTDOWN;
+	if (m->mic_array == enable)
+		return 0;
+	if (m->capturing && m->mic) {
+		ret = cm7104_set_capture(m->codec, true, enable, m->mic_volume);
+		if (ret) {
+			monterey_capture_fault(m);
+			return ret;
+		}
+	}
+	m->mic_array = enable;
 	return 1;
 }
 
@@ -479,7 +747,7 @@ static int switch_get(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
 	bool enabled;
 
 	guard(mutex)(&m->lock);
-	enabled = route ? m->route == route : m->mic;
+	enabled = route ? monterey_selected(m) == route : m->mic;
 	val->value.integer.value[0] = enabled;
 	val->value.integer.value[1] = enabled;
 	return 0;
@@ -501,7 +769,7 @@ static int switch_put(struct snd_kcontrol *ctl, struct snd_ctl_elem_value *val)
 		ret = monterey_set_mic(m, enable);
 	} else {
 		/* Disabling an unrelated manual output must not drop its peer. */
-		if (!enable && m->route != route && m->route != MONTEREY_AUTO)
+		if (!enable && monterey_selected(m) != route && m->plugged >= 0)
 			return 0;
 		ret = monterey_set_route(m, enable ? route : CM7104_OFF, route);
 	}
@@ -576,8 +844,35 @@ static const struct snd_kcontrol_new monterey_controls[] = {
 	SOC_ENUM_EXT("PRIM_MI2S_TX Format", format_enum, format_get, format_put),
 	SOC_ENUM_EXT("PRIM_MI2S_RX Channels", channels_enum, channels_get, channels_put),
 	SOC_ENUM_EXT("PRIM_MI2S_TX Channels", channels_enum, channels_get, channels_put),
+	SOC_DOUBLE_EXT_TLV("Headphone Volume", SND_SOC_NOPM, 9, 1, 87, 0,
+			   headphone_volume_get, headphone_volume_put, headphone_volume_tlv),
+	SOC_DOUBLE_EXT_TLV("Speaker Volume", SND_SOC_NOPM, 9, 1, 31, 0,
+			   speaker_volume_get, speaker_volume_put, mic_volume_tlv),
 	SOC_DOUBLE_EXT_TLV("MIC Volume", SND_SOC_NOPM, 9, 1, 31, 0,
 			   mic_volume_get, mic_volume_put, mic_volume_tlv),
+	SOC_SINGLE_BOOL_EXT("Mic Array Switch", 0, array_get, array_put),
+	SOC_SINGLE_EXT("EQ Switch", SND_SOC_NOPM, 0, 1, 0, eq_get, eq_put),
+	SOC_SINGLE_EXT_TLV("EQ Pre Gain", SND_SOC_NOPM, 1, 12, 0, eq_get, eq_put, eq_pre_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 0", SND_SOC_NOPM, 2, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 1", SND_SOC_NOPM, 3, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 2", SND_SOC_NOPM, 4, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 3", SND_SOC_NOPM, 5, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 4", SND_SOC_NOPM, 6, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 5", SND_SOC_NOPM, 7, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 6", SND_SOC_NOPM, 8, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 7", SND_SOC_NOPM, 9, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 8", SND_SOC_NOPM, 10, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 9", SND_SOC_NOPM, 11, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 10", SND_SOC_NOPM, 12, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 11", SND_SOC_NOPM, 13, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 12", SND_SOC_NOPM, 14, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 13", SND_SOC_NOPM, 15, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 14", SND_SOC_NOPM, 16, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 15", SND_SOC_NOPM, 17, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 16", SND_SOC_NOPM, 18, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 17", SND_SOC_NOPM, 19, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 18", SND_SOC_NOPM, 20, 40, 0, eq_get, eq_put, eq_band_tlv),
+	SOC_SINGLE_EXT_TLV("EQ Band 19", SND_SOC_NOPM, 21, 40, 0, eq_get, eq_put, eq_band_tlv),
 };
 
 /* Either spelling can be the first one written. Cache IDs after registration. */
@@ -650,13 +945,13 @@ static int monterey_startup(struct snd_pcm_substream *substream)
 	unsigned int bclk;
 	int ret;
 
-	ret = snd_soc_dai_set_fmt(cpu, SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_BP_FP);
-	if (ret || snd_soc_dai_active(snd_soc_rtd_to_codec(rtd, 0)))
-		return ret;
-
 	guard(mutex)(&m->lock);
 	if (m->blocked)
 		return -EHOSTDOWN;
+
+	ret = snd_soc_dai_set_fmt(cpu, SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_BP_FP);
+	if (ret || snd_soc_dai_active(snd_soc_rtd_to_codec(rtd, 0)))
+		return ret;
 	ret = cm7104_set_aif1_width(m->codec, m->wide);
 	if (ret)
 		return ret;
@@ -779,6 +1074,7 @@ static struct platform_driver monterey_driver = {
 	.driver = {
 		.name = "monterey-sound",
 		.pm = &snd_soc_pm_ops,
+		.dev_groups = monterey_groups,
 		.of_match_table = monterey_match,
 	},
 	.probe = monterey_probe,

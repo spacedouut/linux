@@ -156,6 +156,16 @@ config SND_SOC_QDSP6
 	 audio drivers. This includes q6asm, q6adm,
 	 q6afe interfaces to DSP using apr.
 
+config SND_SOC_MONTEREY_UNQUALIFIED_AUDIO
+	bool "Allow unqualified Monterey audio settings for bench testing"
+	depends on SND_SOC_MONTEREY
+	default n
+	help
+	  Allow unqualified speaker and headphone gain and EQ settings only
+	  when the Monterey driver's bench_output parameter is also enabled.
+	  No setting is acoustically qualified. Use only off-head with
+	  suitable measurement equipment.
+
 config SND_SOC_MONTEREY
 	tristate "Oculus Quest 1 audio"
 	depends on QCOM_APR && QCOM_Q6V5_PAS && COMMON_CLK && GPIOLIB && I2C && SPI

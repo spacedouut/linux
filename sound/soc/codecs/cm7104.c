@@ -47,6 +47,7 @@
 #define CM_VERSION		0x5ffc001c
 #define CM_EQ			0x5ffc0020
 #define CM_ARRAY		0x5ffc0030
+#define CM_EQ_BANDS		0x5ffc0038
 
 struct cm7104 {
 	struct spi_device *spi;
@@ -59,6 +60,11 @@ struct cm7104 {
 	struct mutex lock; /* DSP mailbox, power and route changes */
 	bool ready;
 	bool clear_pending;
+	u8 hp_volume[2];
+	u8 spk_volume[2];
+	u8 eq_band[20];
+	u8 eq_pre_gain;
+	bool eq_enabled;
 	u8 aif1_width;
 	u8 tx[CM_BURST + 6] __aligned(ARCH_DMA_MINALIGN);
 };
@@ -255,6 +261,188 @@ static int cm_check_gain(struct cm7104 *cm, u32 addr, u16 expected)
 	return (value & 0xfefe) == expected ? 0 : -EIO;
 }
 
+/* Shared packed-stereo primitive: caller holds cm->lock.  The mask keeps
+ * unrelated bits, including the speaker mute bits, unchanged. */
+static int cm_gain_read(struct cm7104 *cm, u32 addr, u16 mask, u8 volume[2])
+{
+	u32 value;
+	int ret = cm_read(cm, addr, &value);
+
+	if (ret)
+		return ret;
+	value &= mask;
+	volume[0] = value >> 9;
+	volume[1] = (value & 0xff) >> 1;
+	return 0;
+}
+
+static int cm_gain_write(struct cm7104 *cm, u32 addr, u16 mask,
+			 const u8 volume[2])
+{
+	u8 actual[2];
+	int ret;
+
+	ret = cm_update(cm, addr, mask, volume[0] << 9 | volume[1] << 1);
+	if (ret)
+		return ret;
+	ret = cm_gain_read(cm, addr, mask, actual);
+	if (ret)
+		return ret;
+	return memcmp(actual, volume, sizeof(actual)) ? -EIO : 0;
+}
+
+int cm7104_get_headphone_volume(struct snd_soc_component *component, u8 volume[2])
+{
+	struct cm7104 *cm = snd_soc_component_get_drvdata(component);
+	int ret;
+
+	guard(mutex)(&cm->lock);
+	if (!cm->ready)
+		return -EHOSTDOWN;
+	ret = cm_gain_read(cm, CM_HP_GAIN, 0xfefe, volume);
+	if (ret)
+		return ret;
+	return volume[0] > 87 || volume[1] > 87 ? -EIO : 0;
+}
+EXPORT_SYMBOL_GPL(cm7104_get_headphone_volume);
+
+int cm7104_set_headphone_volume(struct snd_soc_component *component, const u8 volume[2])
+{
+	struct cm7104 *cm = snd_soc_component_get_drvdata(component);
+	int ret;
+
+	if (volume[0] > 87 || volume[1] > 87)
+		return -EINVAL;
+	guard(mutex)(&cm->lock);
+	if (!cm->ready)
+		return -EHOSTDOWN;
+	ret = cm_gain_write(cm, CM_HP_GAIN, 0xfefe, volume);
+	if (!ret)
+		memcpy(cm->hp_volume, volume, sizeof(cm->hp_volume));
+	return ret;
+}
+EXPORT_SYMBOL_GPL(cm7104_set_headphone_volume);
+
+int cm7104_get_speaker_volume(struct snd_soc_component *component, u8 volume[2])
+{
+	struct cm7104 *cm = snd_soc_component_get_drvdata(component);
+	int ret;
+
+	guard(mutex)(&cm->lock);
+	if (!cm->ready)
+		return -EHOSTDOWN;
+	ret = cm_gain_read(cm, CM_SPK_GAIN, 0x3e3e, volume);
+	if (ret)
+		return ret;
+	return volume[0] > 31 || volume[1] > 31 ? -EIO : 0;
+}
+EXPORT_SYMBOL_GPL(cm7104_get_speaker_volume);
+
+int cm7104_set_speaker_volume(struct snd_soc_component *component, const u8 volume[2])
+{
+	struct cm7104 *cm = snd_soc_component_get_drvdata(component);
+	int ret;
+
+	if (volume[0] > 31 || volume[1] > 31)
+		return -EINVAL;
+	guard(mutex)(&cm->lock);
+	if (!cm->ready)
+		return -EHOSTDOWN;
+	ret = cm_gain_write(cm, CM_SPK_GAIN, 0x3e3e, volume);
+	if (!ret)
+		memcpy(cm->spk_volume, volume, sizeof(cm->spk_volume));
+	return ret;
+}
+EXPORT_SYMBOL_GPL(cm7104_set_speaker_volume);
+
+/* Caller holds cm->lock. The mailbox write is a command, not an ACK. */
+static int cm_eq_band_write(struct cm7104 *cm, unsigned int index, u8 value,
+			    u8 pre_gain, bool enabled)
+{
+	u32 word, gain = (value - 20) & 0xff;
+	unsigned int shift = (index & 3) * 8;
+	int ret;
+
+	ret = cm_read(cm, CM_EQ_BANDS + (index & ~3), &word);
+	if (ret)
+		return ret;
+	word = (word & ~(0xffU << shift)) | gain << shift;
+	ret = cm_write(cm, CM_EQ_BANDS + (index & ~3), word);
+	if (ret)
+		return ret;
+	return cm_write(cm, CM_EQ, (index << 3) | (gain << 8) | 0x06 |
+			 enabled | 0x10000 | ((12 - pre_gain) << 17));
+}
+
+static int cm_eq_pre_write(struct cm7104 *cm, u8 value, bool enabled)
+{
+	return cm_write(cm, CM_EQ, (0x1f << 3) | 0x06 | enabled |
+			 ((12 - value) << 17));
+}
+
+/* Index 0 is switch, 1 is pre-gain, 2..21 are bands. */
+int cm7104_get_eq(struct snd_soc_component *component, unsigned int index, u8 *value)
+{
+	struct cm7104 *cm = snd_soc_component_get_drvdata(component);
+
+	if (index > 21)
+		return -EINVAL;
+	guard(mutex)(&cm->lock);
+	if (!cm->ready)
+		return -EHOSTDOWN;
+	*value = index == 0 ? cm->eq_enabled : index == 1 ? cm->eq_pre_gain :
+		 cm->eq_band[index - 2];
+	return 0;
+}
+EXPORT_SYMBOL_GPL(cm7104_get_eq);
+
+int cm7104_set_eq(struct snd_soc_component *component, unsigned int index, u8 value)
+{
+	struct cm7104 *cm = snd_soc_component_get_drvdata(component);
+	int ret;
+
+	if (index > 21 || value > (index == 0 ? 1 : index == 1 ? 12 : 40))
+		return -EINVAL;
+	guard(mutex)(&cm->lock);
+	if (!cm->ready)
+		return -EHOSTDOWN;
+	if (!index)
+		ret = cm_write(cm, CM_EQ, value);
+	else if (index == 1)
+		ret = cm_eq_pre_write(cm, value, cm->eq_enabled);
+	else
+		ret = cm_eq_band_write(cm, index - 2, value, cm->eq_pre_gain,
+				       cm->eq_enabled);
+	if (!ret) {
+		if (!index)
+			cm->eq_enabled = value;
+		else if (index == 1)
+			cm->eq_pre_gain = value;
+		else
+			cm->eq_band[index - 2] = value;
+	}
+	return ret;
+}
+EXPORT_SYMBOL_GPL(cm7104_set_eq);
+
+static int cm_eq_replay(struct cm7104 *cm)
+{
+	int i, ret;
+
+	ret = cm_write(cm, CM_EQ, 0);
+	if (ret)
+		return ret;
+	for (i = 0; i < 20; i++) {
+		ret = cm_eq_band_write(cm, i, cm->eq_band[i], cm->eq_pre_gain, false);
+		if (ret)
+			return ret;
+	}
+	ret = cm_eq_pre_write(cm, cm->eq_pre_gain, false);
+	if (ret)
+		return ret;
+	return cm_write(cm, CM_EQ, cm->eq_enabled);
+}
+
 /* Check the programmed route before the machine enables either amplifier. */
 static int cm_check_output(struct cm7104 *cm, enum cm7104_output output)
 {
@@ -310,6 +498,15 @@ static int cm_output(struct cm7104 *cm, enum cm7104_output output)
 	ret = cm_mix(cm, true);
 	if (ret)
 		return ret;
+	/*
+	 * The speaker curve must never feed either headphone socket.
+	 * Keep the requested switch for the next automatic return to speaker.
+	 */
+	if (cm->eq_enabled) {
+		ret = cm_write(cm, CM_EQ, speaker);
+		if (ret)
+			return ret;
+	}
 	ret = cm_update(cm, CM_SPK_GAIN, 0x8080, speaker ? 0 : 0x8080);
 	if (ret)
 		return ret;
@@ -325,7 +522,9 @@ static int cm_output(struct cm7104 *cm, enum cm7104_output output)
 		return ret;
 	if (output == CM7104_OFF)
 		return cm_check_output(cm, output);
-	ret = cm_check_gain(cm, speaker ? CM_SPK_GAIN : CM_HP_GAIN, 0);
+	ret = cm_check_gain(cm, speaker ? CM_SPK_GAIN : CM_HP_GAIN,
+			    speaker ? cm->spk_volume[0] << 9 | cm->spk_volume[1] << 1 :
+			    cm->hp_volume[0] << 9 | cm->hp_volume[1] << 1);
 	if (ret)
 		return ret;
 	ret = cm_mix(cm, false);
@@ -378,7 +577,7 @@ int cm7104_set_mic_volume(struct snd_soc_component *component, const u8 volume[2
 EXPORT_SYMBOL_GPL(cm7104_set_mic_volume);
 
 int cm7104_set_capture(struct snd_soc_component *component, bool enable,
-		       const u8 volume[2])
+		       bool array, const u8 volume[2])
 {
 	struct cm7104 *cm = snd_soc_component_get_drvdata(component);
 	int ret;
@@ -389,7 +588,7 @@ int cm7104_set_capture(struct snd_soc_component *component, bool enable,
 	ret = cm_mic_volume(cm, volume, true, true);
 	if (ret)
 		return ret;
-	ret = cm_write(cm, CM_ARRAY, enable);
+	ret = cm_write(cm, CM_ARRAY, enable && array);
 	if (ret || !enable)
 		return ret;
 	return cm_mic_volume(cm, volume, false, true);
@@ -484,10 +683,21 @@ static int cm_boot(struct cm7104 *cm)
 		if (ret)
 			return ret;
 	}
+	/* Replay only the last verified request, before any output is enabled. */
+	ret = cm_gain_write(cm, CM_HP_GAIN, 0xfefe, cm->hp_volume);
+	if (ret)
+		return ret;
+	/* Keep speaker mutes asserted while restoring its verified gain. */
+	ret = cm_update(cm, CM_SPK_GAIN, 0x8080, 0x8080);
+	if (ret)
+		return ret;
+	ret = cm_gain_write(cm, CM_SPK_GAIN, 0x3e3e, cm->spk_volume);
+	if (ret)
+		return ret;
 	ret = cm_write(cm, CM_ARRAY, 0);
 	if (ret)
 		return ret;
-	ret = cm_write(cm, CM_EQ, 0);
+	ret = cm_eq_replay(cm);
 	if (ret)
 		return ret;
 	ret = cm_write(cm, CM_CLEAR, BIT(31));
@@ -604,6 +814,21 @@ static int cm_link_control(struct device *dev, struct cm7104 *cm)
 	return cm->i2c ? 0 : -EPROBE_DEFER;
 }
 
+/* Preserve unrelated bits and avoid rewriting a correctly framed link. */
+static int cm_restore_field(struct cm7104 *cm, u32 addr, u16 mask, u16 value)
+{
+	u32 old;
+	int ret;
+
+	ret = cm_read(cm, addr, &old);
+	if (ret)
+		return ret;
+	if ((old & mask) == value)
+		return 0;
+
+	return cm_write(cm, addr, ((u16)old & ~mask) | value);
+}
+
 static int cm_hw_params(struct snd_pcm_substream *substream,
 			struct snd_pcm_hw_params *params, struct snd_soc_dai *dai)
 {
@@ -619,6 +844,14 @@ static int cm_hw_params(struct snd_pcm_substream *substream,
 	/* Clear once per shared clock start, never when a duplex peer joins. */
 	if (!cm->clear_pending)
 		return 0;
+	/* AIF2 stays at 24 bits even for a 16-bit AIF1 stream. */
+	ret = cm_restore_field(cm, CM_I2S2, 0x000c, 0x0008);
+	if (ret)
+		return ret;
+	ret = cm_restore_field(cm, CM_TDM2, 0x0300, 0x0300);
+	if (ret)
+		return ret;
+
 	ret = cm_write(cm, CM_CLEAR, BIT(31));
 	if (!ret)
 		cm->clear_pending = false;
@@ -676,6 +909,8 @@ static int cm_probe(struct spi_device *spi)
 	cm = devm_kzalloc(dev, sizeof(*cm), GFP_KERNEL);
 	if (!cm)
 		return -ENOMEM;
+	memset(cm->eq_band, 20, sizeof(cm->eq_band));
+	cm->eq_pre_gain = 12;
 	spi_set_drvdata(spi, cm);
 	cm->spi = spi;
 	mutex_init(&cm->lock);

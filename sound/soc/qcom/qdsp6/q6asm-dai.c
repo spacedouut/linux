@@ -352,10 +352,19 @@ static int q6asm_dai_ack(struct snd_soc_component *component, struct snd_pcm_sub
 {
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	struct q6asm_dai_rtd *prtd = runtime->private_data;
+	snd_pcm_uframes_t pending;
 	int i, ret = 0, avail_periods;
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK && prtd->state == Q6ASM_STREAM_RUNNING) {
-		avail_periods = (runtime->control->appl_ptr - prtd->queue_ptr)/runtime->period_size;
+		/* ALSA wraps appl_ptr at boundary, even within a single ack. */
+		pending = runtime->control->appl_ptr;
+		if (pending < prtd->queue_ptr)
+			pending += runtime->boundary;
+		pending -= prtd->queue_ptr;
+		if (pending > runtime->buffer_size)
+			return -EPIPE;
+
+		avail_periods = pending / runtime->period_size;
 		for (i = 0; i < avail_periods; i++) {
 			ret = q6asm_write_async(prtd->audio_client, prtd->stream_id,
 					   prtd->pcm_count, 0, 0, 0);
@@ -365,6 +374,8 @@ static int q6asm_dai_ack(struct snd_soc_component *component, struct snd_pcm_sub
 				return ret;
 			}
 			prtd->queue_ptr += runtime->period_size;
+			if (prtd->queue_ptr >= runtime->boundary)
+				prtd->queue_ptr -= runtime->boundary;
 		}
 	}
 
