@@ -294,6 +294,8 @@ properties:
               - fxtec,pro1
               - hp,envy-x2
               - lenovo,miix-630
+              - oculus,monterey-pvt-auo
+              - oculus,monterey-pvt-b-auo
               - oculus,monterey-pvt-b-sdc
               - oculus,monterey-pvt-sdc
               - oneplus,cheeseburger

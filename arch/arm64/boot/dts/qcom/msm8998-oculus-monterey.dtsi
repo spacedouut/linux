@@ -16,6 +16,11 @@
 / {
 	qcom,msm-id = <319 0x20001>;
 
+	ipd-sensor {
+		compatible = "oculus,monterey-ipd";
+		io-channels = <&pm8998_adc ADC5_GPIO6>;
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 
@@ -236,4 +241,19 @@
 	maximum-speed = "high-speed";
 	phys = <&qusb2phy>;
 	phy-names = "usb2-phy";
+};
+
+/* Keep the charger disabled until an exclusive power owner is available. */
+&pmi8998_charger {
+	interrupts = <0x2 0x13 0x4 IRQ_TYPE_EDGE_BOTH>,
+		     <0x2 0x12 0x2 IRQ_TYPE_EDGE_BOTH>,
+		     <0x2 0x16 0x1 IRQ_TYPE_EDGE_RISING>,
+		     <0x2 0x13 0x6 IRQ_TYPE_EDGE_RISING>,
+		     <0x2 0x11 0x1 IRQ_TYPE_EDGE_BOTH>,
+		     <0x2 0x11 0x0 IRQ_TYPE_EDGE_BOTH>,
+		     <0x2 0x11 0x2 IRQ_TYPE_EDGE_BOTH>,
+		     <0x2 0x11 0x3 IRQ_TYPE_EDGE_BOTH>;
+	interrupt-names = "usb-plugin", "bat-ov", "wdog-bark",
+			  "usbin-icl-change", "otg-overcurrent",
+			  "otg-fail", "otg-oc-dis-sw-sts", "testmode-change-detect";
 };

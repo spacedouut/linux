@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/* Opt in only after saving any previous bootloader crash log. */
+/ {
+	reserved-memory {
+		/delete-node/ memory@9d300000;
+
+		ramoops@9d300000 {
+			compatible = "ramoops";
+			oculus,monterey-legacy-layout;
+			reg = <0 0x9d300000 0 0x100000>;
+			no-map;
+			record-size = <0x20000>;
+			console-size = <0x20000>;
+			ftrace-size = <0x20000>;
+			pmsg-size = <0x20000>;
+		};
+	};
+};

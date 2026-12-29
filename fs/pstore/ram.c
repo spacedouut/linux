@@ -11,6 +11,7 @@
 #include <linux/kernel.h>
 #include <linux/err.h>
 #include <linux/module.h>
+#include <linux/sizes.h>
 #include <linux/version.h>
 #include <linux/pstore.h>
 #include <linux/io.h>
@@ -727,6 +728,7 @@ static int ramoops_probe(struct platform_device *pdev)
 	struct ramoops_context *cxt = &oops_cxt;
 	size_t dump_mem_sz;
 	phys_addr_t paddr;
+	bool legacy_layout;
 	int err = -EINVAL;
 
 	/*
@@ -753,6 +755,23 @@ static int ramoops_probe(struct platform_device *pdev)
 		err = -EINVAL;
 		goto fail_out;
 	}
+
+	legacy_layout = dev_of_node(dev) &&
+		of_property_read_bool(dev_of_node(dev),
+				      "oculus,monterey-legacy-layout");
+	if (legacy_layout &&
+	    !of_machine_is_compatible("oculus,monterey-pvt-sdc") &&
+	    !of_machine_is_compatible("oculus,monterey-pvt-b-sdc")) {
+		dev_err(dev, "legacy layout is only supported on Monterey\n");
+		return -EINVAL;
+	}
+
+	/* Validate the complete legacy reservation before touching any zone. */
+	if (legacy_layout &&
+	    (pdata->mem_size != SZ_1M || pdata->record_size != SZ_128K ||
+	     pdata->console_size != SZ_128K || pdata->ftrace_size != SZ_128K ||
+	     pdata->pmsg_size != SZ_128K || pdata->ecc_info.ecc_size))
+		return -EINVAL;
 
 	if (!pdata->mem_size || (!pdata->record_size && !pdata->console_size &&
 			!pdata->ftrace_size && !pdata->pmsg_size)) {
@@ -796,21 +815,33 @@ static int ramoops_probe(struct platform_device *pdev)
 	if (err)
 		goto fail_init;
 
+	if (legacy_layout) {
+		/* Keep the incompatible 4.4 ftrace zone untouched. */
+		if (cxt->ftrace_size > cxt->size ||
+		    paddr - cxt->phys_addr > cxt->size - cxt->ftrace_size) {
+			err = -EINVAL;
+			goto fail_init;
+		}
+		paddr += cxt->ftrace_size;
+	}
+
 	err = ramoops_init_prz("pmsg", dev, cxt, &cxt->mprz, &paddr,
 				cxt->pmsg_size, 0);
 	if (err)
 		goto fail_init;
 
-	cxt->max_ftrace_cnt = (cxt->flags & RAMOOPS_FLAG_FTRACE_PER_CPU)
-				? nr_cpu_ids
-				: 1;
-	err = ramoops_init_przs("ftrace", dev, cxt, &cxt->fprzs, &paddr,
-				cxt->ftrace_size, -1,
-				&cxt->max_ftrace_cnt, LINUX_VERSION_CODE,
-				(cxt->flags & RAMOOPS_FLAG_FTRACE_PER_CPU)
-					? PRZ_FLAG_NO_LOCK : 0);
-	if (err)
-		goto fail_init;
+	if (!legacy_layout) {
+		cxt->max_ftrace_cnt = (cxt->flags & RAMOOPS_FLAG_FTRACE_PER_CPU)
+					? nr_cpu_ids
+					: 1;
+		err = ramoops_init_przs("ftrace", dev, cxt, &cxt->fprzs, &paddr,
+					cxt->ftrace_size, -1,
+					&cxt->max_ftrace_cnt, LINUX_VERSION_CODE,
+					(cxt->flags & RAMOOPS_FLAG_FTRACE_PER_CPU)
+						? PRZ_FLAG_NO_LOCK : 0);
+		if (err)
+			goto fail_init;
+	}
 
 	cxt->pstore.data = cxt;
 	/*

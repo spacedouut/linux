@@ -14,36 +14,45 @@
 	model = "Oculus Quest PVT B (Samsung, SteamOS)";
 };
 
-/*
- * The tested unit uses a fixed PM8005 S1 vote at the lowest A540 rate.
- * Supply the matching regulator constraints and OPP voltage privately.
- */
+&qfprom {
+	gfx_rev: gfx-revision@13e {
+		reg = <0x13e 1>;
+		bits = <0 3>;
+	};
+
+	gfx_limit: gfx-limitation@14d {
+		reg = <0x14d 1>;
+		bits = <6 2>;
+	};
+
+	gfx_uv: gfx-voltage@20b {
+		reg = <0x20b 3>;
+		bits = <0 20>;
+	};
+};
+
 &pm8005_regulators {
 	vdd_s1-supply = <&vph_pwr>;
 
 	s1 {
 		regulator-name = "vdd-gfx";
+		regulator-min-microvolt = <516000>;
+		regulator-max-microvolt = <1052000>;
 		regulator-enable-ramp-delay = <500>;
 		regulator-always-on;
 	};
 };
 
 &gpu_opp_table {
-	/delete-node/ opp-710000097;
-	/delete-node/ opp-670000048;
-	/delete-node/ opp-596000097;
-	/delete-node/ opp-515000097;
-	/delete-node/ opp-414000000;
-	/delete-node/ opp-342000000;
-
-	opp-257000000 {
-		opp-level = <RPM_SMD_LEVEL_SVS>;
-	};
+	opp-257000000 { opp-level = <RPM_SMD_LEVEL_SVS>; };
+	opp-342000000 { opp-level = <RPM_SMD_LEVEL_SVS>; };
+	opp-515000097 { opp-level = <RPM_SMD_LEVEL_NOM>; };
+	opp-670000048 { opp-level = <RPM_SMD_LEVEL_TURBO>; };
 };
 
-/include/ "monterey-a-gfx.dtsi"
-
 &adreno_gpu {
+	nvmem-cells = <&gfx_rev>, <&gfx_limit>, <&cpr_force_highest_corner>, <&gfx_uv>;
+	nvmem-cell-names = "gfx-revision", "gfx-limitation", "gfx-force-highest", "gfx-voltage";
 	status = "okay";
 
 	zap-shader {
@@ -51,3 +60,71 @@
 		firmware-name = "qcom/monterey/a540_zap.mdt";
 	};
 };
+
+&pmi8998_lpg {
+	qcom,power-source = <1>;
+
+	led@3 {
+		reg = <3>;
+		label = "blue";
+		max-brightness = <255>;
+		default-state = "off";
+	};
+
+	led@4 {
+		reg = <4>;
+		label = "green";
+		max-brightness = <255>;
+		default-state = "off";
+	};
+
+	led@5 {
+		reg = <5>;
+		label = "red";
+		max-brightness = <255>;
+		default-state = "off";
+	};
+};
+
+&adreno_gpu {
+	vdd-supply = <&{/soc@0/spmi@800f000/pmic@5/regulators/s1}>;
+	qcom,gfx-mem-acc-syscon = <&tcsr_regs_2>;
+	#cooling-cells = <2>;
+};
+
+&{/thermal-zones/gpu-bottom-thermal} {
+	trips {
+		gpu_bottom_passive: gpu-passive {
+			temperature = <70000>;
+			hysteresis = <10000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map2 {
+			trip = <&gpu_bottom_passive>;
+			cooling-device = <&adreno_gpu 0 THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/gpu-top-thermal} {
+	trips {
+		gpu_top_passive: gpu-passive {
+			temperature = <70000>;
+			hysteresis = <10000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map2 {
+			trip = <&gpu_top_passive>;
+			cooling-device = <&adreno_gpu 0 THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+#include "msm8998-oculus-monterey-venus.dtsi"
+#include "msm8998-oculus-monterey-cameras.dtsi"

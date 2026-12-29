@@ -33,6 +33,13 @@ properties:
   compatible:
     const: ramoops
 
+  oculus,monterey-legacy-layout:
+    type: boolean
+    description: |
+      Select the Oculus Monterey 4.4 zone order and leave the legacy
+      version-specific ftrace region untouched for offline recovery.
+      Ftrace recording is unavailable while this property is present.
+
   reg:
     description: region of memory that is preserved between reboots
 
