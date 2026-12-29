@@ -6,7 +6,7 @@
 };
 
 &soc {
-	qcom,cci@ca0c000 {
+	legacy_cci: qcom,cci@ca0c000 {
 		compatible = "qcom,cci";
 		reg = <0x0ca0c000 0x4000>;
 		#address-cells = <1>;
@@ -52,6 +52,7 @@
 };
 
 &camss {
+	oculus,legacy-cci = <&legacy_cci>;
 	vdda-supply = <&vreg_l2a_1p2>;
 	vdd-sec-supply = <&vreg_l1a_0p875>;
 	status = "okay";

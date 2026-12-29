@@ -148,11 +148,12 @@ int camss_provider_reserve(struct camss *camss, struct camss_legacy_native *n)
 		for (i = 0; i < 4; i++) {
 			struct camss_legacy_native *route = &n->group[i];
 
-			if (route->route.csid != i || media_pad_pipeline(&route->video->pad) ||
+			if (media_pad_pipeline(&route->video->pad) ||
 			    route->video->active_fmt.fmt.pix_mp.pixelformat != V4L2_PIX_FMT_GREY)
 				return -ENOLINK;
 			for (j = 0; j < i; j++)
-				if (route->video == n->group[j].video)
+				if (route->video == n->group[j].video ||
+				    route->route.csid == n->group[j].route.csid)
 					return -EBUSY;
 			ret = provider_route(camss, route);
 			if (ret)
@@ -183,14 +184,53 @@ int camss_provider_link_notify(struct media_link *link, u32 flags,
 	return v4l2_pipeline_link_notify(link, flags, notification);
 }
 
-/* Board wiring from vs1-camera.dtsi. The VFE and RDI are selected by the
- * enabled graph, never by the enumeration order of async sensors.
+struct monterey_camera {
+	struct device_node *node;
+	u32 phy;
+	u32 csid;
+};
+
+#define MONTEREY_CAMERAS 4
+
+/* SyncBoss owns the sensors. The disabled CCI controller supplies only
+ * the HAL catalog, indexed by cell-index rather than child order.
  */
+static int monterey_catalog(struct camss *camss, struct monterey_camera *catalog)
+{
+	struct device_node *cci __free(device_node) =
+		of_parse_phandle(camss->dev->of_node, "oculus,legacy-cci", 0);
+	unsigned long decoders = 0;
+
+	if (!cci)
+		return -ENODEV;
+	for_each_available_child_of_node_scoped(cci, node) {
+		struct monterey_camera *entry;
+		u32 id;
+
+		if (!of_device_is_compatible(node, "oculus,camera"))
+			continue;
+		if (of_property_read_u32(node, "cell-index", &id) ||
+		    id >= MONTEREY_CAMERAS || catalog[id].node)
+			return -EINVAL;
+		entry = &catalog[id];
+		if (of_property_read_u32(node, "qcom,csiphy-sd-index", &entry->phy) ||
+		    of_property_read_u32(node, "qcom,csid-sd-index", &entry->csid) ||
+		    entry->phy >= camss->res->csiphy_num ||
+		    entry->csid >= camss->res->csid_num || (decoders & BIT(entry->csid)))
+			return -EINVAL;
+		decoders |= BIT(entry->csid);
+		entry->node = of_node_get(node);
+	}
+	return hweight_long(decoders) == MONTEREY_CAMERAS ? 0 : -ENODEV;
+}
+
 static int monterey_route(struct camss *camss, struct camss_legacy_native *n,
-			  unsigned int camera)
+			  const struct monterey_camera *entry, unsigned int camera)
 {
 	static const int interfaces[] = { RDI0, RDI1, RDI2 };
-	struct csid_device *csid = &camss->csid[camera];
+	struct csid_device *csid = &camss->csid[entry->csid];
+	struct csiphy_device *phy = &camss->csiphy[entry->phy];
+	struct media_pad *source;
 	const struct csid_format_info *fmt;
 	unsigned int v, i;
 
@@ -200,9 +240,16 @@ static int monterey_route(struct camss *camss, struct camss_legacy_native *n,
 	    csid->fmt[MSM_CSID_PAD_SINK].code != fmt->code ||
 	    csid->testgen.enabled || csid->tpg_linked)
 		return -ENOLINK;
+	/* Use the enabled CSIPHY output to select the HAL lane encoding.
+	 * provider_route checks the actual data and clock lanes as well.
+	 */
+	source = media_pad_remote_pad_unique(&csid->pads[MSM_CSID_PAD_SINK]);
+	if (IS_ERR_OR_NULL(source) || source->entity != &phy->subdev.entity)
+		return -ENOLINK;
 	n->csi = (struct monterey_csid_config) {
-		.phy_sel = camera == 3 ? 2 : camera,
-		.lane_cnt = 1, .lane_assign = camera == 3 ? 0x0003 : 0x4320,
+		.phy_sel = entry->phy,
+		.lane_cnt = 1,
+		.lane_assign = source == &phy->pads[MSM_CSIPHY_PAD_SRC] ? 0x4320 : 0x0003,
 		.num_cid = 1,
 		.entries[0] = { .dt = fmt->data_type, .decode_format = fmt->decode_format },
 	};
@@ -210,7 +257,7 @@ static int monterey_route(struct camss *camss, struct camss_legacy_native *n,
 		for (i = 0; i < ARRAY_SIZE(interfaces); i++) {
 			struct legacy_ispif_routes routes = {
 				.num = 1,
-				.entries[0] = { .csid = camera, .vfe = v,
+				.entries[0] = { .csid = entry->csid, .vfe = v,
 						.intf = interfaces[i], .num_cids = 1 },
 			};
 			struct vfe_line *line;
@@ -267,7 +314,7 @@ static DEFINE_MUTEX(monterey_lock);
  */
 static struct device *camera_soc;
 static struct kobject *camera_cci;
-static struct kobject *camera_sensor[4];
+static struct kobject *camera_sensor[MONTEREY_CAMERAS];
 
 static void monterey_remove_topology(void)
 {
@@ -287,12 +334,10 @@ static void monterey_remove_topology(void)
 	camera_soc = NULL;
 }
 
-static int monterey_add_topology(void)
+static int monterey_add_topology(const struct monterey_camera *catalog)
 {
-	struct device_node *node;
 	unsigned int i;
 	int ret;
-	u32 phy, csid;
 
 	if (camera_soc)
 		return -EBUSY;
@@ -310,20 +355,11 @@ static int monterey_add_topology(void)
 	for (i = 0; i < ARRAY_SIZE(camera_sensor); i++) {
 		char path[80];
 
-		snprintf(path, sizeof(path), "/soc@0/qcom,cci@ca0c000/oculus,camera@%u", i);
-		node = of_find_node_by_path(path);
-		if (!node || of_property_read_u32(node, "qcom,csiphy-sd-index", &phy) ||
-		    of_property_read_u32(node, "qcom,csid-sd-index", &csid) ||
-		    csid != i || phy != min(i, 2U)) {
-			of_node_put(node);
-			ret = -EINVAL;
-			goto fail;
-		}
 		snprintf(path, sizeof(path), "ca0c000.qcom,cci:oculus,camera@%u", i);
 		camera_sensor[i] = kobject_create_and_add(path, camera_cci);
 		ret = camera_sensor[i] ?
-			sysfs_create_link(camera_sensor[i], &node->kobj, "of_node") : -ENOMEM;
-		of_node_put(node);
+			sysfs_create_link(camera_sensor[i], &catalog[i].node->kobj,
+					  "of_node") : -ENOMEM;
 		if (ret)
 			goto fail;
 	}
@@ -349,6 +385,7 @@ static ssize_t monterey_camera_store(struct device *dev, struct device_attribute
 				     const char *buf, size_t count)
 {
 	struct camss *camss = dev_get_drvdata(dev);
+	struct monterey_camera catalog[MONTEREY_CAMERAS] = {};
 	struct camss_legacy_native *routes, *n;
 	struct camss_legacy_video *owner;
 	unsigned int camera, i, peer;
@@ -358,39 +395,42 @@ static ssize_t monterey_camera_store(struct device *dev, struct device_attribute
 		camss_monterey_withdraw(camss);
 		return count;
 	}
-	if (kstrtouint(buf, 10, &camera) || camera >= 4)
+	if (kstrtouint(buf, 10, &camera) || camera >= ARRAY_SIZE(catalog))
 		return -EINVAL;
 	guard(mutex)(&monterey_lock);
 	if (camss->monterey_owner)
 		return -EBUSY;
-	routes = kcalloc(4, sizeof(*routes), GFP_KERNEL);
+	routes = kcalloc(ARRAY_SIZE(catalog), sizeof(*routes), GFP_KERNEL);
 	if (!routes)
 		return -ENOMEM;
 	n = &routes[camera];
 	{
 		guard(mutex)(&camss->media_dev.graph_mutex);
 		ret = -ENODEV;
-		if (!camss->inventory_ready || !camss->ispif || camss->res->csid_num != 4 ||
-		    provider_busy(&camss->media_dev) ||
+		if (!camss->inventory_ready || !camss->ispif || provider_busy(&camss->media_dev) ||
+		    camss->res->csid_num != ARRAY_SIZE(catalog) ||
 		    camss->res->csiphy_num != 3 || camss->res->vfe_num != 2)
 			goto fail;
-		for (i = 0; i < 4; i++) {
-			ret = monterey_route(camss, &routes[i], i);
+		ret = monterey_catalog(camss, catalog);
+		if (ret)
+			goto fail;
+		for (i = 0; i < ARRAY_SIZE(catalog); i++) {
+			ret = monterey_route(camss, &routes[i], &catalog[i], i);
 			if (ret)
 				goto fail;
 		}
 	}
-	for (i = 0; i < 4; i++)
+	for (i = 0; i < ARRAY_SIZE(catalog); i++)
 		if (routes[i].route.vfe != n->route.vfe)
 			break;
-	if (i == 4) {
+	if (i == ARRAY_SIZE(catalog)) {
 		ret = -ENOLINK;
 		goto fail;
 	}
 	peer = container_of(routes[i].video, struct vfe_line, video_out)->id;
 	n->group = routes;
 	n->fence = monterey_retire;
-	ret = monterey_add_topology();
+	ret = monterey_add_topology(catalog);
 	if (ret)
 		goto fail;
 	owner = camss_legacy_register_route(n, camera, peer);
@@ -401,10 +441,12 @@ static ssize_t monterey_camera_store(struct device *dev, struct device_attribute
 	}
 	camss->monterey_routes = routes;
 	camss->monterey_owner = owner;
-	return count;
+	routes = NULL;
 fail:
+	for (i = 0; i < ARRAY_SIZE(catalog); i++)
+		of_node_put(catalog[i].node);
 	kfree(routes);
-	return ret;
+	return ret ? ret : (ssize_t)count;
 }
 static DEVICE_ATTR_WO(monterey_camera);
 
