@@ -19,11 +19,18 @@ properties:
   compatible:
     const: qcom,msm8998-camss
 
+  oculus,legacy-cci:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      On Quest 1, the CCI node describes the legacy sensor catalog.
+      SyncBoss controls those sensors independently of the CCI bus.
+
   reg:
     minItems: 11
-    maxItems: 11
+    maxItems: 12
 
   reg-names:
+    minItems: 11
     items:
       - const: vfe0
       - const: vfe1
@@ -36,6 +43,7 @@ properties:
       - const: csiphy1
       - const: csiphy2
       - const: csi_clk_mux
+      - const: vfe_vbif
 
   interrupts:
     minItems: 10
