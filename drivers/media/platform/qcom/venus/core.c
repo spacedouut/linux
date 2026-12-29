@@ -26,6 +26,7 @@
 
 #include "core.h"
 #include "firmware.h"
+#include "helpers.h"
 #include "pm_helpers.h"
 #include "hfi_venus_io.h"
 
@@ -69,14 +70,20 @@ static void venus_event_notify(struct venus_core *core, u32 event)
 	}
 
 	mutex_lock(&core->lock);
+	if (!smp_load_acquire(&core->ready) || core->removing ||
+	    READ_ONCE(core->recovery_stopped) ||
+	    test_bit(0, &core->sys_error)) {
+		mutex_unlock(&core->lock);
+		return;
+	}
 	set_bit(0, &core->sys_error);
 	set_bit(0, &core->dump_core);
 	list_for_each_entry(inst, &core->instances, list)
-		inst->ops->event_notify(inst, EVT_SESSION_ERROR, NULL);
-	mutex_unlock(&core->lock);
-
+		if (!inst->closing && inst->ops->event_notify)
+			inst->ops->event_notify(inst, EVT_SESSION_ERROR, NULL);
 	disable_irq_nosync(core->irq);
 	schedule_delayed_work(&core->work, msecs_to_jiffies(10));
+	mutex_unlock(&core->lock);
 }
 
 static const struct hfi_core_ops venus_core_ops = {
@@ -85,95 +92,168 @@ static const struct hfi_core_ops venus_core_ops = {
 
 #define RPM_WAIT_FOR_IDLE_MAX_ATTEMPTS 10
 
+/* An idle subcore may still be waiting on its autosuspend timer.
+ * Request ordinary runtime suspend without overriding an active user.
+ */
+static int venus_child_idle(struct device *dev)
+{
+	int ret;
+
+	if (!dev || pm_runtime_suspended(dev))
+		return 1;
+
+	ret = pm_runtime_suspend(dev);
+	if (ret < 0 && ret != -EAGAIN && ret != -EBUSY)
+		return ret;
+
+	return pm_runtime_suspended(dev);
+}
+
 static void venus_sys_error_handler(struct work_struct *work)
 {
 	struct venus_core *core =
 			container_of(work, struct venus_core, work.work);
-	int ret, i, max_attempts = RPM_WAIT_FOR_IDLE_MAX_ATTEMPTS;
-	const char *err_msg = "";
-	bool failed = false;
+	const char *err_msg;
+	int ret, i;
 
-	ret = pm_runtime_get_sync(core->dev);
-	if (ret < 0) {
-		err_msg = "resume runtime PM";
-		max_attempts = 0;
-		failed = true;
+	if (READ_ONCE(core->recovery_stopped) || READ_ONCE(core->removing))
+		return;
+
+	synchronize_irq(core->irq);
+
+	/* A completed shutdown must never be repeated on a retry. */
+	if (!core->recovery_shutdown_done) {
+		if (!core->recovery_pm_held) {
+			ret = pm_runtime_get_sync(core->dev);
+			if (ret < 0) {
+				pm_runtime_put_noidle(core->dev);
+				err_msg = "resume runtime PM before shutdown";
+				goto stop;
+			}
+
+			ret = core->ops->core_deinit(core);
+			if (ret) {
+				pm_runtime_put_sync(core->dev);
+				err_msg = "deinitialize HFI";
+				goto stop;
+			}
+			core->state = CORE_UNINIT;
+			core->recovery_pm_held = true;
+		}
+		for (i = 0; i < RPM_WAIT_FOR_IDLE_MAX_ATTEMPTS; i++) {
+			int dec_idle, enc_idle;
+
+			mutex_lock(&core->pm_lock);
+			dec_idle = venus_child_idle(core->dev_dec);
+			enc_idle = venus_child_idle(core->dev_enc);
+			mutex_unlock(&core->pm_lock);
+			if (dec_idle < 0 || enc_idle < 0) {
+				core->recovery_pm_held = false;
+				pm_runtime_put_sync(core->dev);
+				err_msg = "suspend child runtime PM";
+				goto stop;
+			}
+			if (dec_idle && enc_idle)
+				break;
+			msleep(10);
+		}
+
+		if (i == RPM_WAIT_FOR_IDLE_MAX_ATTEMPTS) {
+			/* Let close finish without replaying HFI deinit or PAS. */
+			if (!READ_ONCE(core->removing))
+				schedule_delayed_work(&core->work, msecs_to_jiffies(250));
+			return;
+		}
+		core->recovery_pm_held = false;
+
+		mutex_lock(&core->lock);
+		ret = venus_shutdown(core);
+		if (!ret)
+			venus_free_retained_buffers(core);
+		if (test_bit(0, &core->dump_core)) {
+			venus_coredump(core);
+			clear_bit(0, &core->dump_core);
+		}
+		mutex_unlock(&core->lock);
+		if (ret) {
+			pm_runtime_put_sync(core->dev);
+			err_msg = "shut down firmware";
+			goto stop;
+		}
+		ret = pm_runtime_put_sync(core->dev);
+		if (ret < 0) {
+			err_msg = "suspend runtime PM after shutdown";
+			goto stop;
+		}
+		core->recovery_shutdown_done = true;
 	}
 
-	core->ops->core_deinit(core);
-	core->state = CORE_UNINIT;
-
-	for (i = 0; i < max_attempts; i++) {
-		if (!pm_runtime_active(core->dev_dec) && !pm_runtime_active(core->dev_enc))
-			break;
-		msleep(10);
+	if (core->pmdomains && pm_runtime_active(core->pmdomains->pd_devs[0])) {
+		if (!READ_ONCE(core->removing))
+			schedule_delayed_work(&core->work, msecs_to_jiffies(100));
+		return;
 	}
-
-	mutex_lock(&core->lock);
-
-	venus_shutdown(core);
-
-	if (test_bit(0, &core->dump_core)) {
-		venus_coredump(core);
-		clear_bit(0, &core->dump_core);
-	}
-
-	pm_runtime_put_sync(core->dev);
-
-	for (i = 0; i < max_attempts; i++) {
-		if (!core->pmdomains ||
-		    !pm_runtime_active(core->pmdomains->pd_devs[0]))
-			break;
-		usleep_range(1000, 1500);
-	}
-
 	hfi_reinit(core);
 
 	ret = pm_runtime_get_sync(core->dev);
 	if (ret < 0) {
-		err_msg = "resume runtime PM";
-		failed = true;
+		pm_runtime_put_noidle(core->dev);
+		err_msg = "resume runtime PM before boot";
+		goto stop;
 	}
 
+	mutex_lock(&core->lock);
 	ret = venus_boot(core);
-	if (ret && !failed) {
-		err_msg = "boot Venus";
-		failed = true;
+	if (ret) {
+		err_msg = "boot firmware (state unknown)";
+		goto put_stop;
 	}
-
+	ret = venus_firmware_cfg(core);
+	if (ret) {
+		err_msg = "configure firmware";
+		goto put_stop;
+	}
 	ret = hfi_core_resume(core, true);
-	if (ret && !failed) {
-		err_msg = "resume HFI";
-		failed = true;
+	if (ret) {
+		err_msg = "resume HFI (firmware running)";
+		goto put_stop;
 	}
-
 	enable_irq(core->irq);
-
 	mutex_unlock(&core->lock);
 
 	ret = hfi_core_init(core);
-	if (ret && !failed) {
-		err_msg = "init HFI";
-		failed = true;
-	}
-
-	pm_runtime_put_sync(core->dev);
-
-	if (failed) {
+	if (ret) {
 		disable_irq_nosync(core->irq);
-		dev_warn_ratelimited(core->dev,
-				     "System error has occurred, recovery failed to %s\n",
-				     err_msg);
-		schedule_delayed_work(&core->work, msecs_to_jiffies(10));
-		return;
+		pm_runtime_put_sync(core->dev);
+		err_msg = "init HFI (firmware running)";
+		goto stop;
 	}
-
-	dev_warn(core->dev, "system error has occurred (recovered)\n");
+	ret = pm_runtime_put_sync(core->dev);
+	if (ret < 0) {
+		disable_irq_nosync(core->irq);
+		err_msg = "suspend runtime PM after HFI init";
+		goto stop;
+	}
 
 	mutex_lock(&core->lock);
-	clear_bit(0, &core->sys_error);
+	core->recovery_shutdown_done = false;
+	if (!core->removing)
+		clear_bit(0, &core->sys_error);
 	wake_up_all(&core->sys_err_done);
 	mutex_unlock(&core->lock);
+	dev_warn(core->dev, "system error has occurred (recovered)\n");
+	return;
+
+put_stop:
+	mutex_unlock(&core->lock);
+	pm_runtime_put_sync(core->dev);
+stop:
+	WRITE_ONCE(core->recovery_stopped, true);
+	wake_up_all(&core->sys_err_done);
+	/* A failed PAS operation can leave firmware state indeterminate. */
+	dev_warn_ratelimited(core->dev,
+			     "System error: cannot %s; recovery stopped\n", err_msg);
+	return;
 }
 
 static u32 to_v4l2_codec_type(u32 codec)
@@ -377,16 +457,36 @@ static int venus_add_dynamic_nodes(struct venus_core *core)
 static void venus_remove_dynamic_nodes(struct venus_core *core) {}
 #endif
 
+/* A video node reference can outlive parent unbind, even on failed open. */
+static void venus_video_release(struct v4l2_device *v4l2_dev)
+{
+	kfree(container_of(v4l2_dev, struct venus_core, v4l2_dev));
+}
+
+static void venus_core_put_devres(void *data)
+{
+	struct venus_core *core = data;
+
+	if (core->v4l2_dev.release)
+		v4l2_device_put(&core->v4l2_dev);
+	else
+		kfree(core);
+}
+
 static int venus_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct venus_core *core;
 	int ret;
 
-	core = devm_kzalloc(dev, sizeof(*core), GFP_KERNEL);
+	core = kzalloc_obj(*core);
 	if (!core)
 		return -ENOMEM;
 
+	ret = devm_add_action_or_reset(dev, venus_core_put_devres, core);
+	if (ret)
+		return ret;
+	init_rwsem(&core->file_lock);
 	core->dev = dev;
 
 	core->base = devm_platform_ioremap_resource(pdev, 0);
@@ -428,6 +528,7 @@ static int venus_probe(struct platform_device *pdev)
 	dma_set_max_seg_size(dev, UINT_MAX);
 
 	INIT_LIST_HEAD(&core->instances);
+	INIT_LIST_HEAD(&core->retained_bufs);
 	mutex_init(&core->lock);
 	INIT_DELAYED_WORK(&core->work, venus_sys_error_handler);
 	init_waitqueue_head(&core->sys_err_done);
@@ -448,6 +549,7 @@ static int venus_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_hfi_destroy;
 
+	core->v4l2_dev.release = venus_video_release;
 	platform_set_drvdata(pdev, core);
 
 	pm_runtime_enable(dev);
@@ -505,6 +607,7 @@ static int venus_probe(struct platform_device *pdev)
 	}
 
 	venus_dbgfs_init(core);
+	smp_store_release(&core->ready, true);
 
 	return 0;
 
@@ -531,6 +634,35 @@ err_core_put:
 	return ret;
 }
 
+static void venus_stop_admission(struct venus_core *core)
+{
+	struct venus_inst *inst;
+
+	/* Close can hold file_lock while waiting for an HFI reply. Cancel
+	 * those waits first. Session insertion checks sys_error under lock.
+	 */
+	mutex_lock(&core->lock);
+	WRITE_ONCE(core->removing, true);
+	set_bit(0, &core->sys_error);
+	list_for_each_entry(inst, &core->instances, list) {
+		/* Removal is permanent. No further session reply is required. */
+		complete_all(&inst->done);
+		if (!inst->closing && inst->ops->event_notify)
+			inst->ops->event_notify(inst, EVT_SESSION_ERROR, NULL);
+	}
+	mutex_unlock(&core->lock);
+	wake_up_all(&core->sys_err_done);
+
+	/* Drain opens which already fetched drvdata before removing nodes. */
+	down_write(&core->file_lock);
+	up_write(&core->file_lock);
+	cancel_delayed_work_sync(&core->work);
+	if (core->recovery_pm_held) {
+		core->recovery_pm_held = false;
+		pm_runtime_put_noidle(core->dev);
+	}
+}
+
 static void venus_remove(struct platform_device *pdev)
 {
 	struct venus_core *core = platform_get_drvdata(pdev);
@@ -538,14 +670,21 @@ static void venus_remove(struct platform_device *pdev)
 	struct device *dev = core->dev;
 	int ret;
 
-	cancel_delayed_work_sync(&core->work);
+	venus_stop_admission(core);
 	ret = pm_runtime_get_sync(dev);
 	WARN_ON(ret < 0);
 
 	ret = hfi_core_deinit(core, true);
 	WARN_ON(ret);
 
-	venus_shutdown(core);
+	/* Session unlink precedes the final PM put in both close paths. */
+	down_write(&core->file_lock);
+	up_write(&core->file_lock);
+	disable_irq(core->irq);
+	if (core->fw.booted && venus_shutdown(core))
+		dev_err(dev, "firmware shutdown failed during removal\n");
+	else if (!core->fw.boot_attempted)
+		venus_free_retained_buffers(core);
 	of_platform_depopulate(dev);
 
 	venus_firmware_deinit(core);
@@ -571,9 +710,12 @@ static void venus_core_shutdown(struct platform_device *pdev)
 {
 	struct venus_core *core = platform_get_drvdata(pdev);
 
-	pm_runtime_get_sync(core->dev);
-	venus_shutdown(core);
-	venus_firmware_deinit(core);
+	venus_stop_admission(core);
+	disable_irq(core->irq);
+	if (pm_runtime_resume_and_get(core->dev) < 0)
+		return;
+	if (!core->fw.booted || !venus_shutdown(core))
+		venus_firmware_deinit(core);
 	pm_runtime_put_sync(core->dev);
 }
 
@@ -614,6 +756,10 @@ err_cpucfg_path:
 
 void venus_close_common(struct venus_inst *inst, struct file *filp)
 {
+	mutex_lock(&inst->core->lock);
+	inst->closing = true;
+	mutex_unlock(&inst->core->lock);
+
 	/*
 	 * Make sure we don't have IRQ/IRQ-thread currently running
 	 * or pending execution, which would race with the inst destruction.
@@ -623,6 +769,9 @@ void venus_close_common(struct venus_inst *inst, struct file *filp)
 	v4l2_m2m_ctx_release(inst->m2m_ctx);
 	v4l2_m2m_release(inst->m2m_dev);
 	hfi_session_destroy(inst);
+	/* A threaded lookup can have taken the instance before unlink. */
+	synchronize_irq(inst->core->irq);
+	venus_retire_private_buffers(inst);
 	v4l2_fh_del(&inst->fh, filp);
 	v4l2_fh_exit(&inst->fh);
 	v4l2_ctrl_handler_free(&inst->ctrl_handler);
@@ -791,6 +940,13 @@ static const struct venus_resources msm8998_res = {
 	.reg_tbl_size = ARRAY_SIZE(msm8998_reg_preset),
 	.init_wrapper_clocks = true,
 	.has_prepend_spspps = true,
+	.has_hfi3_transform_8x8 = true,
+	.load_both_ports = true,
+	.has_long_gop = true,
+	.has_rgb32_input = true,
+	.has_nv21_input = true,
+	.retry_internal_alloc = true,
+	.needs_tp10_for_nv12 = true,
 	.has_dynamic_peak_bitrate = true,
 	.clks = { "core", "iface", "bus", "mbus" },
 	.clks_num = 4,

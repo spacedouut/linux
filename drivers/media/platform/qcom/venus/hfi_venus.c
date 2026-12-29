@@ -1438,7 +1438,8 @@ static int venus_session_set_property(struct venus_inst *inst, u32 ptype,
 
 	pkt = (struct hfi_session_set_property_pkt *)packet;
 
-	ret = pkt_session_set_property(pkt, inst, ptype, pdata);
+	ret = pkt_session_set_property(pkt, inst, ptype, pdata,
+				       inst->core->res->has_hfi3_transform_8x8);
 	if (ret == -ENOTSUPP)
 		return 0;
 	if (ret)

@@ -8,7 +8,10 @@
 #define __VENUS_CORE_H_
 
 #include <linux/bitops.h>
+#include <linux/errno.h>
 #include <linux/list.h>
+#include <linux/rwsem.h>
+#include <linux/wait.h>
 #include <media/videobuf2-v4l2.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
@@ -78,6 +81,13 @@ struct venus_resources {
 	unsigned int reg_tbl_size;
 	bool init_wrapper_clocks;
 	bool has_prepend_spspps;
+	bool has_hfi3_transform_8x8;
+	bool load_both_ports;
+	bool has_long_gop;
+	bool has_rgb32_input;
+	bool has_nv21_input;
+	bool retry_internal_alloc;
+	bool needs_tp10_for_nv12;
 	bool has_dynamic_peak_bitrate;
 	const struct hfi_ubwc_config *ubwc_conf;
 	const char * const clks[VIDC_CLKS_NUM_MAX];
@@ -159,6 +169,8 @@ struct venus_format {
  * @resets: an array of reset signals
  * @vdev_dec:	a reference to video device structure for decoder instances
  * @vdev_enc:	a reference to video device structure for encoder instances
+ * @file_lock: serialize open and final close with core teardown
+ * @ready: both subcore probes may now admit client opens
  * @v4l2_dev:	a holder for v4l2 device structure
  * @res:		a reference to venus resources structure
  * @dev:		convenience struct device pointer
@@ -167,12 +179,17 @@ struct venus_format {
  * @use_tz:	a flag that suggests presence of trustzone
  * @fw:		structure of firmware parameters
  * @lock:	a lock for this strucure
+ * @retained_bufs: private DMA waiting for a confirmed firmware shutdown
  * @instances:	a list_head of all instances
  * @insts_count:	num of instances
  * @state:	the state of the venus core
  * @done:	a completion for sync HFI operations
  * @error:	an error returned during last HFI sync operations
  * @sys_error:	an error flag that signal system error event
+ * @recovery_pm_held: parent PM reference held across child idle retries
+ * @recovery_shutdown_done: firmware was shut down during recovery
+ * @recovery_stopped: recovery reached an indeterminate state
+ * @removing: removal has started; reject new work
  * @sys_err_done: a waitqueue to wait for system error recovery end
  * @core_ops:	the core operations
  * @pm_ops:	a pointer to pm operations
@@ -215,6 +232,8 @@ struct venus_core {
 	struct video_device *vdev_dec;
 	struct video_device *vdev_enc;
 	struct v4l2_device v4l2_dev;
+	struct rw_semaphore file_lock;
+	bool ready;
 	const struct venus_resources *res;
 	struct device *dev;
 	struct device *dev_dec;
@@ -224,16 +243,24 @@ struct venus_core {
 		struct device *dev;
 		struct iommu_domain *iommu_domain;
 		size_t mapped_mem_size;
+		bool booted;
+		bool boot_attempted;
+		bool shutdown_attempted;
 		phys_addr_t mem_phys;
 		size_t mem_size;
 	} fw;
 	struct mutex lock;
 	struct list_head instances;
+	struct list_head retained_bufs;
 	atomic_t insts_count;
 	unsigned int state;
 	struct completion done;
 	unsigned int error;
 	unsigned long sys_error;
+	bool recovery_pm_held;
+	bool recovery_shutdown_done;
+	bool recovery_stopped;
+	bool removing;
 	wait_queue_head_t sys_err_done;
 	const struct hfi_core_ops *core_ops;
 	const struct venus_pm_ops *pm_ops;
@@ -265,9 +292,10 @@ struct vdec_controls {
 };
 
 struct venc_controls {
-	u16 gop_size;
+	u32 gop_size;
 	u32 num_p_frames;
 	u32 num_b_frames;
+	u32 consecutive_b_frames;
 	u32 bitrate_mode;
 	u32 bitrate;
 	u32 bitrate_peak;
@@ -392,6 +420,33 @@ enum venus_inst_modes {
 	VENUS_LOW_POWER = BIT(0),
 };
 
+/* Called before queue setup can start a new firmware session. */
+static inline int venus_wait_for_recovery(struct venus_core *core, bool nonblock)
+{
+	int ret;
+
+	if (READ_ONCE(core->removing))
+		return -ENODEV;
+	if (READ_ONCE(core->recovery_stopped))
+		return -EIO;
+	if (test_bit(0, &core->sys_error)) {
+		if (nonblock)
+			return -EAGAIN;
+		ret = wait_event_interruptible(core->sys_err_done,
+			!test_bit(0, &core->sys_error) ||
+			READ_ONCE(core->recovery_stopped) ||
+			READ_ONCE(core->removing));
+		if (ret)
+			return ret;
+	}
+	if (READ_ONCE(core->removing))
+		return -ENODEV;
+	if (READ_ONCE(core->recovery_stopped))
+		return -EIO;
+	return 0;
+}
+
+
 /**
  * struct venus_inst - holds per instance parameters
  *
@@ -450,6 +505,8 @@ enum venus_inst_modes {
  * @state:	current state of the instance
  * @done:	a completion for sync HFI operation
  * @error:	an error returned during last HFI sync operation
+ * @session_retired: received a successful session end or abort reply
+ * @closing: skip core notifications after queue release starts
  * @session_error:	a flag rised by HFI interface in case of session error
  * @ops:		HFI operations
  * @session_type:	the type of the session (decoder or encoder)
@@ -462,6 +519,7 @@ enum venus_inst_modes {
  * @flags:	bitmask flags describing current instance mode
  * @dpb_ids:	DPB buffer ID's
  */
+
 struct venus_inst {
 	struct list_head list;
 	struct mutex lock;
@@ -522,6 +580,8 @@ struct venus_inst {
 	struct completion done;
 	unsigned int error;
 	bool session_error;
+	bool closing;
+	bool session_retired;
 	const struct hfi_inst_ops *ops;
 	u32 session_type;
 	union hfi_get_property hprop;

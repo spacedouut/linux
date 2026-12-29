@@ -664,6 +664,9 @@ static void hfi_session_end_done(struct venus_core *core,
 {
 	struct hfi_msg_session_end_done_pkt *pkt = packet;
 
+	if (pkt->error_type == HFI_ERR_NONE)
+		WRITE_ONCE(inst->session_retired, true);
+
 	inst->error = pkt->error_type;
 	complete(&inst->done);
 }
@@ -672,6 +675,9 @@ static void hfi_session_abort_done(struct venus_core *core,
 				   struct venus_inst *inst, void *packet)
 {
 	struct hfi_msg_sys_session_abort_done_pkt *pkt = packet;
+
+	if (pkt->error_type == HFI_ERR_NONE)
+		WRITE_ONCE(inst->session_retired, true);
 
 	inst->error = pkt->error_type;
 	complete(&inst->done);

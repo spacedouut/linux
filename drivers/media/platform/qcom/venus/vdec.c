@@ -5,6 +5,7 @@
  */
 #include <linux/clk.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
@@ -241,9 +242,7 @@ static int vdec_try_fmt(struct file *file, void *fh, struct v4l2_format *f)
 {
 	struct venus_inst *inst = to_inst(file);
 
-	vdec_try_fmt_common(inst, f);
-
-	return 0;
+	return vdec_try_fmt_common(inst, f) ? 0 : -EINVAL;
 }
 
 static int vdec_check_src_change(struct venus_inst *inst)
@@ -267,8 +266,11 @@ static int vdec_check_src_change(struct venus_inst *inst)
 	if (inst->codec_state != VENUS_DEC_STATE_INIT)
 		goto done;
 
-	ret = wait_event_timeout(inst->reconf_wait, inst->reconfig,
+	ret = wait_event_timeout(inst->reconf_wait,
+				 inst->reconfig || READ_ONCE(inst->session_error),
 				 msecs_to_jiffies(100));
+	if (READ_ONCE(inst->session_error))
+		return -EIO;
 	if (!ret)
 		return -EINVAL;
 
@@ -287,16 +289,19 @@ static int vdec_g_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	struct v4l2_pix_format_mplane *pixmp = &f->fmt.pix_mp;
 	int ret;
 
-	if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
-		fmt = inst->fmt_cap;
-	else if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
-		fmt = inst->fmt_out;
-
 	if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		ret = vdec_check_src_change(inst);
 		if (ret)
 			return ret;
+
+		/* The source-change wait can update the capture format. */
+		fmt = inst->fmt_cap;
+	} else if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+		fmt = inst->fmt_out;
 	}
+
+	if (!fmt)
+		return -EINVAL;
 
 	pixmp->pixelformat = fmt->pixfmt;
 
@@ -312,7 +317,8 @@ static int vdec_g_fmt(struct file *file, void *fh, struct v4l2_format *f)
 		pixmp->height = inst->out_height;
 	}
 
-	vdec_try_fmt_common(inst, f);
+	if (vdec_try_fmt_common(inst, f) != fmt)
+		return -EINVAL;
 
 	return 0;
 }
@@ -325,6 +331,7 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	const struct venus_format *fmt;
 	struct v4l2_format format;
 	u32 pixfmt_out = 0, pixfmt_cap = 0;
+	u32 out_width, out_height;
 	struct vb2_queue *q;
 
 	q = v4l2_m2m_get_vq(inst->m2m_ctx, f->type);
@@ -335,11 +342,17 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	orig_pixmp = *pixmp;
 
 	fmt = vdec_try_fmt_common(inst, f);
+	if (!fmt)
+		return -EINVAL;
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+		if (!inst->fmt_cap)
+			return -EINVAL;
 		pixfmt_out = pixmp->pixelformat;
 		pixfmt_cap = inst->fmt_cap->pixfmt;
 	} else if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+		if (!inst->fmt_out)
+			return -EINVAL;
 		pixfmt_cap = pixmp->pixelformat;
 		pixfmt_out = inst->fmt_out->pixfmt;
 	}
@@ -350,17 +363,12 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	format.fmt.pix_mp.pixelformat = pixfmt_out;
 	format.fmt.pix_mp.width = orig_pixmp.width;
 	format.fmt.pix_mp.height = orig_pixmp.height;
-	vdec_try_fmt_common(inst, &format);
+	if (!vdec_try_fmt_common(inst, &format) ||
+	    format.fmt.pix_mp.pixelformat != pixfmt_out)
+		return -EINVAL;
 
-	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
-		inst->out_width = format.fmt.pix_mp.width;
-		inst->out_height = format.fmt.pix_mp.height;
-		inst->colorspace = pixmp->colorspace;
-		inst->ycbcr_enc = pixmp->ycbcr_enc;
-		inst->quantization = pixmp->quantization;
-		inst->xfer_func = pixmp->xfer_func;
-		inst->input_buf_size = pixmp->plane_fmt[0].sizeimage;
-	}
+	out_width = format.fmt.pix_mp.width;
+	out_height = format.fmt.pix_mp.height;
 
 	memset(&format, 0, sizeof(format));
 
@@ -368,14 +376,35 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	format.fmt.pix_mp.pixelformat = pixfmt_cap;
 	format.fmt.pix_mp.width = orig_pixmp.width;
 	format.fmt.pix_mp.height = orig_pixmp.height;
-	vdec_try_fmt_common(inst, &format);
+	if (!vdec_try_fmt_common(inst, &format) ||
+	    format.fmt.pix_mp.pixelformat != pixfmt_cap)
+		return -EINVAL;
 
-	inst->width = format.fmt.pix_mp.width;
-	inst->height = format.fmt.pix_mp.height;
-	inst->crop.top = 0;
-	inst->crop.left = 0;
-	inst->crop.width = inst->width;
-	inst->crop.height = inst->height;
+	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+		inst->out_width = out_width;
+		inst->out_height = out_height;
+		inst->colorspace = pixmp->colorspace;
+		inst->ycbcr_enc = pixmp->ycbcr_enc;
+		inst->quantization = pixmp->quantization;
+		inst->xfer_func = pixmp->xfer_func;
+		inst->input_buf_size = pixmp->plane_fmt[0].sizeimage;
+	}
+
+	/* Keep the firmware crop on MSM8998 when userspace reapplies
+	 * the same padded NV12 capture layout after a source change.
+	 */
+	if (f->type != V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE ||
+	    pixfmt_cap != V4L2_PIX_FMT_NV12 || inst->fmt_cap->pixfmt != pixfmt_cap ||
+	    inst->width != format.fmt.pix_mp.width ||
+	    inst->height != format.fmt.pix_mp.height ||
+	    !of_device_is_compatible(inst->core->dev->of_node, "qcom,msm8998-venus")) {
+		inst->width = format.fmt.pix_mp.width;
+		inst->height = format.fmt.pix_mp.height;
+		inst->crop.top = 0;
+		inst->crop.left = 0;
+		inst->crop.width = inst->width;
+		inst->crop.height = inst->height;
+	}
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
 		inst->fmt_out = fmt;
@@ -924,6 +953,10 @@ static int vdec_queue_setup(struct vb2_queue *q,
 	unsigned int in_num, out_num;
 	int ret = 0;
 
+	ret = venus_wait_for_recovery(core, inst->nonblock);
+	if (ret)
+		return ret;
+
 	if (*num_planes) {
 		unsigned int output_buf_size = venus_helper_get_opb_size(inst);
 
@@ -944,16 +977,6 @@ static int vdec_queue_setup(struct vb2_queue *q,
 			return -EINVAL;
 
 		return 0;
-	}
-
-	if (test_bit(0, &core->sys_error)) {
-		if (inst->nonblock)
-			return -EAGAIN;
-
-		ret = wait_event_interruptible(core->sys_err_done,
-					       !test_bit(0, &core->sys_error));
-		if (ret)
-			return ret;
 	}
 
 	ret = vdec_pm_get(inst);
@@ -1048,8 +1071,12 @@ static int vdec_start_capture(struct venus_inst *inst)
 		if (inst->reconfig)
 			goto reconfigure;
 
-		venus_helper_queue_dpb_bufs(inst);
-		venus_helper_process_initial_cap_bufs(inst);
+		ret = venus_helper_queue_dpb_bufs(inst);
+		if (ret)
+			return ret;
+		ret = venus_helper_process_initial_cap_bufs(inst);
+		if (ret)
+			return ret;
 		inst->streamon_cap = 1;
 		return 0;
 	}
@@ -1141,7 +1168,6 @@ static int vdec_start_output(struct venus_inst *inst)
 	if (inst->codec_state != VENUS_DEC_STATE_DEINIT)
 		return -EINVAL;
 
-	venus_helper_init_instance(inst);
 	inst->sequence_out = 0;
 	inst->reconfig = false;
 	inst->next_buf_last = false;
@@ -1221,14 +1247,6 @@ error:
 	return ret;
 }
 
-static void vdec_cancel_dst_buffers(struct venus_inst *inst)
-{
-	struct vb2_v4l2_buffer *buf;
-
-	while ((buf = v4l2_m2m_dst_buf_remove(inst->m2m_ctx)))
-		v4l2_m2m_buf_done(buf, VB2_BUF_STATE_ERROR);
-}
-
 static int vdec_stop_capture(struct venus_inst *inst)
 {
 	int ret = 0;
@@ -1242,7 +1260,8 @@ static int vdec_stop_capture(struct venus_inst *inst)
 		inst->drain_active = false;
 		fallthrough;
 	case VENUS_DEC_STATE_SEEK:
-		vdec_cancel_dst_buffers(inst);
+		venus_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+					  VB2_BUF_STATE_ERROR);
 		break;
 	case VENUS_DEC_STATE_DRC:
 		ret = hfi_session_flush(inst, HFI_FLUSH_OUTPUT, true);
@@ -1313,27 +1332,28 @@ static void vdec_session_release(struct venus_inst *inst)
 {
 	struct venus_core *core = inst->core;
 	int ret, abort = 0;
+	int pm_ret;
 
-	vdec_pm_get(inst);
+	pm_ret = vdec_pm_get(inst);
 
 	mutex_lock(&inst->lock);
 	inst->codec_state = VENUS_DEC_STATE_DEINIT;
 
 	ret = hfi_session_stop(inst);
-	abort = (ret && ret != -EINVAL) ? 1 : 0;
+	abort |= ret && ret != -EINVAL;
 	ret = hfi_session_unload_res(inst);
-	abort = (ret && ret != -EINVAL) ? 1 : 0;
+	abort |= ret && ret != -EINVAL;
 	ret = venus_helper_unregister_bufs(inst);
-	abort = (ret && ret != -EINVAL) ? 1 : 0;
+	abort |= ret && ret != -EINVAL;
 	ret = venus_helper_intbufs_free(inst);
-	abort = (ret && ret != -EINVAL) ? 1 : 0;
+	abort |= ret && ret != -EINVAL;
 	ret = hfi_session_deinit(inst);
-	abort = (ret && ret != -EINVAL) ? 1 : 0;
+	abort |= ret && ret != -EINVAL;
 
 	if (inst->session_error || test_bit(0, &core->sys_error))
 		abort = 1;
 
-	if (abort)
+	if (abort && !READ_ONCE(inst->session_retired))
 		hfi_session_abort(inst);
 
 	venus_helper_free_dpb_bufs(inst);
@@ -1342,7 +1362,8 @@ static void vdec_session_release(struct venus_inst *inst)
 	mutex_unlock(&inst->lock);
 
 	venus_pm_release_core(inst);
-	vdec_pm_put(inst, false);
+	if (!pm_ret)
+		vdec_pm_put(inst, false);
 }
 
 static int vdec_buf_init(struct vb2_buffer *vb)
@@ -1361,9 +1382,11 @@ static void vdec_buf_cleanup(struct vb2_buffer *vb)
 	struct venus_buffer *buf = to_venus_buffer(vbuf);
 
 	mutex_lock(&inst->lock);
-	if (vb->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
+	if (vb->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+		list_del_init(&buf->ref_list);
 		if (!list_empty(&inst->registeredbufs))
 			list_del_init(&buf->reg_list);
+	}
 	mutex_unlock(&inst->lock);
 
 	inst->buf_count--;
@@ -1485,6 +1508,31 @@ static void vdec_event_change(struct venus_inst *inst,
 
 	mutex_lock(&inst->lock);
 
+	if (inst->bit_depth != ev_data->bit_depth) {
+		const struct venus_format *fmt;
+		u32 pixfmt;
+
+		inst->bit_depth = ev_data->bit_depth;
+		pixfmt = inst->bit_depth == VIDC_BITDEPTH_10 ?
+			 V4L2_PIX_FMT_P010 : V4L2_PIX_FMT_NV12;
+		/* Preserve a requested linear NV12 surface for split Main10.
+		 * find_format verifies TP10 references and the second port.
+		 */
+		if (pixfmt == V4L2_PIX_FMT_P010 && inst->core->res->needs_tp10_for_nv12 &&
+		    inst->hfi_codec == HFI_VIDEO_CODEC_HEVC &&
+		    inst->fmt_cap->pixfmt == V4L2_PIX_FMT_NV12 &&
+		    venus_helper_check_format(inst, V4L2_PIX_FMT_NV12))
+			pixfmt = V4L2_PIX_FMT_NV12;
+		fmt = find_format(inst, pixfmt,
+				  V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+		if (!fmt && pixfmt != V4L2_PIX_FMT_NV12)
+			fmt = find_format(inst, V4L2_PIX_FMT_NV12,
+					  V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+		/* Retain a valid pointer; G_FMT rejects unsupported selections. */
+		if (fmt)
+			inst->fmt_cap = fmt;
+	}
+
 	format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 	format.fmt.pix_mp.pixelformat = inst->fmt_cap->pixfmt;
 	format.fmt.pix_mp.width = ev_data->width;
@@ -1517,14 +1565,6 @@ static void vdec_event_change(struct venus_inst *inst,
 
 	inst->out_width = ev_data->width;
 	inst->out_height = ev_data->height;
-
-	if (inst->bit_depth != ev_data->bit_depth) {
-		inst->bit_depth = ev_data->bit_depth;
-		if (inst->bit_depth == VIDC_BITDEPTH_10)
-			inst->fmt_cap = &vdec_formats[VENUS_FMT_P010];
-		else
-			inst->fmt_cap = &vdec_formats[VENUS_FMT_NV12];
-	}
 
 	if (inst->pic_struct != ev_data->pic_struct)
 		inst->pic_struct = ev_data->pic_struct;
@@ -1578,7 +1618,8 @@ static void vdec_event_notify(struct venus_inst *inst, u32 event,
 
 	switch (event) {
 	case EVT_SESSION_ERROR:
-		inst->session_error = true;
+		WRITE_ONCE(inst->session_error, true);
+		wake_up_all(&inst->reconf_wait);
 		venus_helper_vb2_queue_error(inst);
 		dev_err(dev, "dec: event session error %x\n", inst->error);
 		break;
@@ -1687,6 +1728,10 @@ static int vdec_open(struct file *file)
 	if (!core)
 		return -ENODEV;
 
+	guard(rwsem_read)(&core->file_lock);
+	if (!smp_load_acquire(&core->ready) || READ_ONCE(core->removing))
+		return -ENODEV;
+
 	inst = kzalloc_obj(*inst);
 	if (!inst)
 		return -ENOMEM;
@@ -1762,12 +1807,16 @@ err_free:
 static int vdec_close(struct file *file)
 {
 	struct venus_inst *inst = to_inst(file);
+	int pm_ret;
 
-	vdec_pm_get(inst);
-	cancel_work_sync(&inst->delayed_process_work);
+	guard(rwsem_read)(&inst->core->file_lock);
+
+	pm_ret = vdec_pm_get(inst);
+	disable_work_sync(&inst->delayed_process_work);
 	venus_close_common(inst, file);
 	ida_destroy(&inst->dpb_ids);
-	vdec_pm_put(inst, false);
+	if (!pm_ret)
+		vdec_pm_put(inst, false);
 
 	kfree(inst);
 	return 0;

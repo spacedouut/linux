@@ -87,9 +87,7 @@ int hfi_core_deinit(struct venus_core *core, bool blocking)
 
 	mutex_lock(&core->lock);
 
-	if (core->state == CORE_UNINIT)
-		goto unlock;
-
+	/* Recovery can leave the core uninitialized with sessions still open. */
 	empty = list_empty(&core->instances);
 
 	if (!empty && !blocking) {
@@ -104,7 +102,7 @@ int hfi_core_deinit(struct venus_core *core, bool blocking)
 		mutex_lock(&core->lock);
 	}
 
-	if (!core->ops)
+	if (core->state == CORE_UNINIT || !core->ops)
 		goto unlock;
 
 	ret = core->ops->core_deinit(core);
@@ -142,7 +140,11 @@ static int wait_session_msg(struct venus_inst *inst)
 {
 	int ret;
 
+	if (READ_ONCE(inst->core->removing))
+		return -ENODEV;
 	ret = wait_for_completion_timeout(&inst->done, TIMEOUT);
+	if (READ_ONCE(inst->core->removing))
+		return -ENODEV;
 	if (!ret)
 		return -ETIMEDOUT;
 
@@ -209,6 +211,7 @@ int hfi_session_init(struct venus_inst *inst, u32 pixfmt)
 	if (inst->state != INST_UNINIT)
 		return -EALREADY;
 
+	WRITE_ONCE(inst->session_retired, false);
 	inst->hfi_codec = to_codec_type(pixfmt);
 	reinit_completion(&inst->done);
 

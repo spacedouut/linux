@@ -177,6 +177,13 @@ static u32 load_per_instance(struct venus_inst *inst)
 		return 0;
 
 	mbs = (ALIGN(inst->width, 16) / 16) * (ALIGN(inst->height, 16) / 16);
+	if (inst->core->res->load_both_ports) {
+		u32 out_mbs = DIV_ROUND_UP(inst->out_width, 16) *
+			      DIV_ROUND_UP(inst->out_height, 16);
+
+		/* A crop can be smaller than the surface fed to Venus. */
+		mbs = max(mbs, out_mbs);
+	}
 
 	return mbs * inst->fps;
 }

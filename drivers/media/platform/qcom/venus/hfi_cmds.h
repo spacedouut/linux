@@ -291,6 +291,7 @@ int pkt_session_flush(struct hfi_session_flush_pkt *pkt, void *cookie,
 int pkt_session_get_property(struct hfi_session_get_property_pkt *pkt,
 			     void *cookie, u32 ptype);
 int pkt_session_set_property(struct hfi_session_set_property_pkt *pkt,
-			     void *cookie, u32 ptype, void *pdata);
+			     void *cookie, u32 ptype, void *pdata,
+			     bool hfi3_transform_8x8);
 
 #endif

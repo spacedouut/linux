@@ -148,8 +148,6 @@ static int venus_boot_no_tz(struct venus_core *core, phys_addr_t mem_phys,
 		return -EPROBE_DEFER;
 
 	iommu = core->fw.iommu_domain;
-	core->fw.mapped_mem_size = mem_size;
-
 	ret = iommu_map(iommu, VENUS_FW_START_ADDR, mem_phys, mem_size,
 			IOMMU_READ | IOMMU_WRITE | IOMMU_PRIV, GFP_KERNEL);
 	if (ret) {
@@ -157,6 +155,7 @@ static int venus_boot_no_tz(struct venus_core *core, phys_addr_t mem_phys,
 		return ret;
 	}
 
+	core->fw.mapped_mem_size = mem_size;
 	venus_reset_cpu(core);
 
 	return 0;
@@ -189,9 +188,10 @@ static int venus_shutdown_no_tz(struct venus_core *core)
 	if (core->fw.mapped_mem_size && iommu) {
 		unmapped = iommu_unmap(iommu, VENUS_FW_START_ADDR, mapped);
 
-		if (unmapped != mapped)
+		if (unmapped != mapped) {
 			dev_err(dev, "failed to unmap firmware\n");
-		else
+			return -EIO;
+		} else
 			core->fw.mapped_mem_size = 0;
 	}
 
@@ -217,6 +217,10 @@ int venus_boot(struct venus_core *core)
 	size_t mem_size;
 	int ret;
 
+	/* A failed load or authentication can leave PAS state unknown. */
+	if (core->fw.boot_attempted)
+		return -EBUSY;
+
 	if (!IS_ENABLED(CONFIG_QCOM_MDT_LOADER) ||
 	    (core->use_tz && !qcom_scm_is_available()))
 		return -EPROBE_DEFER;
@@ -226,6 +230,7 @@ int venus_boot(struct venus_core *core)
 	if (ret)
 		fwpath = core->res->fwname;
 
+	core->fw.boot_attempted = true;
 	ret = venus_load_fw(core, fwpath, &mem_phys, &mem_size);
 	if (ret) {
 		dev_err(dev, "fail to load video firmware\n");
@@ -243,6 +248,8 @@ int venus_boot(struct venus_core *core)
 	if (ret)
 		return ret;
 
+	core->fw.booted = true;
+
 	if (core->use_tz && res->cp_size) {
 		/*
 		 * Clues for porting using downstream data:
@@ -259,7 +266,9 @@ int venus_boot(struct venus_core *core)
 						     res->cp_nonpixel_start,
 						     res->cp_nonpixel_size);
 		if (ret) {
-			qcom_scm_pas_shutdown(VENUS_PAS_ID);
+			core->fw.shutdown_attempted = true;
+			if (!qcom_scm_pas_shutdown(VENUS_PAS_ID))
+				core->fw.booted = false;
 			dev_err(dev, "set virtual address ranges fail (%d)\n",
 				ret);
 			return ret;
@@ -273,10 +282,21 @@ int venus_shutdown(struct venus_core *core)
 {
 	int ret;
 
+	if (!core->fw.booted || core->fw.shutdown_attempted)
+		return -EINVAL;
+
+	core->fw.shutdown_attempted = true;
+
 	if (core->use_tz)
 		ret = qcom_scm_pas_shutdown(VENUS_PAS_ID);
 	else
 		ret = venus_shutdown_no_tz(core);
+
+	if (!ret) {
+		core->fw.booted = false;
+		core->fw.boot_attempted = false;
+		core->fw.shutdown_attempted = false;
+	}
 
 	return ret;
 }

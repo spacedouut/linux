@@ -1056,6 +1056,9 @@ static int pkt_session_set_property_1x(struct hfi_session_set_property_pkt *pkt,
 		struct hfi_uncompressed_plane_actual_info *in = pdata;
 		struct hfi_uncompressed_plane_actual_info *info = prop_data;
 
+		/* The fixed-size packet also carries the unused second plane. */
+		memset(info, 0, sizeof(*info));
+
 		info->buffer_type = in->buffer_type;
 		info->num_planes = in->num_planes;
 		info->plane_format[0] = in->plane_format[0];
@@ -1358,13 +1361,20 @@ int pkt_session_get_property(struct hfi_session_get_property_pkt *pkt,
 }
 
 int pkt_session_set_property(struct hfi_session_set_property_pkt *pkt,
-			     void *cookie, u32 ptype, void *pdata)
+			     void *cookie, u32 ptype, void *pdata,
+			     bool hfi3_transform_8x8)
 {
 	if (hfi_ver == HFI_VERSION_1XX)
 		return pkt_session_set_property_1x(pkt, cookie, ptype, pdata);
 
-	if (hfi_ver == HFI_VERSION_3XX)
+	if (hfi_ver == HFI_VERSION_3XX) {
+		/* MSM8998 uses the 4xx wire format for this property. */
+		if (hfi3_transform_8x8 &&
+		    ptype == HFI_PROPERTY_PARAM_VENC_H264_TRANSFORM_8X8)
+			return pkt_session_set_property_4xx(pkt, cookie, ptype, pdata);
+
 		return pkt_session_set_property_3xx(pkt, cookie, ptype, pdata);
+	}
 
 	if (hfi_ver == HFI_VERSION_4XX)
 		return pkt_session_set_property_4xx(pkt, cookie, ptype, pdata);

@@ -3,6 +3,7 @@
  * Copyright (c) 2012-2016, The Linux Foundation. All rights reserved.
  * Copyright (C) 2017 Linaro Ltd.
  */
+#include <linux/limits.h>
 #include <linux/types.h>
 #include <media/v4l2-ctrls.h>
 
@@ -28,19 +29,19 @@ static int venc_calc_bpframes(u32 gop_size, u32 conseq_b, u32 *bf, u32 *pf)
 	u32 b, p, ratio;
 	bool found = false;
 
-	if (!gop_size)
+	/* Long GOPs are supported only for the low-delay I/P path. */
+	if (!gop_size || (gop_size > U16_MAX && conseq_b))
 		return -EINVAL;
 
-	*bf = *pf = 0;
-
 	if (!conseq_b) {
+		*bf = 0;
 		*pf = gop_size -  1;
 		return 0;
 	}
 
 	b = p = half;
 
-	for (; b <= gop_size - 1; b++, p--) {
+	for (; p && b <= gop_size - 1; b++, p--) {
 		if (b % p)
 			continue;
 
@@ -281,12 +282,13 @@ static int venc_op_s_ctrl(struct v4l2_ctrl *ctrl)
 		mutex_unlock(&inst->lock);
 		break;
 	case V4L2_CID_MPEG_VIDEO_GOP_SIZE:
-		ret = venc_calc_bpframes(ctrl->val, ctr->num_b_frames, &bframes,
+		ret = venc_calc_bpframes(ctrl->val, ctr->consecutive_b_frames, &bframes,
 					 &ctr->num_p_frames);
 		if (ret)
 			return ret;
 
 		ctr->gop_size = ctrl->val;
+		ctr->num_b_frames = bframes;
 		break;
 	case V4L2_CID_MPEG_VIDEO_H264_I_PERIOD:
 		ctr->h264_i_period = ctrl->val;
@@ -303,6 +305,7 @@ static int venc_op_s_ctrl(struct v4l2_ctrl *ctrl)
 		if (ret)
 			return ret;
 
+		ctr->consecutive_b_frames = ctrl->val;
 		ctr->num_b_frames = bframes;
 		break;
 	case V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME:
@@ -662,7 +665,8 @@ int venc_ctrl_init(struct venus_inst *inst)
 		V4L2_CID_MPEG_VIDEO_H264_LOOP_FILTER_BETA, -6, 6, 1, 0);
 
 	v4l2_ctrl_new_std(&inst->ctrl_handler, &venc_ctrl_ops,
-		V4L2_CID_MPEG_VIDEO_GOP_SIZE, 0, (1 << 16) - 1, 1, 30);
+		V4L2_CID_MPEG_VIDEO_GOP_SIZE, 0,
+		inst->core->res->has_long_gop ? INT_MAX : U16_MAX, 1, 30);
 
 	v4l2_ctrl_new_std(&inst->ctrl_handler, &venc_ctrl_ops,
 		V4L2_CID_MPEG_VIDEO_VPX_MIN_QP, 1, 128, 1, 1);

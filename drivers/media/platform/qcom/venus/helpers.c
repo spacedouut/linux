@@ -3,6 +3,7 @@
  * Copyright (c) 2012-2016, The Linux Foundation. All rights reserved.
  * Copyright (C) 2017 Linaro Ltd.
  */
+#include <linux/delay.h>
 #include <linux/idr.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
@@ -90,6 +91,26 @@ bool venus_helper_check_codec(struct venus_inst *inst, u32 v4l2_pixfmt)
 }
 EXPORT_SYMBOL_GPL(venus_helper_check_codec);
 
+/* Match the downstream MSM8998 allocation window for a burst of DPB
+ * and scratch buffers. Never retry registration or a firmware operation.
+ */
+static void *venus_alloc_internal(struct venus_inst *inst, struct intbuf *buf)
+{
+	struct venus_core *core = inst->core;
+	unsigned int attempts = core->res->retry_internal_alloc ? 10 : 1;
+	void *va;
+
+	do {
+		va = dma_alloc_attrs(core->dev, buf->size, &buf->da, GFP_KERNEL,
+				     buf->attrs);
+		if (va || !--attempts)
+			return va;
+		msleep(20);
+	} while (!test_bit(0, &core->sys_error));
+
+	return NULL;
+}
+
 static void free_dpb_buf(struct venus_inst *inst, struct intbuf *buf)
 {
 	ida_free(&inst->dpb_ids, buf->dpb_out_tag);
@@ -98,6 +119,49 @@ static void free_dpb_buf(struct venus_inst *inst, struct intbuf *buf)
 	dma_free_attrs(inst->core->dev, buf->size, buf->va, buf->da,
 		       buf->attrs);
 	kfree(buf);
+}
+
+/* Only driver-private allocations belong here. Imported and exported
+ * vb2 buffers have their own lifetime. The caller has drained callbacks
+ * on close, or is starting a new session after an acknowledged end.
+ */
+void venus_retire_private_buffers(struct venus_inst *inst)
+{
+	struct venus_core *core = inst->core;
+	struct intbuf *buf, *next;
+	bool retired = READ_ONCE(inst->session_retired);
+
+	mutex_lock(&core->lock);
+	list_for_each_entry_safe(buf, next, &inst->dpbbufs, list) {
+		if (retired || buf->owned_by == DRIVER) {
+			free_dpb_buf(inst, buf);
+			continue;
+		}
+		ida_free(&inst->dpb_ids, buf->dpb_out_tag);
+		list_move_tail(&buf->list, &core->retained_bufs);
+	}
+	list_for_each_entry_safe(buf, next, &inst->internalbufs, list) {
+		if (!retired) {
+			list_move_tail(&buf->list, &core->retained_bufs);
+			continue;
+		}
+		list_del(&buf->list);
+		dma_free_attrs(core->dev, buf->size, buf->va, buf->da, buf->attrs);
+		kfree(buf);
+	}
+	mutex_unlock(&core->lock);
+}
+
+/* Called after successful shutdown with the core locked or callers drained. */
+void venus_free_retained_buffers(struct venus_core *core)
+{
+	struct intbuf *buf, *next;
+
+	list_for_each_entry_safe(buf, next, &core->retained_bufs, list) {
+		list_del(&buf->list);
+		dma_free_attrs(core->dev, buf->size, buf->va, buf->da, buf->attrs);
+		kfree(buf);
+	}
 }
 
 int venus_helper_queue_dpb_bufs(struct venus_inst *inst)
@@ -162,7 +226,6 @@ EXPORT_SYMBOL_GPL(venus_helper_free_dpb_bufs);
 int venus_helper_alloc_dpb_bufs(struct venus_inst *inst)
 {
 	struct venus_core *core = inst->core;
-	struct device *dev = core->dev;
 	enum hfi_version ver = core->res->hfi_version;
 	struct hfi_buffer_requirements bufreq;
 	u32 buftype = inst->dpb_buftype;
@@ -202,8 +265,7 @@ int venus_helper_alloc_dpb_bufs(struct venus_inst *inst)
 		buf->size = dpb_size;
 		buf->attrs = DMA_ATTR_WRITE_COMBINE |
 			     DMA_ATTR_NO_KERNEL_MAPPING;
-		buf->va = dma_alloc_attrs(dev, buf->size, &buf->da, GFP_KERNEL,
-					  buf->attrs);
+		buf->va = venus_alloc_internal(inst, buf);
 		if (!buf->va) {
 			ret = -ENOMEM;
 			goto fail;
@@ -212,6 +274,8 @@ int venus_helper_alloc_dpb_bufs(struct venus_inst *inst)
 
 		id = ida_alloc_min(&inst->dpb_ids, VB2_MAX_FRAME, GFP_KERNEL);
 		if (id < 0) {
+			dma_free_attrs(core->dev, buf->size, buf->va, buf->da,
+				       buf->attrs);
 			ret = id;
 			goto fail;
 		}
@@ -258,8 +322,7 @@ static int intbufs_set_buffer(struct venus_inst *inst, u32 type)
 		buf->size = bufreq.size;
 		buf->attrs = DMA_ATTR_WRITE_COMBINE |
 			     DMA_ATTR_NO_KERNEL_MAPPING;
-		buf->va = dma_alloc_attrs(dev, buf->size, &buf->da, GFP_KERNEL,
-					  buf->attrs);
+		buf->va = venus_alloc_internal(inst, buf);
 		if (!buf->va) {
 			ret = -ENOMEM;
 			goto fail;
@@ -303,6 +366,8 @@ static int intbufs_unset_buffers(struct venus_inst *inst)
 		bd.response_required = true;
 
 		ret = hfi_session_unset_buffers(inst, &bd);
+		if (ret)
+			return ret;
 
 		list_del_init(&buf->list);
 		dma_free_attrs(inst->core->dev, buf->size, buf->va, buf->da,
@@ -394,6 +459,8 @@ int venus_helper_intbufs_realloc(struct venus_inst *inst)
 		bd.response_required = true;
 
 		ret = hfi_session_unset_buffers(inst, &bd);
+		if (ret)
+			return ret;
 
 		dma_free_attrs(inst->core->dev, buf->size, buf->va, buf->da,
 			       buf->attrs);
@@ -599,6 +666,8 @@ static int session_register_bufs(struct venus_inst *inst)
 static u32 to_hfi_raw_fmt(u32 v4l2_fmt)
 {
 	switch (v4l2_fmt) {
+	case V4L2_PIX_FMT_RGB32:
+		return HFI_COLOR_FORMAT_RGBA8888;
 	case V4L2_PIX_FMT_NV12:
 		return HFI_COLOR_FORMAT_NV12;
 	case V4L2_PIX_FMT_NV21:
@@ -1061,6 +1130,8 @@ static u32 get_framesize_raw_yuv420_tp10_ubwc(u32 width, u32 height)
 u32 venus_helper_get_framesz_raw(u32 hfi_fmt, u32 width, u32 height)
 {
 	switch (hfi_fmt) {
+	case HFI_COLOR_FORMAT_RGBA8888:
+		return ALIGN(ALIGN(width * 4, 128) * ALIGN(height, 32), SZ_4K);
 	case HFI_COLOR_FORMAT_NV12:
 	case HFI_COLOR_FORMAT_NV21:
 		return get_framesize_raw_nv12(width, height);
@@ -1366,11 +1437,10 @@ static void delayed_process_buf_func(struct work_struct *work)
 		if (buf->flags & HFI_BUFFERFLAG_READONLY)
 			continue;
 
+		list_del_init(&buf->ref_list);
 		ret = session_process_buf(inst, &buf->vb);
 		if (ret)
 			return_buf_error(inst, &buf->vb);
-
-		list_del_init(&buf->ref_list);
 	}
 unlock:
 	mutex_unlock(&inst->lock);
@@ -1403,7 +1473,8 @@ static int is_buf_refed(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 	struct venus_buffer *buf = to_venus_buffer(vbuf);
 
 	if (buf->flags & HFI_BUFFERFLAG_READONLY) {
-		list_add_tail(&buf->ref_list, &inst->delayed_process);
+		if (list_empty(&buf->ref_list))
+			list_add_tail(&buf->ref_list, &inst->delayed_process);
 		schedule_work(&inst->delayed_process_work);
 		return 1;
 	}
@@ -1447,6 +1518,7 @@ int venus_helper_vb2_buf_init(struct vb2_buffer *vb)
 	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
 	struct venus_buffer *buf = to_venus_buffer(vbuf);
 
+	INIT_LIST_HEAD(&buf->ref_list);
 	buf->size = vb2_plane_size(vb, 0);
 	buf->dma_addr = vb2_dma_contig_plane_dma_addr(vb, 0);
 
@@ -1535,8 +1607,12 @@ void venus_helper_buffers_done(struct venus_inst *inst, unsigned int type,
 		while ((buf = v4l2_m2m_src_buf_remove(inst->m2m_ctx)))
 			v4l2_m2m_buf_done(buf, state);
 	} else if (type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
-		while ((buf = v4l2_m2m_dst_buf_remove(inst->m2m_ctx)))
+		while ((buf = v4l2_m2m_dst_buf_remove(inst->m2m_ctx))) {
+			/* Never resubmit a capture buffer returned to vb2. */
+			if (inst->session_type == VIDC_SESSION_TYPE_DEC)
+				list_del_init(&to_venus_buffer(buf)->ref_list);
 			v4l2_m2m_buf_done(buf, state);
+		}
 	}
 }
 EXPORT_SYMBOL_GPL(venus_helper_buffers_done);
@@ -1559,7 +1635,7 @@ void venus_helper_vb2_stop_streaming(struct vb2_queue *q)
 		if (inst->session_error || test_bit(0, &core->sys_error))
 			ret = -EIO;
 
-		if (ret)
+		if (ret && !READ_ONCE(inst->session_retired))
 			hfi_session_abort(inst);
 
 		venus_helper_free_dpb_bufs(inst);
@@ -1605,6 +1681,10 @@ int venus_helper_process_initial_cap_bufs(struct venus_inst *inst)
 	int ret;
 
 	v4l2_m2m_for_each_dst_buf_safe(m2m_ctx, buf, n) {
+		/* Pre-STREAMON QBUF skips the normal READONLY check. */
+		if (inst->session_type == VIDC_SESSION_TYPE_DEC &&
+		    is_buf_refed(inst, &buf->vb))
+			continue;
 		ret = session_process_buf(inst, &buf->vb);
 		if (ret) {
 			return_buf_error(inst, &buf->vb);
@@ -1711,6 +1791,13 @@ int venus_helper_session_init(struct venus_inst *inst)
 	codec = inst->session_type == VIDC_SESSION_TYPE_DEC ?
 			inst->fmt_out->pixfmt : inst->fmt_cap->pixfmt;
 
+	if (inst->state == INST_UNINIT &&
+	    (!list_empty(&inst->dpbbufs) || !list_empty(&inst->internalbufs))) {
+		if (!READ_ONCE(inst->session_retired))
+			return -EIO;
+		venus_retire_private_buffers(inst);
+	}
+
 	ret = hfi_session_init(inst, codec);
 	if (ret)
 		return ret;
@@ -1755,6 +1842,15 @@ static bool find_fmt_from_caps(struct hfi_plat_caps *caps, u32 buftype, u32 fmt)
 	return false;
 }
 
+static bool needs_tp10_split(struct venus_inst *inst, u32 pixfmt)
+{
+	return inst->core->res->needs_tp10_for_nv12 &&
+	       inst->session_type == VIDC_SESSION_TYPE_DEC &&
+	       inst->hfi_codec == HFI_VIDEO_CODEC_HEVC &&
+	       inst->bit_depth == VIDC_BITDEPTH_10 &&
+	       pixfmt == V4L2_PIX_FMT_NV12;
+}
+
 int venus_helper_get_out_fmts(struct venus_inst *inst, u32 v4l2_fmt,
 			      u32 *out_fmt, u32 *out2_fmt, bool ubwc)
 {
@@ -1786,6 +1882,13 @@ int venus_helper_get_out_fmts(struct venus_inst *inst, u32 v4l2_fmt,
 			*out2_fmt = fmt;
 			return 0;
 		}
+
+		/*
+		 * MSM8998 needs 10-bit references even for 8-bit capture.
+		 * A lone NV12 port cannot provide the reference pictures.
+		 */
+		if (needs_tp10_split(inst, v4l2_fmt))
+			return -EINVAL;
 	}
 
 	if (ubwc) {
@@ -1829,6 +1932,13 @@ bool venus_helper_check_format(struct venus_inst *inst, u32 v4l2_pixfmt)
 	if (!fmt)
 		return false;
 
+	if (needs_tp10_split(inst, v4l2_pixfmt)) {
+		u32 out, out2;
+
+		return !venus_helper_get_out_fmts(inst, v4l2_pixfmt, &out, &out2,
+						  false);
+	}
+
 	caps = venus_caps_by_codec(core, inst->hfi_codec, inst->session_type);
 	if (!caps)
 		return false;
@@ -1848,7 +1958,15 @@ int venus_helper_set_stride(struct venus_inst *inst,
 {
 	const u32 ptype = HFI_PROPERTY_PARAM_UNCOMPRESSED_PLANE_ACTUAL_INFO;
 
-	struct hfi_uncompressed_plane_actual_info plane_actual_info;
+	struct hfi_uncompressed_plane_actual_info plane_actual_info = {};
+
+	if (inst->fmt_out->pixfmt == V4L2_PIX_FMT_RGB32) {
+		plane_actual_info.buffer_type = HFI_BUFFER_INPUT;
+		plane_actual_info.num_planes = 1;
+		plane_actual_info.plane_format[0].actual_stride = ALIGN(width * 4, 128);
+		plane_actual_info.plane_format[0].actual_plane_buffer_height = height;
+		return hfi_session_set_property(inst, ptype, &plane_actual_info);
+	}
 
 	plane_actual_info.buffer_type = HFI_BUFFER_INPUT;
 	plane_actual_info.num_planes = 2;

@@ -61,6 +61,16 @@ static const struct venus_format venc_formats[] = {
 		.num_planes = 1,
 		.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
 	},
+	{
+		.pixfmt = V4L2_PIX_FMT_RGB32,
+		.num_planes = 1,
+		.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+	},
+	{
+		.pixfmt = V4L2_PIX_FMT_NV21,
+		.num_planes = 1,
+		.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+	},
 };
 
 static const struct venus_format *
@@ -74,6 +84,11 @@ find_format(struct venus_inst *inst, u32 pixfmt, u32 type)
 		if (fmt[i].pixfmt == pixfmt)
 			break;
 	}
+
+	if (pixfmt == V4L2_PIX_FMT_RGB32 && !inst->core->res->has_rgb32_input)
+		return NULL;
+	if (pixfmt == V4L2_PIX_FMT_NV21 && !inst->core->res->has_nv21_input)
+		return NULL;
 
 	if (i == size || fmt[i].type != type)
 		return NULL;
@@ -99,6 +114,10 @@ find_format_by_index(struct venus_inst *inst, unsigned int index, u32 type)
 		bool valid;
 
 		if (fmt[i].type != type)
+			continue;
+		if (fmt[i].pixfmt == V4L2_PIX_FMT_RGB32 && !inst->core->res->has_rgb32_input)
+			continue;
+		if (fmt[i].pixfmt == V4L2_PIX_FMT_NV21 && !inst->core->res->has_nv21_input)
 			continue;
 		valid = type != V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE ||
 			venus_helper_check_codec(inst, fmt[i].pixfmt);
@@ -200,7 +219,10 @@ venc_try_fmt_common(struct venus_inst *inst, struct v4l2_format *f)
 	pixmp->height = clamp(pixmp->height, frame_height_min(inst),
 			      frame_height_max(inst));
 
-	pixmp->width = ALIGN(pixmp->width, 128);
+	if (pixmp->pixelformat == V4L2_PIX_FMT_RGB32)
+		pixmp->width = ALIGN(pixmp->width, 32);
+	else
+		pixmp->width = ALIGN(pixmp->width, 128);
 	pixmp->height = ALIGN(pixmp->height, 32);
 
 	pixmp->width = ALIGN(pixmp->width, 2);
@@ -217,7 +239,8 @@ venc_try_fmt_common(struct venus_inst *inst, struct v4l2_format *f)
 	pfmt[0].sizeimage = max(ALIGN(pfmt[0].sizeimage, SZ_4K), sizeimage);
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
-		pfmt[0].bytesperline = ALIGN(pixmp->width, 128);
+		pfmt[0].bytesperline = pixmp->pixelformat == V4L2_PIX_FMT_RGB32 ?
+				       pixmp->width * 4 : pixmp->width;
 	else
 		pfmt[0].bytesperline = 0;
 
@@ -289,6 +312,10 @@ static int venc_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 
 	inst->width = format.fmt.pix_mp.width;
 	inst->height = format.fmt.pix_mp.height;
+	if (pixfmt_out == V4L2_PIX_FMT_RGB32) {
+		inst->width = min(inst->width, inst->out_width);
+		inst->height = min(inst->height, inst->out_height);
+	}
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
 		inst->fmt_out = fmt;
@@ -1091,6 +1118,10 @@ static int venc_queue_setup(struct vb2_queue *q,
 	unsigned int num, min = 4;
 	int ret;
 
+	ret = venus_wait_for_recovery(core, inst->nonblock);
+	if (ret)
+		return ret;
+
 	if (*num_planes) {
 		if (q->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE &&
 		    *num_planes != inst->fmt_out->num_planes)
@@ -1109,16 +1140,6 @@ static int venc_queue_setup(struct vb2_queue *q,
 			return -EINVAL;
 
 		return 0;
-	}
-
-	if (test_bit(0, &core->sys_error)) {
-		if (inst->nonblock)
-			return -EAGAIN;
-
-		ret = wait_event_interruptible(core->sys_err_done,
-					       !test_bit(0, &core->sys_error));
-		if (ret)
-			return ret;
 	}
 
 	ret = venc_pm_get(inst);
@@ -1186,13 +1207,14 @@ static int venc_buf_init(struct vb2_buffer *vb)
 static void venc_release_session(struct venus_inst *inst)
 {
 	int ret;
+	int pm_ret;
 
-	venc_pm_get(inst);
+	pm_ret = venc_pm_get(inst);
 
 	mutex_lock(&inst->lock);
 
 	ret = hfi_session_deinit(inst);
-	if (ret || inst->session_error)
+	if ((ret || inst->session_error) && !READ_ONCE(inst->session_retired))
 		hfi_session_abort(inst);
 
 	mutex_unlock(&inst->lock);
@@ -1201,7 +1223,8 @@ static void venc_release_session(struct venus_inst *inst)
 	INIT_LIST_HEAD(&inst->registeredbufs);
 	venus_pm_release_core(inst);
 
-	venc_pm_put(inst, false);
+	if (!pm_ret)
+		venc_pm_put(inst, false);
 }
 
 static void venc_buf_cleanup(struct vb2_buffer *vb)
@@ -1473,6 +1496,10 @@ static int venc_open(struct file *file)
 	if (!core)
 		return -ENODEV;
 
+	guard(rwsem_read)(&core->file_lock);
+	if (!smp_load_acquire(&core->ready) || READ_ONCE(core->removing))
+		return -ENODEV;
+
 	inst = kzalloc_obj(*inst);
 	if (!inst)
 		return -ENOMEM;
@@ -1543,11 +1570,15 @@ err_free:
 static int venc_close(struct file *file)
 {
 	struct venus_inst *inst = to_inst(file);
+	int pm_ret;
 
-	venc_pm_get(inst);
+	guard(rwsem_read)(&inst->core->file_lock);
+
+	pm_ret = venc_pm_get(inst);
 	venus_close_common(inst, file);
 	inst->enc_state = VENUS_ENC_STATE_DEINIT;
-	venc_pm_put(inst, false);
+	if (!pm_ret)
+		venc_pm_put(inst, false);
 
 	kfree(inst);
 	return 0;
