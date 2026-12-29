@@ -31,7 +31,6 @@ struct monterey_sample {
 	bool cool;
 	bool safe;
 	bool ready;
-	bool capped;
 	bool tripped;
 };
 
@@ -40,19 +39,6 @@ void monterey_poll_now(void);
 #else
 static inline void monterey_poll_now(void) {}
 #endif
-
-/* A pinned, independently powered supervisor must enforce the thermal
- * ceiling and emergency shutdown through sleep and failed wake. Verify
- * current temperatures and clock caps synchronously without reentry.
- * Serialize registration with removal and PM. Unbind before release.
- */
-struct monterey_sleep_guard {
-	int (*verify)(void *data);
-	void *data;
-};
-
-int monterey_fan_guard(struct thermal_cooling_device *cdev,
-		       const struct monterey_sleep_guard *owner, bool bind);
 
 int monterey_fan_update(struct thermal_cooling_device *cdev,
 			const struct monterey_sample *sample);

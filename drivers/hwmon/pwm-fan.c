@@ -68,15 +68,13 @@ struct pwm_fan_ctx {
 	u8 pwm_shutdown;
 	bool guarded;
 	bool standby;
-	bool quiet_suspend;
-	const struct monterey_sleep_guard *sleep_guard;
+	bool below_curve;
 	bool full;
 	bool hold_clocks;
 	unsigned long next_drop;
 	bool force_full;
 	bool pwm_failed;
 	bool stopped;
-	unsigned int good_samples;
 	unsigned long tach_stamp;
 	unsigned long last_check;
 };
@@ -245,7 +243,6 @@ static int  __set_pwm(struct pwm_fan_ctx *ctx, unsigned long pwm)
 	if (pwm > 0) {
 		if (ctx->guarded && !ctx->pwm_value) {
 			ctx->force_full = true;
-			ctx->good_samples = 0;
 		}
 		if (ctx->enable_mode == pwm_off_reg_off)
 			/* pwm-fan hard disabled */
@@ -484,7 +481,6 @@ pwm_fan_set_cur_state(struct thermal_cooling_device *cdev, unsigned long state)
 	if (ret) {
 		if (ctx->guarded) {
 			ctx->force_full = true;
-			ctx->good_samples = 0;
 			ctx->pwm_failed = true;
 		}
 		dev_err(&cdev->device, "Cannot set pwm!\n");
@@ -573,7 +569,6 @@ static ssize_t full_store(struct device *dev, struct device_attribute *attr,
 		if (ret) {
 			ctx->pwm_failed = true;
 			ctx->force_full = true;
-			ctx->good_samples = 0;
 			return ret;
 		}
 	}
@@ -612,30 +607,23 @@ int monterey_fan_update(struct thermal_cooling_device *cdev,
 	sleep = ctx->standby && sample->fraction < 0 && !ctx->full &&
 		!ctx->pwm_fan_state;
 	off = !ctx->pwm_value;
-	/* A lost cap must restart at full duty even below the ramp. */
+	/* A stopped fan needs no tach pulses until standby ends. */
 	if (!sample->safe || ctx->pwm_failed || ctx->tach_count != 1 ||
-	    rpm > 8000 || time_after(jiffies, stamp + 2 * HZ) ||
-	    (off ? (!sleep || !sample->capped) : rpm < 1000)) {
-		ctx->good_samples = 0;
+	    (off ? !sleep : (rpm < 1000 || rpm > 8000 ||
+			     time_after(jiffies, stamp + 2 * HZ)))) {
 		ctx->force_full = true;
 	} else if (sample->tripped) {
 		ctx->hold_clocks = true;
-		ctx->good_samples = 0;
-	} else if (!sample->cool) {
-		ctx->good_samples = 0;
-	} else if ((ctx->force_full || ctx->hold_clocks) && stamp != ctx->last_check) {
-		if (ctx->good_samples < 5)
-			ctx->good_samples++;
-		if (ctx->good_samples == 5) {
-			ctx->force_full = false;
-			ctx->hold_clocks = false;
-		}
+	} else if (sample->cool && stamp != ctx->last_check) {
+		ctx->force_full = false;
+		ctx->hold_clocks = false;
 	}
+	ctx->below_curve = sample->safe && sample->fraction < 0;
 	ctx->last_check = stamp;
 
 	if (sample->tripped || ctx->force_full || ctx->full || ctx->pwm_fan_state) {
 		pwm = MAX_PWM;
-	} else if (sleep && sample->capped) {
+	} else if (sleep) {
 		pwm = 0;
 	} else {
 		unsigned int lo = ctx->pwm_fan_cooling_levels[0];
@@ -655,7 +643,6 @@ int monterey_fan_update(struct thermal_cooling_device *cdev,
 		ret = __set_pwm(ctx, pwm);
 		if (ret) {
 			ctx->force_full = true;
-			ctx->good_samples = 0;
 			/* A failed fallback must be retried even if the cache says 255. */
 			ctx->pwm_failed = __set_pwm(ctx, MAX_PWM) != 0;
 			return ret;
@@ -800,7 +787,7 @@ static int pwm_fan_probe(struct platform_device *pdev)
 		ctx->next_drop = jiffies;
 	}
 	if (ctx->guarded && (ctx->pwm_fan_max_state != 1 ||
-			     ctx->pwm_fan_cooling_levels[0] != 120 ||
+			     !ctx->pwm_fan_cooling_levels[0] ||
 			     ctx->pwm_fan_cooling_levels[1] != MAX_PWM))
 		return -EINVAL;
 
@@ -962,64 +949,33 @@ static void pwm_fan_shutdown(struct platform_device *pdev)
 	pwm_fan_cleanup(ctx);
 }
 
-int monterey_fan_guard(struct thermal_cooling_device *cdev,
-		       const struct monterey_sleep_guard *owner, bool bind)
+/* quest1-standby requests quiet sleep before the freezable poll stops.
+ * Leave the supply off on incidental wakes until the next thermal sample.
+ * An active trip, manual full vote or lost feedback always takes priority.
+ */
+static int monterey_fan_pm(struct pwm_fan_ctx *ctx, bool resume)
 {
-	struct pwm_fan_ctx *ctx;
-
-	if (!cdev || cdev->ops != &pwm_fan_cooling_ops || !owner || !owner->verify)
-		return -EINVAL;
-	ctx = cdev->devdata;
-	guard(mutex)(&ctx->lock);
-	if (!ctx->guarded || ctx->stopped)
-		return -ENODEV;
-	if (bind ? !!ctx->sleep_guard : ctx->sleep_guard != owner)
-		return -EBUSY;
-	ctx->quiet_suspend = false;
-	ctx->sleep_guard = bind ? owner : NULL;
-	return 0;
-}
-
-static bool monterey_fan_sleep_safe(struct pwm_fan_ctx *ctx, bool resume)
-{
-	const struct monterey_sleep_guard *owner;
 	bool quiet;
-
-	guard(mutex)(&ctx->lock);
-	quiet = ctx->quiet_suspend;
-
-	ctx->quiet_suspend = false;
-	owner = ctx->sleep_guard;
-	/* The freezable monitor cannot protect the pack during sleep. */
-	if ((resume && !quiet) || !owner || !ctx->standby || ctx->stopped ||
-	    ctx->enabled || ctx->regulator_enabled || ctx->pwm_value ||
-	    ctx->pwm_failed || ctx->force_full || ctx->hold_clocks || ctx->full ||
-	    ctx->pwm_fan_state || ctx->tach_count != 1 ||
-	    time_after(jiffies, ctx->last_check + 2 * HZ))
-		return false;
-	/* Verify live temperatures and caps again on every spurious wake.
-	 * A successful check before sleep cannot authorize a silent resume.
-	 */
-	if (owner->verify(owner->data))
-		return false;
-	ctx->quiet_suspend = !resume;
-	return true;
-}
-
-static int monterey_fan_pm_full(struct pwm_fan_ctx *ctx)
-{
 	int ret;
 
 	guard(mutex)(&ctx->lock);
-	ctx->force_full = true;
-	ctx->good_samples = 0;
-	ret = __set_pwm(ctx, MAX_PWM);
-	/* Retry failed writes even if the cached duty was already full. */
-	ctx->pwm_failed = ret != 0;
-	/* Pair with sample_timer() and require feedback from after this request. */
-	ctx->last_check = smp_load_acquire(&ctx->tach_stamp);
-	monterey_poll_now();
+	quiet = ctx->standby && ctx->below_curve && !ctx->stopped &&
+		!ctx->pwm_failed && !ctx->force_full && !ctx->hold_clocks &&
+		!ctx->full && !ctx->pwm_fan_state;
+	if (resume)
+		quiet &= !ctx->pwm_value;
+	else
+		quiet &= time_before_eq(jiffies, ctx->last_check + 2 * HZ);
 
+	ret = __set_pwm(ctx, quiet ? 0 : MAX_PWM);
+	ctx->pwm_failed = ret != 0;
+	if (ret || !quiet) {
+		ctx->force_full = true;
+		/* Pair with sample_timer() and wait for fresh tach feedback. */
+		ctx->last_check = smp_load_acquire(&ctx->tach_stamp);
+	}
+	if (resume || ret)
+		monterey_poll_now();
 	return ret;
 }
 
@@ -1027,11 +983,8 @@ static int pwm_fan_suspend(struct device *dev)
 {
 	struct pwm_fan_ctx *ctx = dev_get_drvdata(dev);
 
-	if (ctx->guarded) {
-		if (monterey_fan_sleep_safe(ctx, false))
-			return 0;
-		return monterey_fan_pm_full(ctx);
-	}
+	if (ctx->guarded)
+		return monterey_fan_pm(ctx, false);
 
 	return pwm_fan_power_off(ctx, true);
 }
@@ -1040,13 +993,8 @@ static int pwm_fan_resume(struct device *dev)
 {
 	struct pwm_fan_ctx *ctx = dev_get_drvdata(dev);
 
-	if (ctx->guarded) {
-		if (monterey_fan_sleep_safe(ctx, true)) {
-			monterey_poll_now();
-			return 0;
-		}
-		return monterey_fan_pm_full(ctx);
-	}
+	if (ctx->guarded)
+		return monterey_fan_pm(ctx, true);
 
 	return set_pwm(ctx, ctx->pwm_value);
 }

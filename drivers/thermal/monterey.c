@@ -14,12 +14,12 @@
 
 #include "thermal_core.h"
 
-/* Keep the lowest votes until all cooling providers have bound. */
-static bool auto_scale __ro_after_init;
+static bool monitor_active __ro_after_init;
 
 /* The two policies share neither their clock nor their cap request. */
 static DEFINE_MUTEX(limits_lock);
 static struct freq_qos_request limits[2];
+static unsigned int min_khz[2];
 /* Changes invalidate zone and fan evidence collected for earlier requests. */
 static u64 limits_generation;
 
@@ -169,7 +169,7 @@ int monterey_gpu_bind(struct device *dev)
 	struct dev_pm_opp *opp;
 	int ret;
 
-	if (!auto_scale)
+	if (!monitor_active)
 		return -EINVAL;
 
 	opp = dev_pm_opp_find_freq_exact(dev, 257000024, true);
@@ -211,14 +211,11 @@ void monterey_gpu_unbind(struct device *dev)
 	}
 }
 
-static bool update_gpu_limit(bool allow)
+static void update_gpu_limit(bool allow)
 {
 	if (dev_pm_qos_request_active(&gpu_limit) &&
-	    dev_pm_qos_update_request(&gpu_limit, allow ? gpu_max_khz : GPU_MIN_KHZ) < 0) {
+	    dev_pm_qos_update_request(&gpu_limit, allow ? gpu_max_khz : GPU_MIN_KHZ) < 0)
 		pr_err_ratelimited("cannot update GPU limit\n");
-		return false;
-	}
-	return true;
 }
 
 void monterey_gpu_suspend(struct device *dev)
@@ -251,6 +248,7 @@ static int monterey_policy(struct notifier_block *nb, unsigned long event, void 
 	}
 #endif
 	if (event == CPUFREQ_CREATE_POLICY) {
+		min_khz[first / 4] = policy->cpuinfo.min_freq;
 		ret = freq_qos_add_request(&policy->constraints, req, FREQ_QOS_MAX,
 					   policy->cpuinfo.min_freq);
 		if (ret < 0)
@@ -269,28 +267,56 @@ static struct notifier_block monterey_nb = {
 	.notifier_call = monterey_policy,
 };
 
-static const char * const zones[] = {
-	"cpu0-thermal", "cpu1-thermal", "cpu2-thermal", "cpu3-thermal",
-	"cpu4-thermal", "cpu5-thermal", "cpu6-thermal", "cpu7-thermal",
-	"gpu-bottom-thermal", "gpu-top-thermal", "mem-thermal", "battery-thermal",
-};
-
-/* Only cooling_work changes the per-zone hysteresis latches. */
+/* thermal_of registers each zone under the name of its DT node. Follow
+ * the board's fan maps, independent of the CPU/GPU governor and bindings.
+ */
+static struct {
+	char name[THERMAL_NAME_LENGTH];
+	int span;
+} zones[BITS_PER_LONG] __ro_after_init;
+static unsigned int nr_zones __ro_after_init;
 static unsigned long tripped;
 
-/* Both the zone and its bindings are stable under the list and zone locks. */
+static int __init find_fan_zones(void)
+{
+	struct device_node *root __free(device_node) = of_find_node_by_path("/thermal-zones");
+
+	for_each_available_child_of_node_scoped(root, zone) {
+		struct device_node *maps __free(device_node) =
+			of_get_child_by_name(zone, "cooling-maps");
+
+		for_each_available_child_of_node_scoped(maps, map) {
+			struct device_node *fan __free(device_node) =
+				of_parse_phandle(map, "cooling-device", 0);
+			struct device_node *sensor __free(device_node) = NULL;
+
+			if (!of_device_is_compatible(fan, "pwm-fan") ||
+			    !of_device_is_available(fan))
+				continue;
+			sensor = of_parse_phandle(zone, "thermal-sensors", 0);
+			if (!sensor || nr_zones >= ARRAY_SIZE(zones) ||
+			    strscpy(zones[nr_zones].name, zone->name) < 0)
+				return -EINVAL;
+			zones[nr_zones++].span =
+				of_device_is_compatible(sensor, "qcom,pmi8998-batt-info") ?
+				12000 : 30000;
+			break;
+		}
+	}
+	return 0;
+}
+
 static int check_zone(struct thermal_zone_device *tz, void *data)
 {
 	struct monterey_sample *sample = data;
 	struct thermal_trip_desc *td;
-	bool active = false, passive = false, critical = false, battery, gpu;
-	int temp, high, low, span;
+	int temp, high = INT_MAX, low = INT_MAX, span;
 	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(zones); i++)
-		if (!strcmp(zones[i], tz->type))
+	for (i = 0; i < nr_zones; i++)
+		if (!strcmp(zones[i].name, tz->type))
 			break;
-	if (i == ARRAY_SIZE(zones))
+	if (i == nr_zones)
 		return 0;
 	if (sample->seen & BIT(i))
 		return -EEXIST;
@@ -298,48 +324,30 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 
 	guard(thermal_zone)(tz);
 	if (tz->state != TZ_STATE_READY || tz->mode != THERMAL_DEVICE_ENABLED ||
-	    !tz->governor || strcmp(tz->governor->name, "step_wise") ||
 	    __thermal_zone_get_temp(tz, &temp) || temp < -40000 || temp > 125000)
 		return -ENODATA;
 
-	battery = i == ARRAY_SIZE(zones) - 1;
-	gpu = i == 8 || i == 9;
-	high = battery ? 48000 : 85000;
-	low = battery ? 46000 : 84000;
 	for_each_trip_desc(tz, td) {
 		const struct thermal_trip *trip = &td->trip;
 		struct thermal_instance *instance;
 
-		if (trip->type == THERMAL_TRIP_CRITICAL &&
-		    trip->temperature > 0 && trip->temperature <= 110000)
-			critical = true;
-
+		if (trip->type != THERMAL_TRIP_ACTIVE || trip->temperature <= 0)
+			continue;
 		list_for_each_entry(instance, &td->thermal_instances, trip_node) {
-			const char *type = instance->cdev->type;
-
-			if (trip->type == THERMAL_TRIP_PASSIVE && trip->temperature > 0 &&
-			    trip->temperature <= (gpu ? 70000 : 75000) &&
-			    !strncmp(type, gpu ? "devfreq-" : "cpufreq-", 8))
-				passive = true;
-			if (trip->type == THERMAL_TRIP_ACTIVE && !strcmp(type, "pwm-fan") &&
-			    trip->temperature > 0 && trip->temperature <= high) {
-				high = trip->temperature;
-				low = min(low, high - trip->hysteresis);
-				active = true;
-			}
+			if (strcmp(instance->cdev->type, "pwm-fan"))
+				continue;
+			high = min(high, trip->temperature);
+			low = min(low, trip->temperature - trip->hysteresis);
 		}
 	}
-	if (!active || (i < 8 && (!passive || !critical)) ||
-	    (gpu && auto_scale && !passive))
+	if (high == INT_MAX)
 		return -ENODEV;
-	/* Linux reports both TSENS and battery in millidegrees Celsius. */
-	span = battery ? 12000 : 30000;
+	span = zones[i].span;
 	if (temp >= high)
 		tripped |= BIT(i);
 	else if (temp <= low)
 		tripped &= ~BIT(i);
 
-	/* Preserve both integer divisions and distinguish zero from below ramp. */
 	if (temp >= high - span) {
 		int fraction = (temp - (high - span)) * 256 / span;
 
@@ -347,7 +355,6 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 	}
 	if (temp > low)
 		sample->cool = false;
-
 	return 0;
 }
 
@@ -365,7 +372,6 @@ static int check_fan(struct thermal_cooling_device *cdev, void *data)
 
 static void check_cooling(struct work_struct *work);
 static DECLARE_DELAYED_WORK(cooling_work, check_cooling);
-static bool monitor_active __ro_after_init;
 
 void monterey_poll_now(void)
 {
@@ -375,15 +381,12 @@ void monterey_poll_now(void)
 
 static void check_cooling(struct work_struct *work)
 {
-	static bool capped;
 	static u64 previous_generation;
 	u64 generation;
 	struct monterey_sample sample = {
 		.cool = true,
 		.fraction = -1,
-		.capped = capped,
 	};
-	static const unsigned int max_khz[] = { 1900800, 2208000 };
 	static bool running;
 	bool allow;
 	int ret;
@@ -393,58 +396,38 @@ static void check_cooling(struct work_struct *work)
 		generation = limits_generation;
 
 	ret = for_each_thermal_zone(check_zone, &sample);
-	sample.safe = !ret && sample.seen == GENMASK(ARRAY_SIZE(zones) - 1, 0);
+	sample.safe = !ret && sample.seen == GENMASK(nr_zones - 1, 0);
 	if (!sample.safe)
 		pr_warn_ratelimited("zone check failed: seen=%#lx err=%d\n", sample.seen, ret);
 	sample.tripped = tripped;
-	sample.safe &= auto_scale;
-	scoped_guard(mutex, &limits_lock) {
-		sample.safe &= generation == limits_generation &&
-			       generation == previous_generation;
-		for (i = 0; i < ARRAY_SIZE(limits); i++)
-			sample.safe &= freq_qos_request_active(&limits[i]);
-#ifdef CONFIG_DRM_MSM_A540_KGSL
-		sample.safe &= dev_pm_qos_request_active(&gpu_limit);
-#endif
-	}
+	sample.safe &= generation == previous_generation;
 	allow = !for_each_thermal_cooling_device(check_fan, &sample) && sample.ready;
 
 	guard(mutex)(&limits_lock);
 	/* A late rebind must also reset the fan on the next pass. */
 	allow &= generation == limits_generation;
 	previous_generation = generation;
-	for (i = 0; i < ARRAY_SIZE(limits); i++)
-		allow &= freq_qos_request_active(&limits[i]);
-	/* Require a stable pass with no release and successful cap votes. */
-	capped = !allow && sample.safe && generation == limits_generation;
 #ifdef CONFIG_DRM_MSM_A540_KGSL
-	capped &= update_gpu_limit(allow && sample.safe && sample.cool);
+	update_gpu_limit(allow && sample.safe && sample.cool);
 #endif
-	/* A standby stop must wait for both CPU votes to reach row zero. */
-
 	for (i = 0; i < ARRAY_SIZE(limits); i++) {
-		unsigned int cap = allow ? max_khz[i] : 300000;
+		s32 cap = allow ? FREQ_QOS_MAX_DEFAULT_VALUE : min_khz[i];
 
 		if (freq_qos_request_active(&limits[i]) &&
-		    freq_qos_update_request(&limits[i], cap) < 0) {
-			capped = false;
+		    freq_qos_update_request(&limits[i], cap) < 0)
 			pr_err_ratelimited("cannot update CPU%u limit\n", i * 4);
-		}
 	}
 
 	if (running != allow) {
 		running = allow;
-		pr_info("CPU scaling %s\n", allow ? "enabled" : "limited to 300 MHz");
+		pr_info("CPU scaling %s\n", allow ? "enabled" : "limited to minimum");
 	}
-	/* Recheck a lost stop authorization once without waiting a second. */
-	queue_delayed_work(system_freezable_wq, &cooling_work,
-			   sample.capped && !capped && !allow ? 0 : HZ);
+	queue_delayed_work(system_freezable_wq, &cooling_work, HZ);
 }
 
 static int __init monterey_cooling_init(void)
 {
 	struct device_node *osm __free(device_node) = NULL;
-	u32 id[2];
 	int ret;
 
 	if (!monterey_cooling_enabled())
@@ -454,12 +437,9 @@ static int __init monterey_cooling_init(void)
 	if (!of_device_is_available(osm))
 		return 0;
 
-	/* The PVT B cooling map includes both passive GPU zones. */
-	auto_scale = of_machine_is_compatible("oculus,monterey-pvt-b-sdc") &&
-		     of_property_read_variable_u32_array(of_root, "qcom,board-id", id, 2, 2) == 2 &&
-		     id[0] == 8 && id[1] == 0x0c;
-	if (!auto_scale)
-		pr_warn("no qualified cooling map, keeping minimum votes\n");
+	ret = find_fan_zones();
+	if (ret || !nr_zones)
+		return ret;
 
 	/* Register before the OSM and before the fan can probe. */
 	ret = cpufreq_register_notifier(&monterey_nb, CPUFREQ_POLICY_NOTIFIER);
@@ -475,7 +455,7 @@ core_initcall(monterey_cooling_init);
 #ifdef CONFIG_DRM_MSM_A540_KGSL
 static int __init monterey_manager_init(void)
 {
-	if (!monitor_active || !auto_scale || !IS_ENABLED(CONFIG_MONTEREY_MM_COMPAT))
+	if (!monitor_active)
 		return 0;
 
 	return misc_register(&manager_misc);
