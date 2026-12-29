@@ -151,6 +151,7 @@ struct dpu_crtc_frame_event {
  * @event_lock    : Spinlock around event handling code
  * @phandle: Pointer to power handler
  * @cur_perf      : current performance committed to clock/bandwidth driver
+ * @mdss_retry_vote: repeat rejected legacy display votes
  * @crc_source    : CRC source
  */
 struct dpu_crtc {
@@ -181,6 +182,9 @@ struct dpu_crtc {
 	spinlock_t event_lock;
 
 	struct dpu_core_perf_params cur_perf;
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	bool mdss_retry_vote;
+#endif
 
 	struct dpu_crtc_smmu_state_data smmu_state;
 };
@@ -210,6 +214,7 @@ struct dpu_crtc_state {
 #ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
 	struct monterey_pcc mdss_pcc;
 	bool mdss_color;
+	unsigned int mdss_max_fps;
 #endif
 
 	bool bw_control;

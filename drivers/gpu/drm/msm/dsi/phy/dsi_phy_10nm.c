@@ -787,6 +787,39 @@ static void dsi_phy_hw_v3_0_lane_settings(struct msm_dsi_phy *phy)
 	}
 }
 
+/* Convert the calculated timings, or an explicit v3 register table, to writes. */
+static int dsi_10nm_timing_regs(struct msm_dsi_dphy_timing *timing,
+		const struct msm_dsi_phy_10nm_timing_table *table, u32 regs[12])
+{
+	int i;
+
+	if (table) {
+		/* DSI host CLKOUT_TIMING_CTRL uses six bits for each. */
+		if (table->clk_pre > 63 || table->clk_post > 63)
+			return -EINVAL;
+		for (i = 0; i < 12; i++)
+			regs[i] = table->timing[i];
+		timing->shared_timings.clk_pre = table->clk_pre;
+		timing->shared_timings.clk_post = table->clk_post;
+		timing->shared_timings.clk_pre_inc_by_2 = false;
+		return 0;
+	}
+
+	regs[0] = timing->hs_halfbyte_en;
+	regs[1] = timing->clk_zero;
+	regs[2] = timing->clk_prepare;
+	regs[3] = timing->clk_trail;
+	regs[4] = timing->hs_exit;
+	regs[5] = timing->hs_zero;
+	regs[6] = timing->hs_prepare;
+	regs[7] = timing->hs_trail;
+	regs[8] = timing->hs_rqst;
+	regs[9] = timing->ta_go | (timing->ta_sure << 3);
+	regs[10] = timing->ta_get;
+	regs[11] = 0;
+	return 0;
+}
+
 static int dsi_10nm_phy_enable(struct msm_dsi_phy *phy,
 			       struct msm_dsi_phy_clk_request *clk_req)
 {
@@ -797,7 +830,8 @@ static int dsi_10nm_phy_enable(struct msm_dsi_phy *phy,
 	struct msm_dsi_dphy_timing *timing = &phy->timing;
 	void __iomem *base = phy->base;
 	struct dsi_phy_10nm_tuning_cfg *tuning_cfg = phy->tuning_cfg;
-	u32 data;
+	u32 data, timing_regs[12];
+	unsigned int i;
 
 	DBG("");
 
@@ -806,6 +840,10 @@ static int dsi_10nm_phy_enable(struct msm_dsi_phy *phy,
 			"%s: D-PHY timing calculation failed\n", __func__);
 		return -EINVAL;
 	}
+
+	ret = dsi_10nm_timing_regs(timing, clk_req->timing_10nm, timing_regs);
+	if (ret)
+		return ret;
 
 	if (dsi_phy_hw_v3_0_is_pll_on(phy))
 		pr_warn("PLL turned on before configuring PHY\n");
@@ -839,19 +877,9 @@ static int dsi_10nm_phy_enable(struct msm_dsi_phy *phy,
 	writel(0x21, base + REG_DSI_10nm_PHY_CMN_LANE_CFG0);
 	writel(0x84, base + REG_DSI_10nm_PHY_CMN_LANE_CFG1);
 
-	/* DSI PHY timings */
-	writel(timing->hs_halfbyte_en, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_0);
-	writel(timing->clk_zero, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_1);
-	writel(timing->clk_prepare, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_2);
-	writel(timing->clk_trail, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_3);
-	writel(timing->hs_exit, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_4);
-	writel(timing->hs_zero, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_5);
-	writel(timing->hs_prepare, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_6);
-	writel(timing->hs_trail, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_7);
-	writel(timing->hs_rqst, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_8);
-	writel(timing->ta_go | (timing->ta_sure << 3), base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_9);
-	writel(timing->ta_get, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_10);
-	writel(0x00, base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_11);
+	/* The timing controls are consecutive 32-bit registers. */
+	for (i = 0; i < ARRAY_SIZE(timing_regs); i++)
+		writel(timing_regs[i], base + REG_DSI_10nm_PHY_CMN_TIMING_CTRL_0 + i * 4);
 
 	/* Remove power down from all blocks */
 	writel(0x7f, base + REG_DSI_10nm_PHY_CMN_CTRL_0);

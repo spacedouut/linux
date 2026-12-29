@@ -4,19 +4,21 @@
 $id: http://devicetree.org/schemas/display/panel/samsung,lightman.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Samsung Lightman dual OLED assembly for Oculus Quest
+title: Samsung and AUO Lightman dual OLED assembly for Oculus Quest
 
 maintainers:
   - spaced <73479844+spacedouut@users.noreply.github.com>
 
 description: |
-  Two 1440x1600 Samsung OLEDs share their power sequence and form a single
+  Two 1440x1600 Samsung or AUO DSC+SPR OLEDs share their power sequence and form a single
   bonded DSI display. Each has a separate reset and a four-lane link.
   Register the assembly on virtual channel zero of the first host.
 
 properties:
   compatible:
-    const: samsung,lightman
+    enum:
+      - auo,lightman-spr
+      - samsung,lightman
 
   reg:
     const: 0

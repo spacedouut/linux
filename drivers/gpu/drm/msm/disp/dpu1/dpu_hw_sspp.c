@@ -626,6 +626,12 @@ static void dpu_hw_sspp_setup_cdp(struct dpu_sw_pipe *pipe,
 	else
 		cdp_cntl_offset = SSPP_CDP_CNTL_REC1;
 
+	/* MDSS 3.0 requires the preload and UBWC bits cleared as well. */
+	if (!enable && ctx->mdss_ver == dpu_msm8998_cfg.mdss_ver) {
+		DPU_REG_WRITE(&ctx->hw, cdp_cntl_offset, 0);
+		return;
+	}
+
 	dpu_setup_cdp(&ctx->hw, cdp_cntl_offset, fmt, enable);
 }
 

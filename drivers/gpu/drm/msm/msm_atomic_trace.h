@@ -8,6 +8,26 @@
 #define TRACE_SYSTEM drm_msm_atomic
 #define TRACE_INCLUDE_FILE msm_atomic_trace
 
+TRACE_EVENT(monterey_mdss_present,
+	TP_PROTO(bool unblank, bool frame, bool done, int ret),
+	TP_ARGS(unblank, frame, done, ret),
+	TP_STRUCT__entry(
+		__field(bool, unblank)
+		__field(bool, frame)
+		__field(bool, done)
+		__field(int, ret)
+	),
+	TP_fast_assign(
+		__entry->unblank = unblank;
+		__entry->frame = frame;
+		__entry->done = done;
+		__entry->ret = ret;
+	),
+	TP_printk("op=%s done=%d ret=%d",
+		  __entry->unblank ? "black" : __entry->frame ? "flip" : "disable",
+		  __entry->done, __entry->ret)
+);
+
 TRACE_EVENT(msm_atomic_commit_tail_start,
 	    TP_PROTO(bool async, unsigned crtc_mask),
 	    TP_ARGS(async, crtc_mask),

@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+
+#include "msm8998-oculus-monterey.dtsi"
+
+/ {
+	model = "Oculus Quest PVT (AUO DSC+SPR, display)";
+	compatible = "oculus,monterey-pvt-auo", "qcom,msm8998";
+	qcom,board-id = <8 0x0f>;
+};
+
+#include "msm8998-oculus-monterey-display.dtsi"
+#include "msm8998-oculus-monterey-auo-rails.dtsi"
+
+&mdss_dsi0 {
+	panel@0 {
+		compatible = "auo,lightman-spr";
+	};
+};

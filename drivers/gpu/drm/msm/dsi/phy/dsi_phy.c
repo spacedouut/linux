@@ -744,6 +744,11 @@ int msm_dsi_phy_enable(struct msm_dsi_phy *phy,
 	if (!phy || !phy->cfg->ops.enable)
 		return -EINVAL;
 
+	if (clk_req->timing_10nm &&
+	    (!IS_ENABLED(CONFIG_DRM_MSM_DSI_10NM_PHY) ||
+	     phy->cfg != &dsi_phy_10nm_8998_cfgs))
+		return -EINVAL;
+
 	dev = &phy->pdev->dev;
 
 	ret = pm_runtime_resume_and_get(dev);

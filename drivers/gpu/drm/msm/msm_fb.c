@@ -20,6 +20,10 @@ struct msm_framebuffer {
 	struct drm_framebuffer base;
 #ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
 	struct dma_fence *release;
+	struct drm_framebuffer *held_next;
+	bool legacy;
+	bool black;
+	bool held;
 #endif
 	const struct msm_format *format;
 
@@ -309,10 +313,91 @@ msm_alloc_stolen_fb(struct drm_device *dev, int w, int h, int p, uint32_t format
 }
 
 #ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+bool monterey_mdss_replacing(struct drm_atomic_commit *state)
+{
+	struct drm_plane_state *old;
+	struct drm_plane *plane __maybe_unused;
+	int i;
+
+	for_each_old_plane_in_state(state, plane, old, i)
+		if (old->fb && to_msm_framebuffer(old->fb)->legacy)
+			return true;
+	return false;
+}
+
+/* Caller has confirmed replacement or halted all scanout clients. */
+void monterey_mdss_release_held(struct drm_device *dev)
+{
+	struct msm_drm_private *priv = dev->dev_private;
+	struct drm_framebuffer *fb;
+	struct msm_framebuffer *mfb;
+
+	while ((fb = priv->mdss_held)) {
+		mfb = to_msm_framebuffer(fb);
+		priv->mdss_held = mfb->held_next;
+		mfb->held_next = NULL;
+		mfb->held = false;
+		msm_framebuffer_cleanup(fb, false);
+		drm_framebuffer_put(fb);
+	}
+}
+
+/*
+ * The single bonded CRTC serializes this before commit_hw_done. A failed
+ * CTL flush leaves either frame reachable. Keep a prepare reference as
+ * well as a framebuffer reference, including on native replacement.
+ */
+void monterey_mdss_retire(struct drm_atomic_commit *state)
+{
+	struct msm_drm_private *priv = state->dev->dev_private;
+	struct drm_plane_state *old, *new;
+	struct drm_plane *plane __maybe_unused;
+	struct drm_framebuffer *fb;
+	struct msm_framebuffer *mfb;
+	int i;
+
+	if (!READ_ONCE(priv->mdss_latch_failed)) {
+		monterey_mdss_release_held(state->dev);
+		return;
+	}
+
+	/* Report the failed presentation through both published sync files.
+	 * Setting the error must not signal a buffer still reachable by DMA.
+	 */
+	for_each_new_plane_in_state(state, plane, new, i) {
+		if (!new->fb)
+			continue;
+		mfb = to_msm_framebuffer(new->fb);
+		if (mfb->legacy && mfb->release)
+			dma_fence_set_error(mfb->release, -ETIMEDOUT);
+	}
+
+	for_each_old_plane_in_state(state, plane, old, i) {
+		fb = old->fb;
+		if (!fb)
+			continue;
+		mfb = to_msm_framebuffer(fb);
+		if (!mfb->legacy || mfb->held)
+			continue;
+		/* The old plane still owns its prepare until cleanup_planes. */
+		if (WARN_ON(!atomic_inc_not_zero(&mfb->prepare_count)))
+			continue;
+		drm_framebuffer_get(fb);
+		mfb->held = true;
+		mfb->held_next = priv->mdss_held;
+		priv->mdss_held = fb;
+	}
+}
+
+bool monterey_mdss_black(struct drm_framebuffer *fb)
+{
+	return fb && to_msm_framebuffer(fb)->legacy && to_msm_framebuffer(fb)->black;
+}
+
 struct drm_framebuffer *monterey_mdss_fb(struct drm_device *dev,
 					    struct drm_mode_fb_cmd2 *cmd,
 					    struct drm_gem_object *bo,
-					    struct dma_fence *release)
+					    struct dma_fence *release, bool black)
 {
 	const struct drm_format_info *info;
 	struct drm_framebuffer *fb;
@@ -322,8 +407,11 @@ struct drm_framebuffer *monterey_mdss_fb(struct drm_device *dev,
 		return ERR_PTR(-EINVAL);
 
 	fb = msm_framebuffer_init(dev, info, cmd, &bo);
-	if (!IS_ERR(fb))
+	if (!IS_ERR(fb)) {
+		to_msm_framebuffer(fb)->legacy = true;
+		to_msm_framebuffer(fb)->black = black;
 		to_msm_framebuffer(fb)->release = dma_fence_get(release);
+	}
 	return fb;
 }
 #endif

@@ -12,6 +12,8 @@
 #include <drm/drm_crtc.h>
 #include "dpu_hw_mdss.h"
 
+struct msm_display_topology;
+
 #define DPU_ENCODER_FRAME_EVENT_DONE			BIT(0)
 #define DPU_ENCODER_FRAME_EVENT_ERROR			BIT(1)
 #define DPU_ENCODER_FRAME_EVENT_PANEL_DEAD		BIT(2)
@@ -37,6 +39,10 @@ struct msm_display_info {
 	bool is_cmd_mode;
 	enum dpu_vsync_source vsync_source;
 };
+
+int dpu_encoder_underrun_totals(struct drm_encoder *encoder, u64 totals[2]);
+
+int dpu_encoder_monterey_line(struct drm_encoder *encoder);
 
 void dpu_encoder_assign_crtc(struct drm_encoder *encoder,
 			     struct drm_crtc *crtc);

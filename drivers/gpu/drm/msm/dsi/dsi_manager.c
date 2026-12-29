@@ -25,6 +25,7 @@ struct msm_dsi_manager {
 
 	bool is_bonded_dsi;
 	bool is_sync_needed;
+	bool timing_table_active;
 	int master_dsi_link_id;
 };
 
@@ -122,19 +123,22 @@ static int dsi_mgr_setup_components(int id)
 }
 
 static int enable_phy(struct msm_dsi *msm_dsi,
-		      struct msm_dsi_phy_shared_timings *shared_timings)
+		      struct msm_dsi_phy_shared_timings *shared_timings,
+		      const struct msm_dsi_phy_10nm_timing_table *table)
 {
-	struct msm_dsi_phy_clk_request clk_req;
+	struct msm_dsi_phy_clk_request clk_req = {};
 	bool is_bonded_dsi = IS_BONDED_DSI();
 
 	msm_dsi_host_get_phy_clk_req(msm_dsi->host, &clk_req, is_bonded_dsi);
+	clk_req.timing_10nm = table;
 
 	return msm_dsi_phy_enable(msm_dsi->phy, &clk_req, shared_timings);
 }
 
 static int
 dsi_mgr_phy_enable(int id,
-		   struct msm_dsi_phy_shared_timings shared_timings[DSI_MAX])
+		   struct msm_dsi_phy_shared_timings shared_timings[DSI_MAX],
+		   const struct msm_dsi_phy_10nm_timing_table *table)
 {
 	struct msm_dsi *msm_dsi = dsi_mgr_get_dsi(id);
 	struct msm_dsi *mdsi = dsi_mgr_get_dsi(DSI_CLOCK_MASTER);
@@ -146,25 +150,32 @@ dsi_mgr_phy_enable(int id,
 	 * will silently reset those PHY1 registers. Therefore we need to reset
 	 * and enable both PHYs before any PLL clock operation.
 	 */
-	if (IS_BONDED_DSI() && mdsi && sdsi) {
+	if (IS_BONDED_DSI()) {
+		if (!mdsi || !sdsi)
+			return -ENODEV;
+		/* A table is selected once for the entire paired transaction. */
+		if ((table || msm_dsim_glb.timing_table_active) &&
+		    (mdsi->phy_enabled || sdsi->phy_enabled))
+			return -EBUSY;
 		if (!mdsi->phy_enabled && !sdsi->phy_enabled) {
 			msm_dsi_host_reset_phy(mdsi->host);
 			msm_dsi_host_reset_phy(sdsi->host);
 
 			ret = enable_phy(mdsi,
-					 &shared_timings[DSI_CLOCK_MASTER]);
+					 &shared_timings[DSI_CLOCK_MASTER], table);
 			if (ret)
 				return ret;
 			ret = enable_phy(sdsi,
-					 &shared_timings[DSI_CLOCK_SLAVE]);
+					 &shared_timings[DSI_CLOCK_SLAVE], table);
 			if (ret) {
 				msm_dsi_phy_disable(mdsi->phy);
 				return ret;
 			}
+			msm_dsim_glb.timing_table_active = !!table;
 		}
 	} else {
 		msm_dsi_host_reset_phy(msm_dsi->host);
-		ret = enable_phy(msm_dsi, &shared_timings[id]);
+		ret = enable_phy(msm_dsi, &shared_timings[id], table);
 		if (ret)
 			return ret;
 	}
@@ -189,13 +200,23 @@ static void dsi_mgr_phy_disable(int id)
 		if (!mdsi->phy_enabled && !sdsi->phy_enabled) {
 			msm_dsi_phy_disable(sdsi->phy);
 			msm_dsi_phy_disable(mdsi->phy);
+			msm_dsim_glb.timing_table_active = false;
 		}
 	} else {
 		msm_dsi_phy_disable(msm_dsi->phy);
 	}
 }
 
+/* The fast link belongs to the Samsung Lightman panel only. */
+static const struct msm_dsi_phy_10nm_timing_table lightman_fast = {
+	.timing = { 0x00, 0x1d, 0x08, 0x07, 0x2a, 0x28,
+		    0x08, 0x08, 0x05, 0x04, 0x05, 0x00 },
+	.clk_pre = 0x30,
+	.clk_post = 0x0f,
+};
+
 struct dsi_bridge {
+	const struct msm_dsi_phy_10nm_timing_table *timing;
 	struct drm_bridge base;
 	int id;
 };
@@ -244,7 +265,7 @@ static int dsi_mgr_bridge_power_on(struct drm_bridge *bridge)
 	DBG("id=%d", id);
 	glb_bridge = bridge;
 
-	ret = dsi_mgr_phy_enable(id, phy_shared_timings);
+	ret = dsi_mgr_phy_enable(id, phy_shared_timings, to_dsi_bridge(bridge)->timing);
 	if (ret)
 		goto phy_en_fail;
 
@@ -420,6 +441,16 @@ static void dsi_mgr_bridge_mode_set(struct drm_bridge *bridge,
 
 	if (is_bonded_dsi && !IS_MASTER_DSI_LINK(id))
 		return;
+
+	to_dsi_bridge(bridge)->timing = NULL;
+	if (is_bonded_dsi && msm_dsi->next_bridge &&
+	    of_device_is_compatible(msm_dsi->next_bridge->of_node, "samsung,lightman") &&
+	    adjusted_mode->hdisplay == 2880 && adjusted_mode->hsync_start == 3136 &&
+	    adjusted_mode->hsync_end == 3276 && adjusted_mode->htotal == 3496 &&
+	    adjusted_mode->vdisplay == 1600 && adjusted_mode->vsync_start == 1610 &&
+	    adjusted_mode->vsync_end == 1618 && adjusted_mode->vtotal == 1624 &&
+	    adjusted_mode->clock == DIV_ROUND_CLOSEST(3496 * 1624 * 104, 1000))
+		to_dsi_bridge(bridge)->timing = &lightman_fast;
 
 	msm_dsi_host_set_display_mode(host, adjusted_mode);
 	if (is_bonded_dsi && other_dsi)

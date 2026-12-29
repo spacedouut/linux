@@ -80,15 +80,20 @@ struct monterey_pcc {
 	u32 gain[2][3];
 };
 
-void monterey_mdss_color(struct drm_crtc_state *state, const struct monterey_pcc *pcc);
+void monterey_mdss_color(struct drm_crtc_state *state, const struct monterey_pcc *pcc,
+			 unsigned int max_fps);
 void monterey_mdss_master_set(struct drm_device *dev, struct drm_file *file, bool from_open);
 void monterey_mdss_register(struct drm_device *dev);
 void monterey_mdss_unregister(struct drm_device *dev);
 void monterey_mdss_put(struct dma_fence *fence);
+void monterey_mdss_release_held(struct drm_device *dev);
+void monterey_mdss_retire(struct drm_atomic_commit *state);
+bool monterey_mdss_replacing(struct drm_atomic_commit *state);
+bool monterey_mdss_black(struct drm_framebuffer *fb);
 struct drm_framebuffer *monterey_mdss_fb(struct drm_device *dev,
 					    struct drm_mode_fb_cmd2 *cmd,
 					    struct drm_gem_object *bo,
-					    struct dma_fence *release);
+					    struct dma_fence *release, bool black);
 #else
 static inline void monterey_mdss_register(struct drm_device *dev) {}
 static inline void monterey_mdss_unregister(struct drm_device *dev) {}
@@ -97,6 +102,9 @@ static inline void monterey_mdss_unregister(struct drm_device *dev) {}
 struct msm_drm_private {
 #ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
 	struct fb_info *mdss_fb;
+	struct drm_framebuffer *mdss_held;
+	bool mdss_latch_failed;
+	unsigned int mdss_stopped;
 #endif
 
 	struct drm_device *dev;

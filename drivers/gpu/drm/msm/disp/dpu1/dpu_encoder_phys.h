@@ -165,6 +165,7 @@ enum dpu_intr_idx {
  * @vblank_refcount:	Reference count of vblank request
  * @vsync_cnt:		Vsync count for the physical encoder
  * @underrun_cnt:	Underrun count for the physical encoder
+ * @underrun_total:	Lifetime underruns, not reset on modeset
  * @pending_kickoff_cnt:	Atomic counter tracking the number of kickoffs
  *				vs. the number of done/vblank irqs. Should hover
  *				between 0-2 Incremented when a new kickoff is
@@ -196,6 +197,7 @@ struct dpu_encoder_phys {
 	int vblank_refcount;
 	atomic_t vsync_cnt;
 	atomic_t underrun_cnt;
+	atomic64_t underrun_total;
 	atomic_t pending_ctlstart_cnt;
 	atomic_t pending_kickoff_cnt;
 	wait_queue_head_t pending_kickoff_wq;

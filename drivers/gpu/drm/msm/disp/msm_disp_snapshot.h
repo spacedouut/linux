@@ -40,6 +40,7 @@
  * @drm_dev: drm device pointer
  * @blocks: list head for hardware state blocks
  * @atomic_state: atomic state duplicated at the time of the error
+ * @atomic_text: saved plane and CRTC description for legacy Monterey scanout
  * @time: timestamp at which the coredump was captured
  */
 struct msm_disp_state {
@@ -49,6 +50,7 @@ struct msm_disp_state {
 	struct list_head blocks;
 
 	struct drm_atomic_commit *atomic_state;
+	char *atomic_text;
 
 	struct timespec64 time;
 };

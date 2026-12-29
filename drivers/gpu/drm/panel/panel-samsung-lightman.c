@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Samsung Lightman dual OLED panels in the Oculus Quest (SDC boards). */
+/* Samsung and AUO Lightman dual OLED panels in the Oculus Quest. */
 
 #include <linux/backlight.h>
 #include <linux/delay.h>
@@ -11,8 +11,10 @@
 #include <linux/regulator/consumer.h>
 
 #include <drm/display/drm_dsc_helper.h>
+#include <drm/drm_connector.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
+#include "panel-samsung-lightman-timing.h"
 #include <drm/drm_panel.h>
 #include <drm/drm_probe_helper.h>
 
@@ -29,8 +31,9 @@ struct lightman {
 	struct drm_dsc_config dsc;
 	struct gpio_descs *reset;
 	struct mutex lock; /* Serializes power transitions and backlight commands. */
+	bool auo;
 	bool awake;
-	int brightness; /* Last successful write, not optical readback. */
+	int brightness; /* Paired write result or negative transfer error. */
 	struct regulator *supply[ARRAY_SIZE(lightman_supplies)];
 };
 
@@ -50,9 +53,71 @@ static const struct drm_display_mode lightman_mode = {
 	.type = DRM_MODE_TYPE_DRIVER,
 };
 
+/*
+ * AUO DSC+SPR config0. Per link, 480 compressed pixels plus 32 blank.
+ * MDSS adds floor(512 * 12 / 60) = 102 HFP clocks at 60 Hz. Scale the
+ * DRM clock for the host's compressed/uncompressed htotal conversion.
+ */
+static const struct drm_display_mode auo_modes[] = {
+	{
+		.clock = 345932,
+		.hdisplay = 2880, .hsync_start = 2912, .hsync_end = 2928, .htotal = 2944,
+		.vdisplay = 1600, .vsync_start = 1616, .vsync_end = 1624, .vtotal = 1632,
+		.width_mm = 118, .height_mm = 66,
+		.type = DRM_MODE_TYPE_DRIVER,
+	}, {
+		.clock = 308453,
+		.hdisplay = 2880, .hsync_start = 3116, .hsync_end = 3132, .htotal = 3148,
+		.vdisplay = 1600, .vsync_start = 1616, .vsync_end = 1624, .vtotal = 1632,
+		.width_mm = 118, .height_mm = 66,
+		.type = DRM_MODE_TYPE_DRIVER,
+	},
+};
+
 static int lightman_get_modes(struct drm_panel *panel, struct drm_connector *connector)
 {
-	return drm_connector_helper_get_modes_fixed(connector, &lightman_mode);
+	struct lightman *lm = container_of(panel, struct lightman, panel);
+	struct drm_display_mode *mode;
+
+	if (!lm->auo) {
+		static const unsigned int rates[] = { 60, 80, 90, 104 };
+		struct drm_display_mode timing;
+		int i, count;
+
+		count = drm_connector_helper_get_modes_fixed(connector, &lightman_mode);
+		if (!count)
+			return 0;
+		for (i = 0; i < ARRAY_SIZE(rates); i++) {
+			if (rates[i] == 104) {
+				/* Nicolas panel-104hz.patch, HFP 128 per link. */
+				timing = lightman_mode;
+				timing.hsync_start = timing.hdisplay + 2 * 128;
+				timing.hsync_end = timing.hsync_start + 140;
+				timing.htotal = timing.hsync_end + 220;
+			} else if (lightman_fixed_clock_mode(&lightman_mode, 2, 1440,
+							     8, rates[i], &timing)) {
+				continue;
+			}
+			/* The DSI host scales clock by compressed / DRM total. */
+			timing.clock = DIV_ROUND_CLOSEST(timing.htotal * timing.vtotal *
+							 rates[i], 1000);
+			mode = drm_mode_duplicate(connector->dev, &timing);
+			if (!mode)
+				break;
+			drm_mode_set_name(mode);
+			drm_mode_probed_add(connector, mode);
+			count++;
+		}
+		return count;
+	}
+	if (!drm_connector_helper_get_modes_fixed(connector, &auo_modes[0]))
+		return 0;
+	mode = drm_mode_duplicate(connector->dev, &auo_modes[1]);
+	if (!mode)
+		return 1;
+	drm_mode_set_name(mode);
+	drm_mode_probed_add(connector, mode);
+	return 2;
 }
 
 /* The vendor E4 command takes only PPS bytes 0..87, with per-eye width. */
@@ -89,8 +154,8 @@ static int lightman_write_level(struct lightman *lm, u8 level)
 			break;
 	}
 	usleep_range(1000, 2000);
-	if (!err)
-		lm->brightness = level;
+	/* A partial write invalidates the previous level for rate restoration. */
+	lm->brightness = err ? err : level;
 	return err;
 }
 
@@ -139,15 +204,116 @@ static const struct backlight_ops lightman_bl_ops = {
 
 static void lightman_sleep(struct lightman *lm)
 {
-	struct mipi_dsi_multi_context ctx = {};
+	struct mipi_dsi_multi_context ctx[ARRAY_SIZE(lm->dsi)] = {};
+	unsigned int i;
 
-	mipi_dsi_dual(mipi_dsi_dcs_set_display_off_multi, &ctx, lm->dsi[0], lm->dsi[1]);
+	/* A failed command on one panel must not suppress its peer. */
+	for (i = 0; i < ARRAY_SIZE(lm->dsi); i++) {
+		ctx[i].dsi = lm->dsi[i];
+		mipi_dsi_dcs_set_display_off_multi(&ctx[i]);
+	}
+	if (lm->auo)
+		msleep(50);
+
 	/* Try sleep-in even if display-off failed. */
-	ctx.accum_err = 0;
-	mipi_dsi_dual(mipi_dsi_dcs_enter_sleep_mode_multi, &ctx, lm->dsi[0], lm->dsi[1]);
+	for (i = 0; i < ARRAY_SIZE(lm->dsi); i++) {
+		ctx[i].accum_err = 0;
+		mipi_dsi_dcs_enter_sleep_mode_multi(&ctx[i]);
+	}
 	msleep(120);
 	lm->awake = false;
 	lm->brightness = 0;
+}
+
+/* AUO Lightman DSC+SPR operating sequence, including the repeated TE write. */
+static int auo_init(struct lightman *lm, struct drm_dsc_picture_parameter_set *pps)
+{
+	struct mipi_dsi_multi_context ctx = {};
+	struct mipi_dsi_device **dsi = lm->dsi;
+	int i;
+
+	for (i = 0; i < 2; i++)
+		dsi[i]->mode_flags |= MIPI_DSI_MODE_LPM;
+
+#define auo_dcs(seq...) mipi_dsi_dual_dcs_write_seq_multi(&ctx, dsi[0], dsi[1], seq)
+	auo_dcs(0xfe, 0x09);
+	auo_dcs(0x12, 0x18);
+	auo_dcs(0x13, 0x86);
+	auo_dcs(0x14, 0x61);
+	auo_dcs(0x15, 0x18);
+	auo_dcs(0x16, 0x86);
+	auo_dcs(0x17, 0x61);
+	auo_dcs(0x18, 0x18);
+	auo_dcs(0x19, 0x86);
+	auo_dcs(0x1a, 0x61);
+	auo_dcs(0x1b, 0x18);
+	auo_dcs(0x1c, 0x86);
+	auo_dcs(0x1d, 0x61);
+	auo_dcs(0x1e, 0x18);
+	auo_dcs(0x1f, 0x86);
+	auo_dcs(0x20, 0x61);
+	auo_dcs(0x21, 0x18);
+	auo_dcs(0x22, 0x86);
+	auo_dcs(0x23, 0x61);
+	auo_dcs(0xa2, 0xb4);
+	auo_dcs(0xfe, 0x04);
+	auo_dcs(0x0d, 0x40);
+	auo_dcs(0x0e, 0x40);
+	auo_dcs(0x0f, 0x90);
+	auo_dcs(0x10, 0x01);
+	auo_dcs(0xb7, 0x24);
+	auo_dcs(0xb8, 0x6d);
+	auo_dcs(0xb9, 0x0b);
+	auo_dcs(0xba, 0x24);
+	auo_dcs(0xbb, 0xb9);
+	auo_dcs(0xbc, 0x6d);
+	auo_dcs(0xbd, 0xb6);
+	auo_dcs(0xbe, 0x0d);
+	auo_dcs(0xbf, 0x00);
+	auo_dcs(0xc0, 0x49);
+	auo_dcs(0xc1, 0x42);
+	auo_dcs(0xc2, 0x92);
+	auo_dcs(0xc3, 0xdb);
+	auo_dcs(0xc4, 0x96);
+	auo_dcs(0x4e, 0x00);
+	auo_dcs(0x4f, 0x20);
+	auo_dcs(0x50, 0x49);
+	auo_dcs(0x51, 0x92);
+	auo_dcs(0x52, 0x64);
+	auo_dcs(0x53, 0xdb);
+	auo_dcs(0xfe, 0x0a);
+	auo_dcs(0x25, 0x00);
+	auo_dcs(0xfe, 0x0d);
+	auo_dcs(0xaf, 0x00);
+	auo_dcs(0xfe, 0x04);
+	auo_dcs(0x1d, 0x30);
+	auo_dcs(0x1e, 0x03);
+	auo_dcs(0xfe, 0x0d);
+	auo_dcs(0x7d, 0x84);
+	auo_dcs(0xfe, 0x04);
+	auo_dcs(0x66, 0x01);
+	auo_dcs(0xfe, 0x00);
+	auo_dcs(0xc2, 0x03);
+	auo_dcs(0x35, 0x00);
+	auo_dcs(0x44, 0x00, 0x00);
+	auo_dcs(0x35, 0x00);
+	mipi_dsi_dual(mipi_dsi_compression_mode_multi, &ctx, dsi[0], dsi[1], true);
+	mipi_dsi_msleep(&ctx, 10);
+	auo_dcs(0x11);
+	mipi_dsi_msleep(&ctx, 60);
+	/* Keep both eyes dark before display-on. */
+	auo_dcs(MIPI_DCS_SET_DISPLAY_BRIGHTNESS, 0x00);
+	auo_dcs(0x29);
+	mipi_dsi_msleep(&ctx, 60);
+#undef auo_dcs
+
+	for (i = 0; i < 2; i++)
+		dsi[i]->mode_flags &= ~MIPI_DSI_MODE_LPM;
+
+	pps->pic_width = cpu_to_be16(auo_modes[0].hdisplay);
+	mipi_dsi_dual(mipi_dsi_picture_parameter_set_multi, &ctx, dsi[0], dsi[1], pps);
+	mipi_dsi_msleep(&ctx, 10);
+	return ctx.accum_err;
 }
 
 static int lightman_init(struct lightman *lm, struct drm_dsc_picture_parameter_set *pps)
@@ -290,7 +456,11 @@ static int lightman_prepare(struct drm_panel *panel)
 
 	/* The MSM host has populated the link parameters before panel prepare. */
 	drm_dsc_pps_payload_pack(&pps, &lm->dsc);
-	if (memcmp(&pps, lightman_pps + 1, sizeof(lightman_pps) - 1)) {
+	if (lm->auo) {
+		if (lm->dsc.pic_width != 1440 || lm->dsc.pic_height != 1600 ||
+		    lm->dsc.slice_width != 1440 || lm->dsc.slice_height != 400)
+			return -EINVAL;
+	} else if (memcmp(&pps, lightman_pps + 1, sizeof(lightman_pps) - 1)) {
 		dev_err(panel->dev, "Unexpected DSC link parameters\n");
 		return -EINVAL;
 	}
@@ -305,10 +475,13 @@ static int lightman_prepare(struct drm_panel *panel)
 		ret = gpiod_multi_set_value_cansleep(lm->reset, &reset);
 		if (ret)
 			goto power_off;
-		usleep_range(10000, 11000);
+		if (lm->auo && i == 2)
+			msleep(50);
+		else
+			usleep_range(10000, 11000);
 	}
 
-	ret = lightman_init(lm, &pps);
+	ret = lm->auo ? auo_init(lm, &pps) : lightman_init(lm, &pps);
 	if (!ret) {
 		lm->awake = true;
 		return 0;
@@ -374,6 +547,7 @@ static int lightman_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(lm))
 		return PTR_ERR(lm);
 
+	lm->auo = of_device_is_compatible(dev->of_node, "auo,lightman-spr");
 	ret = devm_mutex_init(dev, &lm->lock);
 	if (ret)
 		return ret;
@@ -428,7 +602,7 @@ static int lightman_probe(struct mipi_dsi_device *dsi)
 		.dsc_version_major = 1,
 		.dsc_version_minor = 1,
 		.slice_width = 1440,
-		.slice_height = 16,
+		.slice_height = lm->auo ? 400 : 16,
 		.slice_count = 1,
 		.bits_per_component = 8,
 		.bits_per_pixel = 8 << 4,
@@ -457,6 +631,7 @@ static int lightman_probe(struct mipi_dsi_device *dsi)
 }
 
 static const struct of_device_id lightman_of_match[] = {
+	{ .compatible = "auo,lightman-spr" },
 	{ .compatible = "samsung,lightman" },
 	{ }
 };
@@ -471,5 +646,5 @@ static struct mipi_dsi_driver lightman_driver = {
 };
 module_mipi_dsi_driver(lightman_driver);
 
-MODULE_DESCRIPTION("Samsung Lightman dual OLED panel driver");
+MODULE_DESCRIPTION("Samsung and AUO Lightman dual OLED panel driver");
 MODULE_LICENSE("GPL");

@@ -1003,12 +1003,14 @@ static void _dpu_crtc_get_gc_lut(struct drm_crtc_state *state,
 
 #ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
 /* Snapshot gains at commit time. Native DRM commits use their own CTM. */
-void monterey_mdss_color(struct drm_crtc_state *state, const struct monterey_pcc *pcc)
+void monterey_mdss_color(struct drm_crtc_state *state, const struct monterey_pcc *pcc,
+			 unsigned int max_fps)
 {
 	struct dpu_crtc_state *cs = to_dpu_crtc_state(state);
 
 	cs->mdss_color = true;
 	cs->mdss_pcc = *pcc;
+	cs->mdss_max_fps = max_fps;
 }
 
 static void dpu_mdss_check_color(struct drm_crtc_state *state)
@@ -1254,6 +1256,20 @@ static int _dpu_crtc_wait_for_frame_done(struct drm_crtc *crtc)
 	return rc;
 }
 
+static void dpu_crtc_reserve_frame(struct drm_crtc *crtc)
+{
+	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
+
+	if (atomic_inc_return(&dpu_crtc->frame_pending) == 1) {
+		/* acquire bandwidth and other resources */
+		DRM_DEBUG_ATOMIC("crtc%d first commit\n", crtc->base.id);
+	} else
+		DRM_DEBUG_ATOMIC("crtc%d commit\n", crtc->base.id);
+
+	dpu_crtc->play_count++;
+	reinit_completion(&dpu_crtc->frame_done_comp);
+}
+
 static int dpu_crtc_kickoff_clone_mode(struct drm_crtc *crtc)
 {
 	struct drm_encoder *encoder;
@@ -1276,6 +1292,9 @@ static int dpu_crtc_kickoff_clone_mode(struct drm_crtc *crtc)
 
 	dpu_encoder_prepare_for_kickoff(wb_encoder);
 	dpu_encoder_prepare_for_kickoff(rt_encoder);
+
+	/* Completion may run as soon as the first encoder is started. */
+	dpu_crtc_reserve_frame(crtc);
 
 	dpu_vbif_clear_errors(dpu_kms);
 
@@ -1300,7 +1319,6 @@ static int dpu_crtc_kickoff_clone_mode(struct drm_crtc *crtc)
 void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 {
 	struct drm_encoder *encoder;
-	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
 	struct dpu_kms *dpu_kms = _dpu_crtc_get_kms(crtc);
 	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc->state);
 
@@ -1334,6 +1352,9 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 				crtc->state->encoder_mask)
 			dpu_encoder_prepare_for_kickoff(encoder);
 
+		/* Publish the retirement reference before hardware can complete it. */
+		dpu_crtc_reserve_frame(crtc);
+
 		dpu_vbif_clear_errors(dpu_kms);
 
 		drm_for_each_encoder_mask(encoder, crtc->dev,
@@ -1343,15 +1364,6 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 		}
 	}
 
-	if (atomic_inc_return(&dpu_crtc->frame_pending) == 1) {
-		/* acquire bandwidth and other resources */
-		DRM_DEBUG_ATOMIC("crtc%d first commit\n", crtc->base.id);
-	} else
-		DRM_DEBUG_ATOMIC("crtc%d commit\n", crtc->base.id);
-
-	dpu_crtc->play_count++;
-
-	reinit_completion(&dpu_crtc->frame_done_comp);
 
 end:
 	DPU_ATRACE_END("crtc_commit");

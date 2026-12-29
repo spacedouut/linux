@@ -116,7 +116,7 @@ static struct dpu_kms *_dpu_plane_get_kms(struct drm_plane *plane)
 static u64 _dpu_plane_calc_bw(const struct dpu_mdss_cfg *catalog,
 	const struct msm_format *fmt,
 	const struct drm_display_mode *mode,
-	struct dpu_sw_pipe_cfg *pipe_cfg)
+	const struct dpu_sw_pipe_cfg *pipe_cfg)
 {
 	int src_width, src_height, dst_height, fps;
 	u64 plane_pixel_rate, plane_bit_rate;
@@ -163,7 +163,7 @@ static u64 _dpu_plane_calc_bw(const struct dpu_mdss_cfg *catalog,
  * Clock equation: dst_w * v_total * fps * (src_h / dst_h)
  */
 static u64 _dpu_plane_calc_clk(const struct drm_display_mode *mode,
-		struct dpu_sw_pipe_cfg *pipe_cfg)
+		const struct dpu_sw_pipe_cfg *pipe_cfg)
 {
 	int dst_width, src_height, dst_height, fps;
 	u64 plane_clk;
@@ -183,6 +183,28 @@ static u64 _dpu_plane_calc_clk(const struct drm_display_mode *mode,
 
 	return plane_clk;
 }
+
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+void dpu_plane_mdss_perf(const struct drm_plane_state *state,
+			 const struct drm_display_mode *mode,
+			 struct dpu_core_perf_params *perf)
+{
+	const struct dpu_plane_state *ps = to_dpu_plane_state(state);
+	struct dpu_plane *pdpu = to_dpu_plane(state->plane);
+	const struct msm_format *fmt = msm_framebuffer_format(state->fb);
+	int i;
+
+	for (i = 0; i < PIPES_PER_PLANE; i++) {
+		const struct dpu_sw_pipe_cfg *cfg = &ps->pipe_cfg[i];
+
+		if (!drm_rect_width(&cfg->src_rect))
+			continue;
+		perf->bw_ctl += _dpu_plane_calc_bw(pdpu->catalog, fmt, mode, cfg);
+		perf->core_clk_rate = max(perf->core_clk_rate,
+					  _dpu_plane_calc_clk(mode, cfg));
+	}
+}
+#endif
 
 /**
  * _dpu_plane_calc_fill_level - calculate fill level of the given source format
@@ -1438,6 +1460,15 @@ void dpu_plane_flush(struct drm_plane *plane)
 	if (pdpu->is_error)
 		/* force white frame with 100% alpha pipe output on error */
 		_dpu_plane_color_fill(pdpu, 0xFFFFFF, 0xFF);
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	/* The first black unblank has no client pixels. Use the constant
+	 * color register on both SSPPs, as in mdss_mdp_pipe_solidfill_setup.
+	 * Keep the regular geometry, QoS and fallback framebuffer. The next
+	 * atomic update restores source addresses and format before flush.
+	 */
+	else if (monterey_mdss_black(plane->state->fb))
+		_dpu_plane_color_fill(pdpu, 0, 0xff);
+#endif
 	else if (pdpu->color_fill & DPU_PLANE_COLOR_FILL_FLAG)
 		/* force 100% alpha */
 		_dpu_plane_color_fill(pdpu, pdpu->color_fill, 0xFF);

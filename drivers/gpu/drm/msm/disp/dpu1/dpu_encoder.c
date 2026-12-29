@@ -560,6 +560,27 @@ int dpu_encoder_get_linecount(struct drm_encoder *drm_enc)
 	return linecount;
 }
 
+/* Read only while the video encoder and its resources remain enabled. */
+int dpu_encoder_monterey_line(struct drm_encoder *encoder)
+{
+	struct dpu_encoder_virt *enc = to_dpu_encoder_virt(encoder);
+	struct dpu_encoder_phys *phys;
+	int line = -EAGAIN;
+
+	/* Matches atomic enable/disable: enc_lock precedes rc_lock. */
+	mutex_lock(&enc->enc_lock);
+	mutex_lock(&enc->rc_lock);
+	phys = enc->cur_master;
+	if (enc->enabled && !enc->disp_info.is_cmd_mode &&
+	    (enc->rc_state == DPU_ENC_RC_STATE_ON ||
+	     enc->rc_state == DPU_ENC_RC_STATE_IDLE) &&
+	    phys && phys->ops.get_line_count)
+		line = phys->ops.get_line_count(phys);
+	mutex_unlock(&enc->rc_lock);
+	mutex_unlock(&enc->enc_lock);
+	return line;
+}
+
 /**
  * dpu_encoder_helper_split_config - split display configuration helper function
  *	This helper function may be used by physical encoders to configure
@@ -1548,6 +1569,17 @@ static void dpu_encoder_virt_atomic_disable(struct drm_encoder *drm_enc,
 
 	dpu_encoder_resource_control(drm_enc, DPU_ENC_RC_EVENT_PRE_STOP);
 
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	/* Both video disable callbacks can veto retirement below. */
+	if (drm_enc->encoder_type == DRM_MODE_ENCODER_DSI &&
+	    dpu_enc->num_phys_encs == 2 &&
+	    dpu_enc->phys_encs[0]->dpu_kms->catalog == &dpu_msm8998_cfg) {
+		struct msm_drm_private *priv = drm_enc->dev->dev_private;
+
+		priv->mdss_stopped = 0;
+		WRITE_ONCE(priv->mdss_latch_failed, true);
+	}
+#endif
 	for (i = 0; i < dpu_enc->num_phys_encs; i++) {
 		struct dpu_encoder_phys *phys = dpu_enc->phys_encs[i];
 
@@ -1632,6 +1664,7 @@ void dpu_encoder_underrun_callback(struct drm_encoder *drm_enc,
 
 	DPU_ATRACE_BEGIN("encoder_underrun_callback");
 	atomic_inc(&phy_enc->underrun_cnt);
+	atomic64_inc(&phy_enc->underrun_total);
 
 	/* trigger dump only on the first underrun */
 	if (atomic_read(&phy_enc->underrun_cnt) == 1)
@@ -1640,6 +1673,24 @@ void dpu_encoder_underrun_callback(struct drm_encoder *drm_enc,
 	trace_dpu_enc_underrun_cb(DRMID(drm_enc),
 				  atomic_read(&phy_enc->underrun_cnt));
 	DPU_ATRACE_END("encoder_underrun_callback");
+}
+
+int dpu_encoder_underrun_totals(struct drm_encoder *encoder, u64 totals[2])
+{
+	struct dpu_encoder_virt *enc = to_dpu_encoder_virt(encoder);
+	int ret = 0;
+
+	mutex_lock(&enc->enc_lock);
+	if (enc->num_phys_encs != 2 || !enc->phys_encs[0]->hw_intf ||
+	    !enc->phys_encs[1]->hw_intf ||
+	    enc->phys_encs[0]->hw_intf == enc->phys_encs[1]->hw_intf) {
+		ret = -ENODEV;
+	} else {
+		totals[0] = atomic64_read(&enc->phys_encs[0]->underrun_total);
+		totals[1] = atomic64_read(&enc->phys_encs[1]->underrun_total);
+	}
+	mutex_unlock(&enc->enc_lock);
+	return ret;
 }
 
 /**
@@ -3049,7 +3100,7 @@ struct drm_encoder *dpu_encoder_init(struct drm_device *dev,
 int dpu_encoder_wait_for_commit_done(struct drm_encoder *drm_enc)
 {
 	struct dpu_encoder_virt *dpu_enc = NULL;
-	int i, ret = 0;
+	int i, ret, first_error = 0;
 
 	if (!drm_enc) {
 		DPU_ERROR("invalid encoder\n");
@@ -3069,12 +3120,14 @@ int dpu_encoder_wait_for_commit_done(struct drm_encoder *drm_enc)
 				dpu_enc->commit_done_timedout = true;
 				msm_disp_snapshot_state(drm_enc->dev);
 			}
-			if (ret)
+			if (ret && phys->dpu_kms->catalog != &dpu_msm8998_cfg)
 				return ret;
+			if (ret && (!first_error || first_error == -EWOULDBLOCK))
+				first_error = ret;
 		}
 	}
 
-	return ret;
+	return first_error;
 }
 
 /**
@@ -3180,6 +3233,7 @@ void dpu_encoder_phys_init(struct dpu_encoder_phys *phys_enc,
 
 	atomic_set(&phys_enc->vsync_cnt, 0);
 	atomic_set(&phys_enc->underrun_cnt, 0);
+	atomic64_set(&phys_enc->underrun_total, 0);
 
 	init_waitqueue_head(&phys_enc->pending_kickoff_wq);
 }

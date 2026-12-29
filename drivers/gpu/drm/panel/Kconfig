@@ -927,14 +927,14 @@ config DRM_PANEL_SAMSUNG_LD9040
 	select VIDEOMODE_HELPERS
 
 config DRM_PANEL_SAMSUNG_LIGHTMAN
-	tristate "Samsung Lightman dual OLED panels"
+	tristate "Samsung and AUO Lightman dual OLED panels"
 	depends on BACKLIGHT_CLASS_DEVICE
 	depends on OF && GPIOLIB && REGULATOR && DRM_MIPI_DSI
 	select DRM_DISPLAY_HELPER
 	select DRM_DISPLAY_DSC_HELPER
 	select DRM_KMS_HELPER
 	help
-	  Support the pair of Samsung 1440x1600 OLED panels in the
+	  Support Samsung or AUO DSC+SPR 1440x1600 OLED pairs in the
 	  original Oculus Quest via bonded DSI and DSC. Requires the
 	  board-specific AVDD handshake regulator. Both panels start
 	  at zero brightness and share one backlight control.

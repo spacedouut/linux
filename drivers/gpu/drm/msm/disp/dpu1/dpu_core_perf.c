@@ -14,6 +14,7 @@
 
 #include "dpu_kms.h"
 #include "dpu_trace.h"
+#include "dpu_plane.h"
 #include "dpu_crtc.h"
 #include "dpu_core_perf.h"
 
@@ -182,7 +183,38 @@ int dpu_core_perf_crtc_check(struct drm_crtc *crtc,
 	/* obtain new values */
 	_dpu_core_perf_calc_crtc(&kms->perf, crtc, state, &dpu_cstate->new_perf);
 
-	dpu_core_perf_aggregate(crtc->dev, dpu_crtc_get_client_type(crtc), &perf);
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	if (dpu_cstate->mdss_color) {
+		const struct dpu_perf_cfg *cfg = kms->perf.perf_cfg;
+		struct drm_display_mode peak = state->adjusted_mode;
+		const struct drm_plane_state *ps;
+		struct drm_plane *plane;
+		u32 fps = dpu_cstate->mdss_max_fps;
+
+		/* This fbdev route has one CRTC. Budget all prospective pipes
+		 * at panel_max_fps, even on the initial black commit. Only
+		 * the refresh changes in this copy used by the perf helpers.
+		 */
+		if (!fps || crtc->dev->mode_config.num_crtc != 1)
+			return -EINVAL;
+		/* Never budget below the mode that is active for this commit. */
+		fps = max_t(u32, fps, drm_mode_vrefresh(&peak));
+		peak.clock = DIV_ROUND_CLOSEST(peak.htotal * peak.vtotal * fps, 1000);
+		perf.core_clk_rate = (u64)peak.hdisplay * peak.vtotal * fps;
+		drm_atomic_crtc_state_for_each_plane_state(plane, ps, state) {
+			if (ps->visible && ps->fb)
+				dpu_plane_mdss_perf(ps, &peak, &perf);
+		}
+		if (cfg->bw_inefficiency_factor)
+			perf.bw_ctl = mult_frac(perf.bw_ctl, cfg->bw_inefficiency_factor, 100);
+		if (cfg->clk_inefficiency_factor)
+			perf.core_clk_rate = mult_frac(perf.core_clk_rate,
+						       cfg->clk_inefficiency_factor, 100);
+		perf.max_per_pipe_ib = cfg->min_dram_ib;
+		dpu_cstate->new_perf = perf;
+	} else
+#endif
+		dpu_core_perf_aggregate(crtc->dev, dpu_crtc_get_client_type(crtc), &perf);
 
 	/* convert bandwidth to kb */
 	bw = DIV_ROUND_UP_ULL(perf.bw_ctl, 1000);
@@ -230,8 +262,17 @@ static int _dpu_core_perf_crtc_update_bus(struct dpu_kms *kms,
 
 	avg_bw /= kms->num_paths;
 
-	for (i = 0; i < kms->num_paths; i++)
-		icc_set_bw(kms->path[i], avg_bw, peak_bw);
+	for (i = 0; i < kms->num_paths; i++) {
+		int err = icc_set_bw(kms->path[i], avg_bw, peak_bw);
+
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+		/* Try both paths even when only one provider rejects the vote. */
+		if (err && !ret && to_dpu_crtc_state(crtc->state)->mdss_color)
+			ret = err;
+#else
+		(void)err;
+#endif
+	}
 
 	return ret;
 }
@@ -358,6 +399,17 @@ int dpu_core_perf_crtc_update(struct drm_crtc *crtc,
 		update_clk = true;
 	}
 
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	/* cur_perf tracks requests. A rejected vote (including a partial
+	 * bus update) must be retried even on an identical next frame.
+	 */
+	if (dpu_crtc->mdss_retry_vote) {
+		update_bus = true;
+		update_clk = true;
+	}
+	dpu_crtc->mdss_retry_vote = dpu_cstate->mdss_color && (update_bus || update_clk);
+#endif
+
 	trace_dpu_perf_crtc_update(crtc->base.id, new->bw_ctl,
 		new->core_clk_rate, !crtc->enabled, update_bus, update_clk);
 
@@ -391,6 +443,9 @@ int dpu_core_perf_crtc_update(struct drm_crtc *crtc,
 		kms->perf.core_clk_rate = clk_rate;
 		DRM_DEBUG_ATOMIC("update clk rate = %lld HZ\n", clk_rate);
 	}
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	dpu_crtc->mdss_retry_vote = false;
+#endif
 	return 0;
 }
 

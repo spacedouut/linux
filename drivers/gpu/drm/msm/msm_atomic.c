@@ -145,6 +145,10 @@ static bool can_do_async(struct drm_atomic_commit *state,
 	struct drm_crtc *crtc;
 	int i, num_crtcs = 0;
 
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	if (monterey_mdss_replacing(state))
+		return false;
+#endif
 	if (!(state->legacy_cursor_update || state->async_update))
 		return false;
 
@@ -368,6 +372,10 @@ fallback:
 
 	lock_crtcs(kms, crtc_mask);
 	kms->funcs->complete_commit(kms, crtc_mask);
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	if (crtc_mask && dev->mode_config.num_crtc == 1)
+		monterey_mdss_retire(state);
+#endif
 	unlock_crtcs(kms, crtc_mask);
 	kms->funcs->disable_commit(kms);
 

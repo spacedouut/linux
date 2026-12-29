@@ -4,7 +4,7 @@
 $id: http://devicetree.org/schemas/regulator/oculus,monterey-sdc-oled-avdd.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Oculus Quest Samsung OLED AVDD handshake
+title: Oculus Quest OLED AVDD handshake
 
 maintainers:
   - spaced <73479844+spacedouut@users.noreply.github.com>
@@ -16,14 +16,29 @@ description: |
   both request lines are high the PMI gate asserts before the AVDD switch.
   Both low deasserts the gates in the same order. Mixed levels hold state.
   The nominal 1.8 V supply describes the control interface. The AMOLED
-  boost voltage is configured separately in the PMIC.
+  boost voltage is configured separately in the PMIC. AUO requires an
+  active-low overcurrent input; an assertion latches off both gates until
+  driver reprobe. The AUO boost target is 6100 mV, while SDC uses 7300 mV;
+  these targets must be configured separately in their board descriptions.
 
 allOf:
   - $ref: regulator.yaml#
+  - if:
+      properties:
+        compatible:
+          const: oculus,monterey-auo-oled-avdd
+    then:
+      required:
+        - ocp-gpios
+    else:
+      properties:
+        ocp-gpios: false
 
 properties:
   compatible:
-    const: oculus,monterey-sdc-oled-avdd
+    enum:
+      - oculus,monterey-sdc-oled-avdd
+      - oculus,monterey-auo-oled-avdd
 
   regulator-min-microvolt:
     const: 1800000
@@ -40,6 +55,10 @@ properties:
     items:
       - description: Active-high panel A request, interrupt on either edge.
       - description: Active-high panel B request, interrupt on either edge.
+
+  ocp-gpios:
+    description: Active-low AUO overcurrent fault, interrupt on falling edge.
+    maxItems: 1
 
   pmi-enable-gpios:
     description: Active-low PMI8998 WLED gate.

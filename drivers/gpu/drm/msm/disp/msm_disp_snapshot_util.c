@@ -105,12 +105,46 @@ void msm_disp_state_print(struct msm_disp_state *state, struct drm_printer *p)
 
 	if (state->atomic_state)
 		drm_atomic_print_new_state(state->atomic_state, p);
+	else if (state->atomic_text)
+		drm_puts(p, state->atomic_text);
 }
+
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+/*
+ * A diagnostic copy of a plane can outlive hundreds of page flips.
+ * Legacy sync files follow the lifetime of both eye framebuffers. Keep
+ * the printable state, not a reference to a retired stereo pair.
+ */
+static void msm_disp_save_mdss_state(struct msm_disp_state *disp_state)
+{
+	struct drm_atomic_commit *state = disp_state->atomic_state;
+	struct drm_print_iterator iter = { .remain = INT_MAX };
+	struct drm_printer p = drm_coredump_printer(&iter);
+	size_t size;
+
+	drm_atomic_print_new_state(state, &p);
+	size = INT_MAX - iter.remain;
+	disp_state->atomic_text = kvmalloc(size + 1, GFP_KERNEL);
+	if (disp_state->atomic_text) {
+		iter.data = disp_state->atomic_text;
+		iter.remain = size;
+		p = drm_coredump_printer(&iter);
+		drm_atomic_print_new_state(state, &p);
+		disp_state->atomic_text[size - iter.remain] = '\0';
+	}
+
+	drm_atomic_commit_put(state);
+	disp_state->atomic_state = NULL;
+}
+#endif
 
 static void msm_disp_capture_atomic_state(struct msm_disp_state *disp_state)
 {
 	struct drm_device *ddev;
 	struct drm_modeset_acquire_ctx ctx;
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	bool legacy = false;
+#endif
 
 	ktime_get_real_ts64(&disp_state->time);
 
@@ -123,8 +157,19 @@ static void msm_disp_capture_atomic_state(struct msm_disp_state *disp_state)
 
 	disp_state->atomic_state = drm_atomic_helper_duplicate_state(ddev,
 			&ctx);
+	if (IS_ERR(disp_state->atomic_state))
+		disp_state->atomic_state = NULL;
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	/* Only inspect the live (old) plane states under the modeset locks. */
+	if (disp_state->atomic_state)
+		legacy = monterey_mdss_replacing(disp_state->atomic_state);
+#endif
 	drm_modeset_drop_locks(&ctx);
 	drm_modeset_acquire_fini(&ctx);
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	if (legacy)
+		msm_disp_save_mdss_state(disp_state);
+#endif
 }
 
 void msm_disp_snapshot_capture_state(struct msm_disp_state *disp_state)
@@ -174,6 +219,7 @@ void msm_disp_state_free(void *data)
 		kfree(block);
 	}
 
+	kvfree(disp_state->atomic_text);
 	kfree(disp_state);
 }
 

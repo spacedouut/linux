@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/* Like vs1.dtsi, leave PMI8998 WLED disabled and retain firmware bias. */
+&panel_avdd {
+	compatible = "oculus,monterey-auo-oled-avdd";
+	ocp-gpios = <&tlmm 125 GPIO_ACTIVE_LOW>;
+};

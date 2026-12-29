@@ -274,8 +274,8 @@ static const struct dpu_perf_cfg msm8998_perf_data = {
 		},
 	},
 	.cdp_cfg = {
-		{.rd_enable = 1, .wr_enable = 1},
-		{.rd_enable = 1, .wr_enable = 0}
+		{.rd_enable = 0, .wr_enable = 1},
+		{.rd_enable = 0, .wr_enable = 0}
 	},
 	.clk_inefficiency_factor = 200,
 	.bw_inefficiency_factor = 120,

@@ -40,6 +40,10 @@ void dpu_vbif_set_ot_limit(struct dpu_kms *dpu_kms,
 void dpu_vbif_set_qos_remap(struct dpu_kms *dpu_kms,
 		struct dpu_vbif_set_qos_params *params);
 
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+int dpu_vbif_halt_scanout(struct dpu_kms *kms);
+#endif
+
 void dpu_vbif_clear_errors(struct dpu_kms *dpu_kms);
 
 void dpu_vbif_init_memtypes(struct dpu_kms *dpu_kms);

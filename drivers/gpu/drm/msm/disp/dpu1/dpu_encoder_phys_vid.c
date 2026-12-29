@@ -3,6 +3,7 @@
  */
 
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
+#include <linux/iopoll.h>
 #include "dpu_encoder_phys.h"
 #include "dpu_hw_interrupts.h"
 #include "dpu_hw_merge3d.h"
@@ -181,15 +182,26 @@ static u32 programmable_fetch_get_num_lines(
 	    phys_enc->hw_intf->cap->prog_fetch_lines_worst_case;
 	u32 start_of_frame_lines =
 	    timing->v_back_porch + timing->vsync_pulse_width;
-	u32 needed_vfp_lines = worst_case_needed_lines - start_of_frame_lines;
-	u32 actual_vfp_lines = 0;
+	u32 needed_vfp_lines, actual_vfp_lines;
+
+	/*
+	 * MSM8998 MDSS budgets 25 lines for bonded DSC scanout. The
+	 * SDE catalog's 21 lines leave part of a short front porch unused.
+	 */
+	if (phys_enc->dpu_kms->catalog == &dpu_msm8998_cfg &&
+	    phys_enc->hw_intf->cap->type == INTF_DSI &&
+	    phys_enc->split_role != ENC_ROLE_SOLO && timing->compression_en)
+		worst_case_needed_lines = 25;
 
 	/* Fetch must be outside active lines, otherwise undefined. */
 	if (start_of_frame_lines >= worst_case_needed_lines) {
 		DPU_DEBUG_VIDENC(phys_enc,
 				"prog fetch is not needed, large vbp+vsw\n");
-		actual_vfp_lines = 0;
-	} else if (timing->v_front_porch < needed_vfp_lines) {
+		return 0;
+	}
+
+	needed_vfp_lines = worst_case_needed_lines - start_of_frame_lines;
+	if (timing->v_front_porch < needed_vfp_lines) {
 		/* Warn fetch needed, but not enough porch in panel config */
 		pr_warn_once
 			("low vbp+vfp may lead to perf issues in some cases\n");
@@ -569,8 +581,16 @@ static void dpu_encoder_phys_vid_enable(struct dpu_encoder_phys *phys_enc)
 	 * and HW will only flush the master.
 	 */
 	if (dpu_encoder_phys_vid_needs_single_flush(phys_enc) &&
-		!dpu_encoder_phys_vid_is_master(phys_enc))
+		!dpu_encoder_phys_vid_is_master(phys_enc)) {
+		/* Monterey programs two timing generators. The master
+		 * CTL must latch both INTF bits in the combined flush.
+		 */
+		if (IS_ENABLED(CONFIG_DRM_MSM_MONTEREY_MDSS) &&
+		    phys_enc->dpu_kms->catalog->mdss_ver->core_major_ver == 3 &&
+		    phys_enc->parent->encoder_type == DRM_MODE_ENCODER_DSI)
+			ctl->ops.update_pending_flush_intf(ctl, phys_enc->hw_intf->idx);
 		goto skip_flush;
+	}
 
 	ctl->ops.update_pending_flush_intf(ctl, phys_enc->hw_intf->idx);
 
@@ -632,6 +652,8 @@ static int dpu_encoder_phys_vid_wait_for_commit_done(
 		struct dpu_encoder_phys *phys_enc)
 {
 	struct dpu_hw_ctl *hw_ctl = phys_enc->hw_ctl;
+	bool msm8998 = phys_enc->dpu_kms->catalog == &dpu_msm8998_cfg;
+	u32 pending;
 	int ret;
 
 	if (!hw_ctl)
@@ -644,7 +666,14 @@ static int dpu_encoder_phys_vid_wait_for_commit_done(
 	 */
 	ret = wait_event_timeout(phys_enc->pending_kickoff_wq,
 		((hw_ctl->ops.get_flush_register(hw_ctl) & ~0x800000) == 0),
-		msecs_to_jiffies(50));
+		msecs_to_jiffies(msm8998 ? 100 : 50));
+	/* MDSS video falls back to a 1 ms poll for a second 100 ms
+	 * window. Use the DPU latch predicate, never synthesize a vsync.
+	 */
+	if (!ret && msm8998 &&
+	    !read_poll_timeout(hw_ctl->ops.get_flush_register, pending,
+			       !(pending & ~0x800000), 1000, 100000, false, hw_ctl))
+		return 0;
 	if (ret <= 0) {
 		DPU_ERROR("%s phys.split_role %d vblank timeout: %x\n",
 			  phys_enc->parent->name,
@@ -686,7 +715,7 @@ static void dpu_encoder_phys_vid_prepare_for_kickoff(
 static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
 {
 	unsigned long lock_flags;
-	int ret;
+	int ret = 0;
 	struct dpu_hw_intf_status intf_status = {0};
 
 	if (!phys_enc->parent || !phys_enc->parent->dev) {
@@ -752,6 +781,17 @@ static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
 		}
 	}
 
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	if (phys_enc->dpu_kms->catalog == &dpu_msm8998_cfg) {
+		struct msm_drm_private *priv = phys_enc->parent->dev->dev_private;
+
+		if (phys_enc->hw_intf->ops.get_status)
+			phys_enc->hw_intf->ops.get_status(phys_enc->hw_intf, &intf_status);
+		if (phys_enc->hw_intf->ops.get_status && !intf_status.is_en &&
+		    !ret && ++priv->mdss_stopped == 2)
+			WRITE_ONCE(priv->mdss_latch_failed, false);
+	}
+#endif
 	dpu_encoder_helper_phys_cleanup(phys_enc);
 	phys_enc->enable_state = DPU_ENC_DISABLED;
 }

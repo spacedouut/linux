@@ -169,6 +169,16 @@ config DRM_MSM_MONTEREY_MDSS
 	  This interface supports DMA-BUF scanout and vblank notifications.
 	  Leave it disabled if userspace uses DRM/KMS directly.
 
+config DRM_MSM_MONTEREY_PRODUCTION_BACKLIGHT
+	bool "Quest 1 production SteamOS first-frame illumination"
+	depends on DRM_MSM_MONTEREY_MDSS
+	default n
+	help
+	  Restore the 4.4 half-scale drive on the first legacy buffer after
+	  unblank unless an explicit LED request supersedes it. This applies
+	  to all legacy framebuffer clients, including the boot animation
+	  and charger. Never enable for test, recovery or dark boot images.
+
 config DRM_MSM_DP
 	bool "Enable DisplayPort support in MSM DRM driver"
 	depends on DRM_MSM

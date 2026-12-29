@@ -75,4 +75,10 @@ int dpu_assign_plane_resources(struct dpu_global_state *global_state,
 			       struct drm_plane_state **states,
 			       unsigned int num_planes);
 
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+void dpu_plane_mdss_perf(const struct drm_plane_state *state,
+			 const struct drm_display_mode *mode,
+			 struct dpu_core_perf_params *perf);
+#endif
+
 #endif /* _DPU_PLANE_H_ */

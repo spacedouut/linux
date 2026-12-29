@@ -569,6 +569,15 @@ static void dpu_kms_wait_for_commit_done(struct msm_kms *kms,
 		 */
 		trace_dpu_kms_wait_for_commit_done(DRMID(crtc));
 		ret = dpu_encoder_wait_for_commit_done(encoder);
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+		if (dev->mode_config.num_crtc == 1 &&
+		    to_dpu_kms(kms)->catalog == &dpu_msm8998_cfg &&
+		    encoder->encoder_type == DRM_MODE_ENCODER_DSI) {
+			struct msm_drm_private *priv = dev->dev_private;
+
+			WRITE_ONCE(priv->mdss_latch_failed, !!ret);
+		}
+#endif
 		if (ret && ret != -EWOULDBLOCK) {
 			DPU_ERROR("wait for enc %s commit done returned %d\n", encoder->name, ret);
 			break;
@@ -982,6 +991,7 @@ static void _dpu_kms_hw_destroy(struct dpu_kms *dpu_kms)
 static void dpu_kms_destroy(struct msm_kms *kms)
 {
 	struct dpu_kms *dpu_kms;
+	bool powered = false;
 
 	if (!kms) {
 		DPU_ERROR("invalid kms\n");
@@ -990,7 +1000,28 @@ static void dpu_kms_destroy(struct msm_kms *kms)
 
 	dpu_kms = to_dpu_kms(kms);
 
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+	if (dpu_kms->catalog == &dpu_msm8998_cfg && dpu_kms->dev) {
+		struct msm_drm_private *priv = dpu_kms->dev->dev_private;
+
+		if (priv->mdss_held) {
+			struct device *dev = &dpu_kms->pdev->dev;
+			int ret = pm_runtime_resume_and_get(dev);
+
+			if (ret >= 0) {
+				ret = dpu_vbif_halt_scanout(dpu_kms);
+				if (!ret)
+					monterey_mdss_release_held(dpu_kms->dev);
+				powered = true;
+			}
+			if (ret < 0)
+				DPU_ERROR("retaining legacy scanout after halt failure: %d\n", ret);
+		}
+	}
+#endif
 	_dpu_kms_hw_destroy(dpu_kms);
+	if (powered)
+		pm_runtime_put_sync(&dpu_kms->pdev->dev);
 
 	msm_kms_destroy(&dpu_kms->base);
 
@@ -1389,7 +1420,10 @@ static int dpu_kms_init(struct drm_device *ddev)
 	if (!IS_ERR(opp))
 		dev_pm_opp_put(opp);
 
-	dev_pm_opp_set_rate(dev, max_freq);
+	ret = dev_pm_opp_set_rate(dev, max_freq);
+	if (ret && of_device_is_compatible(dev->of_node, "qcom,msm8998-dpu"))
+		dev_err(dev, "initial DPU core vote failed (requested %lu Hz): %d\n",
+			max_freq, ret);
 
 	ret = msm_kms_init(&dpu_kms->base, &kms_funcs);
 	if (ret) {
@@ -1460,6 +1494,19 @@ static int dpu_kms_mmap_dpu(struct dpu_kms *dpu_kms)
 		DPU_ERROR("vbif register memory map failed: %d\n", ret);
 		dpu_kms->vbif = NULL;
 		return ret;
+	}
+
+	if (of_device_is_compatible(pdev->dev.of_node, "qcom,msm8998-dpu") &&
+	    platform_get_resource_byname(pdev, IORESOURCE_MEM, "mnoc0")) {
+		if (!msm_clk_bulk_get_clock(dpu_kms->clocks, dpu_kms->num_clocks,
+					    "mnoc_cfg"))
+			return -EINVAL;
+		dpu_kms->mnoc_mode[0] = devm_platform_ioremap_resource_byname(pdev, "mnoc0");
+		if (IS_ERR(dpu_kms->mnoc_mode[0]))
+			return PTR_ERR(dpu_kms->mnoc_mode[0]);
+		dpu_kms->mnoc_mode[1] = devm_platform_ioremap_resource_byname(pdev, "mnoc1");
+		if (IS_ERR(dpu_kms->mnoc_mode[1]))
+			return PTR_ERR(dpu_kms->mnoc_mode[1]);
 	}
 
 	return 0;
@@ -1550,6 +1597,23 @@ static int __maybe_unused dpu_runtime_resume(struct device *dev)
 	if (rc) {
 		DPU_ERROR("clock enable failed rc:%d\n", rc);
 		return rc;
+	}
+
+	/* Bypass fixed priority so that MDP's per-request urgency reaches
+	 * the memory fabric. The config clock is part of the bulk enable.
+	 */
+	if (dpu_kms->mnoc_mode[0]) {
+		unsigned int i;
+
+		for (i = 0; i < ARRAY_SIZE(dpu_kms->mnoc_mode); i++) {
+			void __iomem *mode = dpu_kms->mnoc_mode[i];
+			u32 val = readl(mode);
+
+			if (val <= 3 && val != 2)
+				writel(2, mode);
+			dev_info(dev, "MDP MNOC port %u mode %#x -> %#x\n",
+				 i, val, readl(mode));
+		}
 	}
 
 	dpu_vbif_init_memtypes(dpu_kms);

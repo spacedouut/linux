@@ -9,6 +9,7 @@
 
 #include "dpu_vbif.h"
 #include "dpu_hw_vbif.h"
+#include "dpu_hw_top.h"
 #include "dpu_trace.h"
 
 /**
@@ -50,6 +51,41 @@ static int _dpu_vbif_wait_for_xin_halt(struct dpu_hw_vbif *vbif, u32 xin_id)
 
 	return rc;
 }
+
+#ifdef CONFIG_DRM_MSM_MONTEREY_MDSS
+/* Terminal teardown only. The old plane state may already be gone.
+ * Halt every possible source and leave the requests asserted through
+ * MMU detach. Never infer bus idle from a disabled timing generator.
+ */
+int dpu_vbif_halt_scanout(struct dpu_kms *kms)
+{
+	struct dpu_hw_vbif *vbif = kms->hw_vbif;
+	struct dpu_hw_mdp *mdp = kms->hw_mdp;
+	int ret = 0;
+	u32 i;
+
+	if (!vbif || !mdp || !mdp->ops.setup_clk_force_ctrl ||
+	    !vbif->ops.set_halt_ctrl || !vbif->ops.get_halt_ctrl ||
+	    !kms->catalog->sspp_count)
+		return -EINVAL;
+
+	for (i = 0; i < kms->catalog->sspp_count; i++) {
+		const struct dpu_sspp_cfg *pipe = &kms->catalog->sspp[i];
+		bool forced;
+		int err;
+
+		forced = mdp->ops.setup_clk_force_ctrl(mdp, pipe->clk_ctrl, true);
+		wmb();
+		vbif->ops.set_halt_ctrl(vbif, pipe->xin_id, true);
+		err = _dpu_vbif_wait_for_xin_halt(vbif, pipe->xin_id);
+		if (forced)
+			mdp->ops.setup_clk_force_ctrl(mdp, pipe->clk_ctrl, false);
+		if (err && !ret)
+			ret = err;
+	}
+	return ret;
+}
+#endif
 
 /**
  * _dpu_vbif_apply_dynamic_ot_limit - determine OT based on usecase parameters

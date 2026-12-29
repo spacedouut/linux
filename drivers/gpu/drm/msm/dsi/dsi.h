@@ -137,7 +137,15 @@ struct msm_dsi_phy_shared_timings {
 	bool byte_intf_clk_div_2;
 };
 
+/* Raw v3 timing controls and host clock timings for one PHY enable. */
+struct msm_dsi_phy_10nm_timing_table {
+	u8 timing[12];
+	u8 clk_pre;
+	u8 clk_post;
+};
+
 struct msm_dsi_phy_clk_request {
+	const struct msm_dsi_phy_10nm_timing_table *timing_10nm;
 	unsigned long bitclk_rate;
 	unsigned long escclk_rate;
 };
