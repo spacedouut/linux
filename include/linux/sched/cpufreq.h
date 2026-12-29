@@ -10,6 +10,17 @@
 
 #define SCHED_CPUFREQ_IOWAIT	(1U << 0)
 
+struct task_struct;
+#ifdef CONFIG_CPU_FREQ_GOV_MONTEREY
+void q1_iowait_end(int cpu);
+void q1_switch(struct task_struct *next);
+void q1_migrate(struct task_struct *p, int dest);
+#else
+static inline void q1_iowait_end(int cpu) { }
+static inline void q1_switch(struct task_struct *next) { }
+static inline void q1_migrate(struct task_struct *p, int dest) { }
+#endif
+
 #ifdef CONFIG_CPU_FREQ
 struct cpufreq_policy;
 

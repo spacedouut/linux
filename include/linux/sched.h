@@ -878,6 +878,14 @@ struct task_struct {
 	unsigned int			rt_priority;
 
 	struct sched_entity		se;
+#ifdef CONFIG_CPU_FREQ_GOV_MONTEREY
+	struct {
+		u64 window;
+		u32 work[2][4];
+		u8 age;
+		bool young[2];
+	} q1;
+#endif
 	struct sched_rt_entity		rt;
 	struct sched_dl_entity		dl;
 	struct sched_dl_entity		*dl_server;

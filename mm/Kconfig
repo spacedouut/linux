@@ -2,6 +2,16 @@
 
 menu "Memory Management options"
 
+config MONTEREY_MM_COMPAT
+	bool "Quest 1 memory management compatibility"
+	depends on ARM64 && ARCH_QCOM && SYSCTL && PROC_SYSCTL
+	default n
+	help
+	  Enable memory management interfaces required by the installed
+	  Meta Quest 1 SteamOS userspace. This enables the legacy extra free
+	  memory sysctl used by the installed session and gameswap.
+	  Leave disabled on other systems.
+
 #
 # For some reason microblaze and nios2 hard code SWAP=n.  Hopefully we can
 # add proper SWAP support to them, in which case this can be remove.

@@ -89,6 +89,7 @@
 #undef CREATE_TRACE_POINTS
 
 #include "sched.h"
+#include <linux/monterey-load.h>
 #include "stats.h"
 
 #include "autogroup.h"
@@ -2216,6 +2217,20 @@ inline bool dequeue_task(struct rq *rq, struct task_struct *p, int flags)
 	return p->sched_class->dequeue_task(rq, p, flags);
 }
 
+#ifdef CONFIG_CPU_FREQ_GOV_MONTEREY
+/* set_task_cpu runs before destination enqueue. Read the uncapped
+ * estimate, since a capped CPU signal cannot express queued demand.
+ */
+unsigned long q1_estimate(int cpu, struct task_struct *incoming)
+{
+	u64 util = READ_ONCE(cpu_rq(cpu)->cfs.avg.util_est);
+
+	if (incoming && incoming->sched_class == &fair_sched_class)
+		util += READ_ONCE(incoming->se.avg.util_est) & ~UTIL_AVG_UNCHANGED;
+	return div64_ul(util * SCHED_CAPACITY_SCALE, arch_scale_cpu_capacity(cpu));
+}
+#endif
+
 void activate_task(struct rq *rq, struct task_struct *p, int flags)
 {
 	if (task_on_rq_migrating(p))
@@ -3379,6 +3394,7 @@ void set_task_cpu(struct task_struct *p, unsigned int new_cpu)
 	WARN_ON_ONCE(is_migration_disabled(p));
 
 	trace_sched_migrate_task(p, new_cpu);
+	q1_migrate(p, new_cpu);
 
 	if (task_cpu(p) != new_cpu) {
 		if (p->sched_class->migrate_task_rq)
@@ -3818,6 +3834,7 @@ ttwu_do_activate(struct rq *rq, struct task_struct *p, int wake_flags,
 		en_flags |= ENQUEUE_MIGRATED;
 	else if (p->in_iowait) {
 		delayacct_blkio_end(p);
+		q1_iowait_end(task_cpu(p));
 		atomic_dec(&task_rq(p)->nr_iowait);
 	}
 
@@ -4394,6 +4411,7 @@ int try_to_wake_up(struct task_struct *p, unsigned int state, int wake_flags)
 		if (task_cpu(p) != cpu) {
 			if (p->in_iowait) {
 				delayacct_blkio_end(p);
+				q1_iowait_end(task_cpu(p));
 				atomic_dec(&task_rq(p)->nr_iowait);
 			}
 
@@ -4567,6 +4585,9 @@ static void __sched_fork(u64 clone_flags, struct task_struct *p)
 	p->se.on_rq			= 0;
 	p->se.exec_start		= 0;
 	p->se.sum_exec_runtime		= 0;
+#ifdef CONFIG_CPU_FREQ_GOV_MONTEREY
+	memset(&p->q1, 0, sizeof(p->q1));
+#endif
 	p->se.prev_sum_exec_runtime	= 0;
 	p->se.nr_migrations		= 0;
 	p->se.vruntime			= 0;
@@ -5776,6 +5797,7 @@ void sched_tick(void)
 
 	rq_lock(rq, &rf);
 	donor = rq->donor;
+	q1_switch(current);
 
 	psi_account_irqtime(rq, donor, NULL);
 
@@ -7229,6 +7251,7 @@ keep_resched:
 					     prev->se.sched_delayed);
 
 		trace_sched_switch(preempt, prev, next, prev_state);
+		q1_switch(next);
 
 		/* Also unlocks the rq: */
 		rq = context_switch(rq, prev, next, &rf);

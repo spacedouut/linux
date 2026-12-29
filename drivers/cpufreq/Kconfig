@@ -185,6 +185,14 @@ config CPU_FREQ_GOV_CONSERVATIVE
 
 	  If in doubt, say N.
 
+config CPU_FREQ_GOV_MONTEREY
+	bool "Quest 1 SteamOS interactive frequency profile"
+	depends on ARM64 && ARCH_QCOM && NO_HZ_COMMON
+	help
+	  Use the two fixed SteamOS load curves on Monterey PVT B.
+	  Account scheduler execution and I/O wait in 20 ms windows,
+	  moving task demand across clusters on migration.
+
 config CPU_FREQ_GOV_SCHEDUTIL
 	bool "'schedutil' cpufreq policy governor"
 	depends on SMP

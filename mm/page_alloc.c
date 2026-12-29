@@ -272,6 +272,9 @@ int min_free_kbytes = 1024;
 int user_min_free_kbytes = -1;
 static int watermark_boost_factor __read_mostly = 15000;
 static int watermark_scale_factor = 10;
+#ifdef CONFIG_MONTEREY_MM_COMPAT
+static int extra_free_kbytes;
+#endif
 int defrag_mode;
 
 /* movable_zone is the "real" zone pages in ZONE_MOVABLE are taken from */
@@ -3608,7 +3611,11 @@ bool __zone_watermark_ok(struct zone *z, unsigned int order, unsigned long mark,
 			 * or (GFP_KERNEL & ~__GFP_DIRECT_RECLAIM) do not get
 			 * access to the min reserve.
 			 */
-			if (alloc_flags & ALLOC_NON_BLOCK)
+			if (alloc_flags & (ALLOC_NON_BLOCK
+#ifdef CONFIG_MONTEREY_MM_COMPAT
+					   | ALLOC_RT_RESERVE
+#endif
+					   ))
 				min -= min / 4;
 		}
 
@@ -4515,7 +4522,18 @@ gfp_to_alloc_flags(gfp_t gfp_mask, unsigned int order)
 		if (alloc_flags & ALLOC_MIN_RESERVE)
 			alloc_flags &= ~ALLOC_CPUSET;
 	} else if (unlikely(rt_or_dl_task(current)) && in_task())
+		alloc_flags |= ALLOC_MIN_RESERVE
+#ifdef CONFIG_MONTEREY_MM_COMPAT
+			| ALLOC_RT_RESERVE
+#endif
+			;
+
+#ifdef CONFIG_MONTEREY_MM_COMPAT
+	else if (in_task() && current->mm &&
+		 rwsem_is_contended(&current->mm->mmap_lock))
+		/* Limit reclaim stalls while another thread waits for mmap_lock. */
 		alloc_flags |= ALLOC_MIN_RESERVE;
+#endif
 
 	alloc_flags = gfp_to_alloc_flags_cma(gfp_mask, alloc_flags);
 
@@ -6451,11 +6469,18 @@ static void __setup_per_zone_wmarks(void)
 {
 	unsigned long pages_min = min_free_kbytes >> (PAGE_SHIFT - 10);
 	unsigned long lowmem_pages = 0;
+#ifdef CONFIG_MONTEREY_MM_COMPAT
+	unsigned long managed_pages = 0;
+	unsigned long pages_extra = READ_ONCE(extra_free_kbytes) >> (PAGE_SHIFT - 10);
+#endif
 	struct zone *zone;
 	unsigned long flags;
 
 	/* Calculate total number of !ZONE_HIGHMEM and !ZONE_MOVABLE pages */
 	for_each_zone(zone) {
+#ifdef CONFIG_MONTEREY_MM_COMPAT
+		managed_pages += zone_managed_pages(zone);
+#endif
 		if (!is_highmem(zone) && zone_idx(zone) != ZONE_MOVABLE)
 			lowmem_pages += zone_managed_pages(zone);
 	}
@@ -6502,6 +6527,20 @@ static void __setup_per_zone_wmarks(void)
 		zone->_watermark[WMARK_LOW]  = min_wmark_pages(zone) + tmp;
 		zone->_watermark[WMARK_HIGH] = low_wmark_pages(zone) + tmp;
 		zone->_watermark[WMARK_PROMO] = high_wmark_pages(zone) + tmp;
+
+#ifdef CONFIG_MONTEREY_MM_COMPAT
+		/* Add the same share to LOW and above, leaving MIN alone. */
+		if (managed_pages && pages_extra) {
+			unsigned long extra;
+
+			extra = mul_u64_u64_div_u64(pages_extra,
+					zone_managed_pages(zone), managed_pages);
+			extra = min(extra, ULONG_MAX - zone->_watermark[WMARK_PROMO]);
+			zone->_watermark[WMARK_LOW] += extra;
+			zone->_watermark[WMARK_HIGH] += extra;
+			zone->_watermark[WMARK_PROMO] += extra;
+		}
+#endif
 		trace_mm_setup_per_zone_wmarks(zone);
 
 		spin_unlock_irqrestore(&zone->lock, flags);
@@ -6613,6 +6652,19 @@ static int min_free_kbytes_sysctl_handler(const struct ctl_table *table, int wri
 	}
 	return 0;
 }
+
+#ifdef CONFIG_MONTEREY_MM_COMPAT
+static int extra_free_kbytes_sysctl_handler(const struct ctl_table *table, int write,
+		void *buffer, size_t *length, loff_t *ppos)
+{
+	int rc = proc_dointvec_minmax(table, write, buffer, length, ppos);
+
+	if (!rc && write)
+		setup_per_zone_wmarks();
+	return rc;
+}
+
+#endif
 
 static int watermark_scale_factor_sysctl_handler(const struct ctl_table *table, int write,
 		void *buffer, size_t *length, loff_t *ppos)
@@ -6768,6 +6820,16 @@ static const struct ctl_table page_alloc_sysctl_table[] = {
 		.proc_handler	= min_free_kbytes_sysctl_handler,
 		.extra1		= SYSCTL_ZERO,
 	},
+#ifdef CONFIG_MONTEREY_MM_COMPAT
+	{
+		.procname	= "extra_free_kbytes",
+		.data		= &extra_free_kbytes,
+		.maxlen		= sizeof(extra_free_kbytes),
+		.mode		= 0644,
+		.proc_handler	= extra_free_kbytes_sysctl_handler,
+		.extra1		= SYSCTL_ZERO,
+	},
+#endif
 	{
 		.procname	= "watermark_boost_factor",
 		.data		= &watermark_boost_factor,
