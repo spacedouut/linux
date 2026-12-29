@@ -3,6 +3,7 @@
  */
 
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/pm_opp.h>
 #include "a5xx_gpu.h"
 
@@ -179,7 +180,9 @@ MODULE_PARM_DESC(a540_gpmu, "Enable A540 GPMU throttling with calibrated full-ra
 
 bool a540_gpmu_enabled(struct msm_gpu *gpu)
 {
-	return a540_gpmu && adreno_is_a540(to_adreno_gpu(gpu));
+	return adreno_is_a540(to_adreno_gpu(gpu)) &&
+	       (a540_gpmu || of_property_match_string(gpu->pdev->dev.of_node,
+						      "nvmem-cell-names", "gfx-voltage") >= 0);
 }
 
 /* Firmware level zero is the fastest. The parking clock has no level. */

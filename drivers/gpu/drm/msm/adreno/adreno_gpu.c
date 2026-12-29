@@ -1192,7 +1192,16 @@ static int adreno_get_pwrlevels(struct device *dev,
 	gpu->fast_rate = 0;
 
 	/* devm_pm_opp_of_add_table may error out but will still create an OPP table */
-	ret = devm_pm_opp_of_add_table(dev);
+	if (adreno_is_a540(adreno_gpu) &&
+	    of_property_match_string(dev->of_node, "nvmem-cell-names", "gfx-voltage") >= 0) {
+		if (!adreno_gpu->gfx_mem_acc)
+			return -EINVAL;
+		ret = a540_cpr_add_opps(dev);
+		if (ret)
+			return dev_err_probe(dev, ret, "cannot calibrate A540 OPPs\n");
+	} else {
+		ret = devm_pm_opp_of_add_table(dev);
+	}
 	if (ret == -ENODEV) {
 		/* Special cases for ancient hw with ancient DT bindings */
 		if (adreno_is_a2xx(adreno_gpu)) {

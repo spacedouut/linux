@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Keep CPU and GPU ceilings conservative until the Quest cooling path works. */
+/* Coordinate the Quest CPU and GPU cooling votes with fan feedback. */
 #define pr_fmt(fmt) "monterey-cooling: " fmt
 
 #include <linux/cpufreq.h>
-#include <linux/moduleparam.h>
+#include <linux/fs.h>
+#include <linux/miscdevice.h>
+#include <linux/uaccess.h>
 #include <linux/monterey-cooling.h>
 #include <linux/pm_opp.h>
 #include <linux/pm_qos.h>
@@ -12,97 +14,175 @@
 
 #include "thermal_core.h"
 
-/* Keep initial OSM bring-up at row zero unless this boot opts into scaling. */
-static unsigned int monterey_max_khz __ro_after_init = 300000;
-static unsigned int cpu4_max_khz __ro_after_init;
-
-/*
- * Keep a single boot argument. An older kernel rejects a pair as an
- * invalid uint and stays at row zero. Never install half a pair.
- */
-static int set_ceiling(const char *val, const struct kernel_param *kp)
-{
-	char buf[sizeof("1478400,1574400")], *second = buf, *first;
-	unsigned int cpu0, cpu4;
-
-	monterey_max_khz = 300000;
-	cpu4_max_khz = 0;
-	if (!strchr(val, ','))
-		return param_set_uint(val, kp);
-
-	if (strscpy(buf, val) < 0)
-		return -EINVAL;
-	first = strsep(&second, ",");
-	if (kstrtouint(first, 10, &cpu0) || kstrtouint(second, 10, &cpu4) ||
-	    cpu0 <= 300000 || cpu0 > 1478400 || cpu4 <= 300000 || cpu4 > 1574400)
-		return -EINVAL;
-
-	monterey_max_khz = cpu0;
-	cpu4_max_khz = cpu4;
-	return 0;
-}
-
-static int get_ceiling(char *buf, const struct kernel_param *kp)
-{
-	if (!cpu4_max_khz)
-		return param_get_uint(buf, kp);
-
-	return scnprintf(buf, PAGE_SIZE, "%u,%u\n", monterey_max_khz, cpu4_max_khz);
-}
-
-static const struct kernel_param_ops ceiling_ops = {
-	.set = set_ceiling,
-	.get = get_ceiling,
-};
-module_param_cb(monterey_max_khz, &ceiling_ops, &monterey_max_khz, 0444);
-MODULE_PARM_DESC(monterey_max_khz, "Quest CPU test ceiling in kHz, common or CPU0,CPU4");
+/* Keep the lowest votes until all cooling providers have bound. */
+static bool auto_scale __ro_after_init;
 
 /* The two policies share neither their clock nor their cap request. */
 static DEFINE_MUTEX(limits_lock);
 static struct freq_qos_request limits[2];
+/* Changes invalidate zone and fan evidence collected for earlier requests. */
+static u64 limits_generation;
 
 #ifdef CONFIG_DRM_MSM_A540_KGSL
-/* A separate device vote keeps native devfreq and KGSL below the test cap. */
-static unsigned int monterey_gpu_max_mhz __ro_after_init = 257;
-module_param(monterey_gpu_max_mhz, uint, 0444);
-MODULE_PARM_DESC(monterey_gpu_max_mhz, "Quest GPU test ceiling in MHz (default 257)");
-
 #define GPU_MIN_KHZ DIV_ROUND_UP(257000024, HZ_PER_KHZ)
 static struct dev_pm_qos_request gpu_limit;
 static unsigned int gpu_max_khz;
 
-bool monterey_gpu_test(void)
+/* Protected by limits_lock. These requests never replace cooling votes. */
+static struct cpufreq_policy *manager_policy[2];
+static struct device *manager_gpu;
+static struct file *manager_owner;
+static struct freq_qos_request manager_cpu[2];
+static struct dev_pm_qos_request manager_min, manager_max;
+static s32 manager_previous[4];
+
+void monterey_manager_bind(struct device *dev)
 {
-	return monterey_gpu_max_mhz > 257 && monterey_max_khz == 300000;
+	guard(mutex)(&limits_lock);
+	if (WARN_ON_ONCE(manager_gpu && manager_gpu != dev))
+		return;
+	manager_gpu = dev;
 }
+
+static void manager_detach(void)
+{
+	int i;
+
+	manager_owner = NULL;
+	for (i = 0; i < 2; i++)
+		if (freq_qos_request_active(&manager_cpu[i]))
+			freq_qos_remove_request(&manager_cpu[i]);
+	if (dev_pm_qos_request_active(&manager_min))
+		dev_pm_qos_remove_request(&manager_min);
+	if (dev_pm_qos_request_active(&manager_max))
+		dev_pm_qos_remove_request(&manager_max);
+}
+
+static int manager_open(struct inode *inode, struct file *file)
+{
+	int i, ret;
+
+	guard(mutex)(&limits_lock);
+	if (manager_owner)
+		return -EBUSY;
+	if (!manager_gpu || !manager_policy[0] || !manager_policy[1])
+		return -ENODEV;
+
+	manager_previous[0] = PM_QOS_MIN_FREQUENCY_DEFAULT_VALUE;
+	manager_previous[1] = PM_QOS_MAX_FREQUENCY_DEFAULT_VALUE;
+	ret = dev_pm_qos_add_request(manager_gpu, &manager_min,
+				     DEV_PM_QOS_MIN_FREQUENCY, manager_previous[0]);
+	if (ret < 0)
+		return ret;
+	ret = dev_pm_qos_add_request(manager_gpu, &manager_max,
+				     DEV_PM_QOS_MAX_FREQUENCY, manager_previous[1]);
+	if (ret < 0)
+		goto fail;
+	for (i = 0; i < 2; i++) {
+		manager_previous[i + 2] = FREQ_QOS_MAX_DEFAULT_VALUE;
+		ret = freq_qos_add_request(&manager_policy[i]->constraints, &manager_cpu[i],
+					   FREQ_QOS_MAX, manager_previous[i + 2]);
+		if (ret < 0)
+			goto fail;
+	}
+	manager_owner = file;
+	return 0;
+fail:
+	manager_detach();
+	return ret;
+}
+
+static int manager_release(struct inode *inode, struct file *file)
+{
+	guard(mutex)(&limits_lock);
+	if (manager_owner == file)
+		manager_detach();
+	return 0;
+}
+
+static int manager_vote(int index, s32 value)
+{
+	if (index >= 2)
+		return freq_qos_update_request(&manager_cpu[index - 2], value);
+	return dev_pm_qos_update_request(index ? &manager_max : &manager_min, value);
+}
+
+/* One native-endian u32 tuple per write. GPU min/max Hz, CPU0/4 max kHz. */
+static ssize_t manager_write(struct file *file, const char __user *buf,
+			     size_t len, loff_t *off)
+{
+	u32 raw[4];
+	s32 next[4];
+	int order[] = { 0, 1, 2, 3 };
+	int i, ret;
+
+	if (len != sizeof(raw))
+		return -EINVAL;
+	if (copy_from_user(raw, buf, sizeof(raw)))
+		return -EFAULT;
+	if (!raw[0] || raw[0] > raw[1] || !raw[2] || !raw[3] ||
+	    raw[2] > S32_MAX || raw[3] > S32_MAX)
+		return -EINVAL;
+	next[0] = raw[0] / HZ_PER_KHZ;
+	next[1] = DIV_ROUND_UP_ULL(raw[1], HZ_PER_KHZ);
+	next[2] = raw[2];
+	next[3] = raw[3];
+
+	guard(mutex)(&limits_lock);
+	if (manager_owner != file)
+		return -ENODEV;
+	if (next[0] > manager_previous[1])
+		swap(order[0], order[1]);
+	for (i = 0; i < ARRAY_SIZE(order); i++) {
+		ret = manager_vote(order[i], next[order[i]]);
+		if (ret < 0)
+			goto undo;
+	}
+	memcpy(manager_previous, next, sizeof(next));
+	return sizeof(raw);
+undo:
+	while (i--) {
+		if (manager_vote(order[i], manager_previous[order[i]]) < 0) {
+			manager_detach();
+			return -EIO;
+		}
+	}
+	return ret;
+}
+
+static const struct file_operations manager_fops = {
+	.open = manager_open,
+	.release = manager_release,
+	.write = manager_write,
+};
+
+static struct miscdevice manager_misc = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name = "monterey-limits",
+	.fops = &manager_fops,
+	.mode = 0600,
+};
 
 int monterey_gpu_bind(struct device *dev)
 {
-	u32 id[2];
-	unsigned long rate;
+	unsigned long rate = ULONG_MAX;
 	struct dev_pm_opp *opp;
 	int ret;
 
-	if (monterey_max_khz != 300000 ||
-	    monterey_gpu_max_mhz < 257 || monterey_gpu_max_mhz > 710 ||
-	    of_property_read_variable_u32_array(of_root, "qcom,board-id", id, 2, 2) != 2 ||
-	    id[0] != 8 || id[1] != 0x0c)
+	if (!auto_scale)
 		return -EINVAL;
 
-	if (dev_pm_opp_get_opp_count(dev) != 7)
-		return -EINVAL;
 	opp = dev_pm_opp_find_freq_exact(dev, 257000024, true);
 	if (IS_ERR(opp))
 		return PTR_ERR(opp);
 	dev_pm_opp_put(opp);
 
-	rate = monterey_gpu_max_mhz * HZ_PER_MHZ;
-	opp = dev_pm_opp_find_freq_ceil(dev, &rate);
+	opp = dev_pm_opp_find_freq_floor(dev, &rate);
 	if (IS_ERR(opp))
 		return PTR_ERR(opp);
 	dev_pm_opp_put(opp);
-	if (rate - monterey_gpu_max_mhz * HZ_PER_MHZ >= HZ_PER_KHZ)
-		return -EINVAL;
+	if (rate > 710000097)
+		return -ERANGE;
 
 	guard(mutex)(&limits_lock);
 	if (dev_pm_qos_request_active(&gpu_limit))
@@ -114,21 +194,31 @@ int monterey_gpu_bind(struct device *dev)
 		return ret;
 
 	gpu_max_khz = DIV_ROUND_UP(rate, HZ_PER_KHZ);
+	limits_generation++;
 	return 0;
 }
 
 void monterey_gpu_unbind(struct device *dev)
 {
 	guard(mutex)(&limits_lock);
-	if (gpu_limit.dev == dev)
+	if (manager_gpu == dev) {
+		manager_detach();
+		manager_gpu = NULL;
+	}
+	if (gpu_limit.dev == dev) {
 		dev_pm_qos_remove_request(&gpu_limit);
+		limits_generation++;
+	}
 }
 
-static void update_gpu_limit(bool allow)
+static bool update_gpu_limit(bool allow)
 {
 	if (dev_pm_qos_request_active(&gpu_limit) &&
-	    dev_pm_qos_update_request(&gpu_limit, allow ? gpu_max_khz : GPU_MIN_KHZ) < 0)
+	    dev_pm_qos_update_request(&gpu_limit, allow ? gpu_max_khz : GPU_MIN_KHZ) < 0) {
 		pr_err_ratelimited("cannot update GPU limit\n");
+		return false;
+	}
+	return true;
 }
 
 void monterey_gpu_suspend(struct device *dev)
@@ -152,13 +242,24 @@ static int monterey_policy(struct notifier_block *nb, unsigned long event, void 
 
 	req = &limits[first / 4];
 	guard(mutex)(&limits_lock);
+#ifdef CONFIG_DRM_MSM_A540_KGSL
+	if (event == CPUFREQ_CREATE_POLICY)
+		manager_policy[first / 4] = policy;
+	else if (event == CPUFREQ_REMOVE_POLICY && manager_policy[first / 4] == policy) {
+		manager_detach();
+		manager_policy[first / 4] = NULL;
+	}
+#endif
 	if (event == CPUFREQ_CREATE_POLICY) {
 		ret = freq_qos_add_request(&policy->constraints, req, FREQ_QOS_MAX,
 					   policy->cpuinfo.min_freq);
 		if (ret < 0)
 			pr_err("cannot limit CPU%u: %d\n", first, ret);
+		else
+			limits_generation++;
 	} else if (event == CPUFREQ_REMOVE_POLICY && freq_qos_request_active(req)) {
 		freq_qos_remove_request(req);
+		limits_generation++;
 	}
 
 	return NOTIFY_OK;
@@ -177,18 +278,12 @@ static const char * const zones[] = {
 /* Only cooling_work changes the per-zone hysteresis latches. */
 static unsigned long tripped;
 
-/* Use the stricter limits at boot clocks and with paired CPU ceilings. */
-static bool use_bench_limits(void)
-{
-	return monterey_max_khz == 300000 || cpu4_max_khz;
-}
-
 /* Both the zone and its bindings are stable under the list and zone locks. */
 static int check_zone(struct thermal_zone_device *tz, void *data)
 {
 	struct monterey_sample *sample = data;
 	struct thermal_trip_desc *td;
-	bool active = false, passive = false, critical = false, battery;
+	bool active = false, passive = false, critical = false, battery, gpu;
 	int temp, high, low, span;
 	unsigned int i;
 
@@ -208,6 +303,7 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 		return -ENODATA;
 
 	battery = i == ARRAY_SIZE(zones) - 1;
+	gpu = i == 8 || i == 9;
 	high = battery ? 48000 : 85000;
 	low = battery ? 46000 : 84000;
 	for_each_trip_desc(tz, td) {
@@ -222,7 +318,8 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 			const char *type = instance->cdev->type;
 
 			if (trip->type == THERMAL_TRIP_PASSIVE && trip->temperature > 0 &&
-			    trip->temperature <= 75000 && !strncmp(type, "cpufreq-", 8))
+			    trip->temperature <= (gpu ? 70000 : 75000) &&
+			    !strncmp(type, gpu ? "devfreq-" : "cpufreq-", 8))
 				passive = true;
 			if (trip->type == THERMAL_TRIP_ACTIVE && !strcmp(type, "pwm-fan") &&
 			    trip->temperature > 0 && trip->temperature <= high) {
@@ -232,7 +329,8 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 			}
 		}
 	}
-	if (!active || (i < 8 && (!passive || !critical)))
+	if (!active || (i < 8 && (!passive || !critical)) ||
+	    (gpu && auto_scale && !passive))
 		return -ENODEV;
 	/* Linux reports both TSENS and battery in millidegrees Celsius. */
 	span = battery ? 12000 : 30000;
@@ -249,12 +347,6 @@ static int check_zone(struct thermal_zone_device *tz, void *data)
 	}
 	if (temp > low)
 		sample->cool = false;
-
-	/* Paired ceilings and GPU trials retain the early full-speed guard. */
-	if (sample->bench && temp <= 0)
-		return -ERANGE;
-	if ((cpu4_max_khz || monterey_gpu_test()) && temp >= high - span)
-		return -ERANGE;
 
 	return 0;
 }
@@ -284,10 +376,11 @@ void monterey_poll_now(void)
 static void check_cooling(struct work_struct *work)
 {
 	static bool capped;
+	static u64 previous_generation;
+	u64 generation;
 	struct monterey_sample sample = {
 		.cool = true,
 		.fraction = -1,
-		.bench = use_bench_limits(),
 		.capped = capped,
 	};
 	static const unsigned int max_khz[] = { 1900800, 2208000 };
@@ -296,32 +389,41 @@ static void check_cooling(struct work_struct *work)
 	int ret;
 	unsigned int i;
 
+	scoped_guard(mutex, &limits_lock)
+		generation = limits_generation;
+
 	ret = for_each_thermal_zone(check_zone, &sample);
 	sample.safe = !ret && sample.seen == GENMASK(ARRAY_SIZE(zones) - 1, 0);
 	if (!sample.safe)
 		pr_warn_ratelimited("zone check failed: seen=%#lx err=%d\n", sample.seen, ret);
 	sample.tripped = tripped;
-	if (monterey_max_khz < 300000)
-		sample.safe = false;
+	sample.safe &= auto_scale;
 	scoped_guard(mutex, &limits_lock) {
+		sample.safe &= generation == limits_generation &&
+			       generation == previous_generation;
 		for (i = 0; i < ARRAY_SIZE(limits); i++)
 			sample.safe &= freq_qos_request_active(&limits[i]);
+#ifdef CONFIG_DRM_MSM_A540_KGSL
+		sample.safe &= dev_pm_qos_request_active(&gpu_limit);
+#endif
 	}
 	allow = !for_each_thermal_cooling_device(check_fan, &sample) && sample.ready;
 
 	guard(mutex)(&limits_lock);
+	/* A late rebind must also reset the fan on the next pass. */
+	allow &= generation == limits_generation;
+	previous_generation = generation;
 	for (i = 0; i < ARRAY_SIZE(limits); i++)
 		allow &= freq_qos_request_active(&limits[i]);
+	/* Require a stable pass with no release and successful cap votes. */
+	capped = !allow && sample.safe && generation == limits_generation;
 #ifdef CONFIG_DRM_MSM_A540_KGSL
-	update_gpu_limit(allow && sample.safe && sample.cool);
+	capped &= update_gpu_limit(allow && sample.safe && sample.cool);
 #endif
-	allow &= monterey_max_khz > 300000;
 	/* A standby stop must wait for both CPU votes to reach row zero. */
-	capped = !allow && sample.safe;
 
 	for (i = 0; i < ARRAY_SIZE(limits); i++) {
-		unsigned int requested = i && cpu4_max_khz ? cpu4_max_khz : monterey_max_khz;
-		unsigned int cap = allow ? min(max_khz[i], requested) : 300000;
+		unsigned int cap = allow ? max_khz[i] : 300000;
 
 		if (freq_qos_request_active(&limits[i]) &&
 		    freq_qos_update_request(&limits[i], cap) < 0) {
@@ -334,7 +436,9 @@ static void check_cooling(struct work_struct *work)
 		running = allow;
 		pr_info("CPU scaling %s\n", allow ? "enabled" : "limited to 300 MHz");
 	}
-	queue_delayed_work(system_freezable_wq, &cooling_work, HZ);
+	/* Recheck a lost stop authorization once without waiting a second. */
+	queue_delayed_work(system_freezable_wq, &cooling_work,
+			   sample.capped && !capped && !allow ? 0 : HZ);
 }
 
 static int __init monterey_cooling_init(void)
@@ -350,16 +454,12 @@ static int __init monterey_cooling_init(void)
 	if (!of_device_is_available(osm))
 		return 0;
 
-	if (cpu4_max_khz &&
-	    (!of_machine_is_compatible("oculus,monterey-pvt-b-sdc") ||
-	     of_property_read_variable_u32_array(of_root, "qcom,board-id", id, 2, 2) != 2 ||
-	     id[0] != 8 || id[1] != 0x0c)) {
-		pr_warn("paired ceilings require PVT B SDC, keeping row zero\n");
-		monterey_max_khz = 300000;
-		cpu4_max_khz = 0;
-	}
-	pr_info("requested ceilings %u/%u kHz\n", monterey_max_khz,
-		cpu4_max_khz ?: monterey_max_khz);
+	/* The PVT B cooling map includes both passive GPU zones. */
+	auto_scale = of_machine_is_compatible("oculus,monterey-pvt-b-sdc") &&
+		     of_property_read_variable_u32_array(of_root, "qcom,board-id", id, 2, 2) == 2 &&
+		     id[0] == 8 && id[1] == 0x0c;
+	if (!auto_scale)
+		pr_warn("no qualified cooling map, keeping minimum votes\n");
 
 	/* Register before the OSM and before the fan can probe. */
 	ret = cpufreq_register_notifier(&monterey_nb, CPUFREQ_POLICY_NOTIFIER);
@@ -371,3 +471,14 @@ static int __init monterey_cooling_init(void)
 	return 0;
 }
 core_initcall(monterey_cooling_init);
+
+#ifdef CONFIG_DRM_MSM_A540_KGSL
+static int __init monterey_manager_init(void)
+{
+	if (!monitor_active || !auto_scale || !IS_ENABLED(CONFIG_MONTEREY_MM_COMPAT))
+		return 0;
+
+	return misc_register(&manager_misc);
+}
+late_initcall(monterey_manager_init);
+#endif

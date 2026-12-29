@@ -680,6 +680,7 @@ int adreno_fault_handler(struct msm_gpu *gpu, unsigned long iova, int flags,
 
 void adreno_check_and_reenable_stall(struct adreno_gpu *gpu);
 
+int a540_cpr_add_opps(struct device *dev);
 int adreno_read_speedbin(struct device *dev, u32 *speedbin);
 
 /*

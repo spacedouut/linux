@@ -5,12 +5,12 @@
 #include <linux/of.h>
 
 #if IS_ENABLED(CONFIG_MONTEREY_THERMAL) && IS_ENABLED(CONFIG_DRM_MSM_A540_KGSL)
-bool monterey_gpu_test(void);
+void monterey_manager_bind(struct device *dev);
 int monterey_gpu_bind(struct device *dev);
 void monterey_gpu_unbind(struct device *dev);
 void monterey_gpu_suspend(struct device *dev);
 #else
-static inline bool monterey_gpu_test(void) { return false; }
+static inline void monterey_manager_bind(struct device *dev) {}
 static inline int monterey_gpu_bind(struct device *dev) { return -ENODEV; }
 static inline void monterey_gpu_unbind(struct device *dev) {}
 static inline void monterey_gpu_suspend(struct device *dev) {}
@@ -31,7 +31,6 @@ struct monterey_sample {
 	bool cool;
 	bool safe;
 	bool ready;
-	bool bench;
 	bool capped;
 	bool tripped;
 };
@@ -41,6 +40,19 @@ void monterey_poll_now(void);
 #else
 static inline void monterey_poll_now(void) {}
 #endif
+
+/* A pinned, independently powered supervisor must enforce the thermal
+ * ceiling and emergency shutdown through sleep and failed wake. Verify
+ * current temperatures and clock caps synchronously without reentry.
+ * Serialize registration with removal and PM. Unbind before release.
+ */
+struct monterey_sleep_guard {
+	int (*verify)(void *data);
+	void *data;
+};
+
+int monterey_fan_guard(struct thermal_cooling_device *cdev,
+		       const struct monterey_sleep_guard *owner, bool bind);
 
 int monterey_fan_update(struct thermal_cooling_device *cdev,
 			const struct monterey_sample *sample);

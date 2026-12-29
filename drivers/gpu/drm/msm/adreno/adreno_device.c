@@ -266,6 +266,8 @@ static int adreno_bind(struct device *dev, struct device *master, void *data)
 			return dev_err_probe(dev, ret, "A540 cooling unavailable\n");
 		}
 	}
+	if (adreno_is_a540(to_adreno_gpu(gpu)) && monterey_cooling_enabled())
+		monterey_manager_bind(dev);
 
 	return 0;
 }
