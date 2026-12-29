@@ -8,6 +8,6 @@
 };
 
 &venus {
-	firmware-name = "qcom/monterey/venus.mdt";
+	firmware-name = "venus.mdt";
 	status = "okay";
 };

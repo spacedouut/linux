@@ -16,6 +16,11 @@
 	model = "Oculus Quest PVT B (Samsung, SteamOS)";
 };
 
+/* holo-android-blobs exposes the modem partition under /run/fw. */
+&remoteproc_mss {
+	firmware-name = "mba.mbn", "modem.mdt";
+};
+
 &qfprom {
 	gfx_rev: gfx-revision@13e {
 		reg = <0x13e 1>;
@@ -59,7 +64,7 @@
 
 	zap-shader {
 		memory-region = <&{/reserved-memory/memory@8ca00000}>;
-		firmware-name = "qcom/monterey/a540_zap.mdt";
+		firmware-name = "a540_zap.mdt";
 	};
 };
 
