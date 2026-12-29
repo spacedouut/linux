@@ -25,12 +25,15 @@ static int devfreq_simple_ondemand_func(struct devfreq *df,
 {
 	int err;
 	struct devfreq_dev_status *stat;
-	unsigned long long a, b, new_freq;
+	unsigned long long b, new_freq;
 	unsigned int dfso_upthreshold = DFSO_UPTHRESHOLD;
 	unsigned int dfso_downdifferential = DFSO_DOWNDIFFERENTIAL;
 	struct devfreq_simple_ondemand_data *data = df->data;
 	struct simple_ondemand_data *governor_data = df->governor_data;
 	unsigned long long busy, fact;
+
+	if (!governor_data)
+		return -EINVAL;
 
 	err = devfreq_update_stats(df);
 	if (err)
@@ -114,15 +117,22 @@ static int simpleondemand_init(struct devfreq *devfreq)
 	if (!data)
 		return -ENOMEM;
 
+	mutex_lock(&devfreq->lock);
 	devfreq->governor_data = data;
+	mutex_unlock(&devfreq->lock);
 
 	return 0;
 }
 
 static void simpleondemand_exit(struct devfreq *devfreq)
 {
-	kfree(devfreq->governor_data);
+	struct simple_ondemand_data *data;
+
+	mutex_lock(&devfreq->lock);
+	data = devfreq->governor_data;
 	devfreq->governor_data = NULL;
+	mutex_unlock(&devfreq->lock);
+	kfree(data);
 }
 
 static int devfreq_simple_ondemand_handler(struct devfreq *devfreq,
@@ -133,12 +143,13 @@ static int devfreq_simple_ondemand_handler(struct devfreq *devfreq,
 	switch (event) {
 	case DEVFREQ_GOV_START:
 		ret = simpleondemand_init(devfreq);
-		devfreq_monitor_start(devfreq);
+		if (!ret)
+			devfreq_monitor_start(devfreq);
 		break;
 
 	case DEVFREQ_GOV_STOP:
-		simpleondemand_exit(devfreq);
 		devfreq_monitor_stop(devfreq);
+		simpleondemand_exit(devfreq);
 		break;
 
 	case DEVFREQ_GOV_UPDATE_INTERVAL:

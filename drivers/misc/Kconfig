@@ -310,6 +310,15 @@ config QCOM_FASTRPC
 	  applications DSP processor. Say M if you want to enable this
 	  module.
 
+config QCOM_FASTRPC_LEGACY_ADSP
+	bool "MSM8998 legacy secure ADSP listener"
+	depends on QCOM_FASTRPC=y && ARM64
+	help
+	  Provide the separate LP64 adsprpc-smd-secure interface for the
+	  root process domain on MSM8998. Only ordinary coherent DMA banks
+	  are supported. Leave disabled until the platform guarantees DMA
+	  retirement and context-bank lifetime across remote shutdown.
+
 config SGI_GRU
 	tristate "SGI GRU driver"
 	depends on X86_UV && SMP

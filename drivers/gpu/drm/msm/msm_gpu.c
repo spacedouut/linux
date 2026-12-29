@@ -16,6 +16,7 @@
 #include <linux/pm_qos.h>
 #include <linux/string_helpers.h>
 #include <linux/units.h>
+#include <linux/soc/qcom/msm8998-bw.h>
 #include <linux/devcoredump.h>
 #include <linux/sched/task.h>
 #include <uapi/linux/sched/types.h>
@@ -97,6 +98,11 @@ static int enable_clk(struct msm_gpu *gpu)
 			}
 		}
 
+		if (adreno_is_a540(to_adreno_gpu(gpu))) {
+			ret = msm8998_gpu_vote(rate, false);
+			if (ret)
+				return ret;
+		}
 		ret = dev_pm_opp_set_rate(dev, rate);
 		if (ret)
 			return ret;
@@ -128,6 +134,10 @@ static int disable_clk(struct msm_gpu *gpu)
 	if (gpu->rbbmtimer_clk)
 		clk_set_rate(gpu->rbbmtimer_clk, 0);
 
+	/* A failed release leaves a conservative vote for the next resume. */
+	if (adreno_is_a540(to_adreno_gpu(gpu)) && msm8998_gpu_vote(0, false))
+		dev_warn(&gpu->pdev->dev, "could not release GPU bandwidth\n");
+
 	/* Drop the OPP core's GFX supply vote after parking the clock. */
 	return drop_opp_supply(gpu);
 }
@@ -156,6 +166,8 @@ int msm_gpu_pm_resume(struct msm_gpu *gpu)
 
 	ret = enable_clk(gpu);
 	if (ret) {
+		if (adreno_is_a540(to_adreno_gpu(gpu)) && msm8998_gpu_vote(0, false))
+			dev_warn(&gpu->pdev->dev, "could not release startup bandwidth\n");
 		disable_pwrrail(gpu);
 		return ret;
 	}
@@ -559,8 +571,8 @@ static void hangcheck_ring_timer_reset(struct msm_gpu *gpu, struct msm_ringbuffe
 			  round_jiffies_up(jiffies + msecs_to_jiffies(priv->hangcheck_period)));
 }
 
-/* A failed A540 restart cannot satisfy pending KGSL timestamp waits. */
-static void a540_lose_queue(struct msm_gpu_submitqueue *q)
+/* Lost A540 work cannot satisfy pending KGSL timestamp waits. */
+static void a540_lose_queue(struct msm_gpu_submitqueue *q, bool hung)
 {
 	struct kgsl_fence *f, *tmp;
 	unsigned long flags;
@@ -569,6 +581,12 @@ static void a540_lose_queue(struct msm_gpu_submitqueue *q)
 		return;
 
 	spin_lock_irqsave(&q->fence_lock, flags);
+	if (q->kgsl_lost) {
+		spin_unlock_irqrestore(&q->fence_lock, flags);
+		return;
+	}
+	if (hung)
+		atomic64_inc(&q->gpu->kgsl_resets);
 	WRITE_ONCE(q->kgsl_lost, true);
 	WRITE_ONCE(q->faults, q->faults + 1);
 	list_for_each_entry_safe(f, tmp, &q->fences, node) {
@@ -579,6 +597,57 @@ static void a540_lose_queue(struct msm_gpu_submitqueue *q)
 	}
 	spin_unlock_irqrestore(&q->fence_lock, flags);
 	wake_up_interruptible(&q->waitqueue);
+}
+
+/*
+ * Synthetic retirement of a KGSL submit must fail its timestamp fences
+ * before the normal retirement path runs. Never skip a different job if
+ * the ring made progress during the crash dump.
+ */
+static bool a540_skip_hung_submit(struct msm_gem_submit *submit, u32 retired)
+{
+	struct dma_fence *fence = submit->hw_fence;
+	unsigned long flags;
+
+	if (!submit->queue->ctx->kgsl)
+		return true;
+	if (submit->seqno != retired + 1)
+		return false;
+
+	dma_fence_lock_irqsave(fence, flags);
+	if (dma_fence_is_signaled_locked(fence)) {
+		dma_fence_unlock_irqrestore(fence, flags);
+		return false;
+	}
+	dma_fence_set_error(fence, -EIO);
+	dma_fence_unlock_irqrestore(fence, flags);
+	a540_lose_queue(submit->queue, true);
+	return true;
+}
+
+/*
+ * A native submit can share the private A540 ring with KGSL. If it
+ * retired during capture, the next sequence belongs to another job.
+ */
+static bool msm_skip_hung_submit(struct msm_gpu *gpu,
+				 struct msm_gem_submit *submit, u32 retired)
+{
+	if (gpu->init_client_vm && submit->seqno != retired + 1)
+		return false;
+
+	return a540_skip_hung_submit(submit, retired);
+}
+
+/* Preserve completed results. The normal ring path still signals the fence. */
+static void a540_fail_pending_fence(struct msm_gem_submit *submit)
+{
+	struct dma_fence *fence = submit->hw_fence;
+	unsigned long flags;
+
+	dma_fence_lock_irqsave(fence, flags);
+	if (!dma_fence_is_signaled_locked(fence) && !fence->error)
+		dma_fence_set_error(fence, -EIO);
+	dma_fence_unlock_irqrestore(fence, flags);
 }
 
 static void recover_worker(struct kthread_work *work)
@@ -662,8 +731,9 @@ static void recover_worker(struct kthread_work *work)
 		goto out_unlock;
 	}
 
-	/* Increment the fault counts */
-	WRITE_ONCE(submit->queue->faults, submit->queue->faults + 1);
+	/* KGSL records the fault once, when the queue is lost. */
+	if (!submit->queue->ctx->kgsl)
+		WRITE_ONCE(submit->queue->faults, submit->queue->faults + 1);
 
 	task = get_pid_task(submit->pid, PIDTYPE_PID);
 	if (!task)
@@ -710,6 +780,19 @@ static void recover_worker(struct kthread_work *work)
 	kfree(cmd);
 	kfree(comm);
 
+	/* Do not manufacture progress while the old page tables can still
+	 * receive DMA. Real fence progress remains eligible for retirement.
+	 */
+	if (gpu->reset_before_retire && gpu->reset_before_retire(gpu)) {
+		DRM_DEV_ERROR(dev->dev, "A540 VBIF drain timed out, retaining submits\n");
+		pm_runtime_put(&gpu->pdev->dev);
+		goto out_unlock;
+	}
+
+	/* Publish before any synthetic ring progress can wake an event. */
+	if (IS_ENABLED(CONFIG_DRM_MSM_A540_KGSL) && !(atomic64_read(&gpu->kgsl_epoch) & 1))
+		atomic64_inc_return(&gpu->kgsl_epoch);
+
 	/*
 	 * Update all the rings with the latest and greatest fence.. this
 	 * needs to happen after msm_rd_dump_submit() to ensure that the
@@ -724,7 +807,7 @@ static void recover_worker(struct kthread_work *work)
 		 * For the current (faulting?) ring/submit advance the fence by
 		 * one more to clear the faulting submit
 		 */
-		if (ring == cur_ring)
+		if (ring == cur_ring && msm_skip_hung_submit(gpu, submit, fence))
 			ring->memptrs->fence = ++fence;
 
 		msm_update_fence(ring->fctx, fence);
@@ -732,7 +815,10 @@ static void recover_worker(struct kthread_work *work)
 
 	priv->disable_err_irq = false;
 
-	gpu->funcs->recover(gpu);
+	if (gpu->reset_before_retire)
+		adreno_recover(gpu);
+	else
+		gpu->funcs->recover(gpu);
 
 	/* retire completed submits, plus the one that hung: */
 	retire_submits(gpu);
@@ -745,8 +831,8 @@ static void recover_worker(struct kthread_work *work)
 
 			/* GPU lock excludes dispatch and this worker serializes retirement. */
 			list_for_each_entry(submit, &ring->submits, node) {
-				a540_lose_queue(submit->queue);
-				dma_fence_set_error(submit->hw_fence, -EIO);
+				a540_lose_queue(submit->queue, false);
+				a540_fail_pending_fence(submit);
 				seqno = submit->seqno;
 			}
 			ring->memptrs->fence = seqno;
@@ -765,19 +851,39 @@ static void recover_worker(struct kthread_work *work)
 		struct msm_ringbuffer *ring = i < gpu->nr_rings ? gpu->rb[i] : gpu->lpac_rb;
 		unsigned long flags;
 
+		/*
+		 * Lost queues replay only fence packets. Fail their jobs before
+		 * submitting any of those packets. Dispatch is excluded by the
+		 * GPU mutex and retirement runs on this same worker. Keep fence
+		 * callbacks outside submit_lock.
+		 */
+		if (gpu->init_client_vm) {
+			list_for_each_entry(submit, &ring->submits, node) {
+				/* A skipped IB must not publish a successful EOP. */
+				if (READ_ONCE(to_msm_vm(submit->vm)->unusable))
+					a540_lose_queue(submit->queue, false);
+				if (READ_ONCE(submit->queue->kgsl_lost))
+					a540_fail_pending_fence(submit);
+			}
+		}
+
 		spin_lock_irqsave(&ring->submit_lock, flags);
 		list_for_each_entry(submit, &ring->submits, node) {
 			/*
 			 * If the submit uses an unusable vm make sure
 			 * we don't actually run it
 			 */
-			if (to_msm_vm(submit->vm)->unusable)
+			if (to_msm_vm(submit->vm)->unusable ||
+			    READ_ONCE(submit->queue->kgsl_lost))
 				submit->nr_cmds = 0;
 			gpu->funcs->submit(gpu, submit);
 		}
 		spin_unlock_irqrestore(&ring->submit_lock, flags);
 	}
 
+	/* The failed-restart path bypasses this publication. */
+	if (IS_ENABLED(CONFIG_DRM_MSM_A540_KGSL) && gpu->init_client_vm)
+		atomic64_inc_return(&gpu->kgsl_epoch);
 	pm_runtime_put(&gpu->pdev->dev);
 
 out_unlock:
@@ -915,7 +1021,9 @@ static void retire_submit(struct msm_gpu *gpu, struct msm_ringbuffer *ring,
 	u64 elapsed, clock = 0, cycles;
 	unsigned long flags;
 
-	msm_submitqueue_retire_timestamp(submit->queue, submit->timestamp);
+	/* Recovery can advance a ring fence without executing the IB. */
+	if (!READ_ONCE(submit->queue->kgsl_lost))
+		msm_submitqueue_retire_timestamp(submit->queue, submit->timestamp);
 
 	stats = &ring->memptrs->stats[index];
 	/* Convert 19.2Mhz alwayson ticks to nanoseconds for elapsed time */
@@ -1023,7 +1131,9 @@ int msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 	WARN_ON(!mutex_is_locked(&gpu->lock));
 
 	if (gpu->init_client_vm || a540_gpmu_enabled(gpu)) {
-		int ret = READ_ONCE(submit->queue->kgsl_lost) ? -EIO :
+		bool broken = submit->queue->ctx->kgsl &&
+			      READ_ONCE(to_msm_vm(submit->vm)->unusable);
+		int ret = broken || READ_ONCE(submit->queue->kgsl_lost) ? -EIO :
 			  pm_runtime_resume_and_get(&gpu->pdev->dev);
 
 		if (ret >= 0) {
@@ -1033,7 +1143,7 @@ int msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 		}
 		if (ret < 0) {
 			/* No ring reference was taken. Drop the pinned BO references here. */
-			a540_lose_queue(submit->queue);
+			a540_lose_queue(submit->queue, false);
 			msm_submit_retire(submit);
 			return ret;
 		}
@@ -1309,6 +1419,10 @@ int msm_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 	}
 
 	gpu->nr_rings = nr_rings;
+	if (IS_ENABLED(CONFIG_DRM_MSM_A540_PRIVATE_VM) && nr_rings == 1 &&
+	    adreno_is_a540(to_adreno_gpu(gpu)) &&
+	    gpu->rb[0]->sched.num_rqs == DRM_SCHED_PRIORITY_COUNT)
+		gpu->rb[0]->service.enabled = true;
 
 	refcount_set(&gpu->sysprof_active, 1);
 
@@ -1338,6 +1452,10 @@ fail:
 
 	msm_gpu_put_memptrs(gpu);
 
+#ifdef CONFIG_DRM_MSM_A540_TZ
+	/* Release devfreq state on failures after msm_devfreq_init(). */
+	msm_devfreq_cleanup(gpu);
+#endif
 	platform_set_drvdata(pdev, NULL);
 	if (gpu->lpac_pdev)
 		platform_set_drvdata(gpu->lpac_pdev, NULL);

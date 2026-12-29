@@ -12,10 +12,35 @@
 #include <linux/devfreq_cooling.h>
 #include <linux/math64.h>
 #include <linux/units.h>
+#include <linux/soc/qcom/msm8998-bw.h>
 
 /*
  * Power Management:
  */
+
+/* Reuse the governor sample without an extra MMIO read or counter reset. */
+static void kgsl_record_busy(struct msm_gpu_devfreq *df, u64 delta, unsigned long rate)
+{
+	struct devfreq *devfreq = df->devfreq;
+	unsigned long i, best = 0, distance = ULONG_MAX;
+	u64 us;
+
+	if (IS_ERR_OR_NULL(devfreq) || !rate || !devfreq->max_state ||
+	    devfreq->max_state > ARRAY_SIZE(df->kgsl_busy) ||
+	    delta > U64_MAX / USEC_PER_SEC)
+		return;
+	for (i = 0; i < devfreq->max_state; i++) {
+		unsigned long hz = devfreq->freq_table[i];
+		unsigned long diff = hz > rate ? hz - rate : rate - hz;
+
+		if (diff < distance) {
+			best = i;
+			distance = diff;
+		}
+	}
+	us = div64_ul(delta * USEC_PER_SEC, rate);
+	df->kgsl_busy[best] += min_t(u64, us, U64_MAX - df->kgsl_busy[best]);
+}
 
 static int msm_devfreq_target(struct device *dev, unsigned long *freq,
 		u32 flags)
@@ -67,16 +92,27 @@ static int msm_devfreq_target(struct device *dev, unsigned long *freq,
 		mutex_lock(&df->lock);
 		gpu->funcs->gpu_set_freq(gpu, opp, df->suspended);
 		mutex_unlock(&df->lock);
-	} else if (kgsl || a540_gpmu_enabled(gpu)) {
+	} else if (kgsl || a540_gpmu_enabled(gpu) ||
+		   (IS_ENABLED(CONFIG_ARM_MSM8998_DEVFREQ) &&
+		    adreno_is_a540(to_adreno_gpu(gpu)))) {
 		guard(mutex)(&df->lock);
 
-		/* A QoS write can precede first open or arrive after collapse. */
-		if (df->suspended)
+		if (df->suspended) {
 			df->idle_freq = *freq;
-		else if (a540_gpmu_enabled(gpu))
-			ret = a540_gpmu_set_rate(gpu, *freq);
-		else
-			ret = dev_pm_opp_set_rate(dev, *freq);
+		} else {
+			/* Raise before the clock. Retain the guard if the clock or
+			 * GPMU fails and the actual rate is uncertain.
+			 */
+			ret = msm8998_gpu_vote(*freq, true);
+			if (!ret) {
+				if (a540_gpmu_enabled(gpu))
+					ret = a540_gpmu_set_rate(gpu, *freq);
+				else
+					ret = dev_pm_opp_set_rate(dev, *freq);
+			}
+			if (!ret)
+				ret = msm8998_gpu_vote(*freq, false);
+		}
 	} else {
 		ret = dev_pm_opp_set_rate(dev, *freq);
 	}
@@ -121,7 +157,9 @@ static int msm_devfreq_get_dev_status(struct device *dev,
 	df->time = time;
 
 	/* Back-to-back KGSL limit updates can sample in the same microsecond. */
-	if (df->suspended || (!status->total_time && IS_ENABLED(CONFIG_DRM_MSM_A540_KGSL) &&
+	if (df->suspended || (!status->total_time &&
+			      (IS_ENABLED(CONFIG_DRM_MSM_A540_KGSL) ||
+			       IS_ENABLED(CONFIG_ARM_MSM8998_DEVFREQ)) &&
 			      adreno_is_a540(to_adreno_gpu(gpu)))) {
 		mutex_unlock(&df->lock);
 		status->busy_time = 0;
@@ -130,16 +168,39 @@ static int msm_devfreq_get_dev_status(struct device *dev,
 
 	busy_cycles = gpu->funcs->gpu_busy(gpu, &sample_rate);
 	busy_time = busy_cycles - df->busy_cycles;
+	if (IS_ENABLED(CONFIG_DRM_MSM_A540_KGSL) && adreno_is_a540(to_adreno_gpu(gpu)) &&
+	    busy_cycles >= df->busy_cycles)
+		kgsl_record_busy(df, busy_time, sample_rate);
+	if (IS_ENABLED(CONFIG_ARM_MSM8998_DEVFREQ) && adreno_is_a540(to_adreno_gpu(gpu)) &&
+	    (!sample_rate || busy_cycles < df->busy_cycles)) {
+		df->busy_cycles = busy_cycles;
+		mutex_unlock(&df->lock);
+		status->busy_time = 0;
+		return 0;
+	}
 	df->busy_cycles = busy_cycles;
-
-	mutex_unlock(&df->lock);
 
 	busy_time *= USEC_PER_SEC;
 	busy_time = div64_ul(busy_time, sample_rate);
 	if (WARN_ON(busy_time > ~0LU))
 		busy_time = ~0LU;
 
+	/*
+	 * A540 counts busy cycles across idle clock changes. Converting
+	 * the whole interval at the final rate can exceed wall time and
+	 * permanently fault the TZ governor. Keep ABI overflows visible.
+	 */
+	if (IS_ENABLED(CONFIG_DRM_MSM_A540_TZ) && adreno_is_a540(to_adreno_gpu(gpu)) &&
+	    busy_time <= U32_MAX && busy_time > status->total_time) {
+		dev_info_once(dev, "A540 busy %llu us exceeds %lu us at %lu Hz\n",
+			      busy_time, status->total_time, sample_rate);
+		busy_time = status->total_time;
+	}
+
 	status->busy_time = busy_time;
+	if (IS_ENABLED(CONFIG_ARM_MSM8998_DEVFREQ) && adreno_is_a540(to_adreno_gpu(gpu)))
+		a540_bus_sample(gpu, sample_rate, status->total_time, busy_time);
+	mutex_unlock(&df->lock);
 
 	trace_msm_gpu_devfreq_status(div64_ul(busy_time * 100, status->total_time));
 
@@ -162,6 +223,45 @@ static struct devfreq_dev_profile msm_devfreq_profile = {
 	.get_dev_status = msm_devfreq_get_dev_status,
 	.get_cur_freq = msm_devfreq_get_cur_freq,
 };
+
+#ifdef CONFIG_DRM_MSM_A540_TZ
+/* Check the private profile identity before interpreting parent driver data. */
+struct msm_a540_tz_state *msm_a540_tz_get_state(struct devfreq *devfreq)
+{
+	struct msm_gpu *gpu;
+
+	lockdep_assert_held(&devfreq->lock);
+	if (devfreq->profile != &msm_devfreq_profile)
+		return NULL;
+	gpu = dev_to_gpu(devfreq->dev.parent);
+	if (!gpu || !gpu->devfreq.tz.freq_table)
+		return NULL;
+	return &gpu->devfreq.tz;
+}
+
+static void msm_a540_tz_init(struct msm_gpu *gpu)
+{
+	struct devfreq *devfreq = gpu->devfreq.devfreq;
+	struct msm_a540_tz_state *tz = &gpu->devfreq.tz;
+	unsigned long *table;
+
+	if (!adreno_is_a540(to_adreno_gpu(gpu)) || !devfreq->max_state ||
+	    !devfreq->freq_table)
+		return;
+
+	table = kmemdup_array(devfreq->freq_table, devfreq->max_state,
+			      sizeof(*table), GFP_KERNEL);
+	if (!table)
+		return;
+
+	mutex_lock(&devfreq->lock);
+	tz->max_state = devfreq->max_state;
+	tz->freq_table = table;
+	mutex_unlock(&devfreq->lock);
+}
+#else
+static void msm_a540_tz_init(struct msm_gpu *gpu) { }
+#endif
 
 static void msm_devfreq_boost_work(struct kthread_work *work);
 static void msm_devfreq_idle_work(struct kthread_work *work);
@@ -209,6 +309,8 @@ void msm_devfreq_init(struct msm_gpu *gpu)
 		return;
 	}
 
+	if (IS_ENABLED(CONFIG_DRM_MSM_A540_TZ) && adreno_is_a540(to_adreno_gpu(gpu)))
+		msm_devfreq_profile.polling_ms = 10;
 	msm_devfreq_profile.initial_freq = gpu->fast_rate;
 
 	/*
@@ -231,7 +333,19 @@ void msm_devfreq_init(struct msm_gpu *gpu)
 		return;
 	}
 
+	msm_a540_tz_init(gpu);
 	devfreq_suspend_device(df->devfreq);
+#ifdef CONFIG_DRM_MSM_A540_TZ
+	if (adreno_is_a540(to_adreno_gpu(gpu))) {
+		const char *name = df->devfreq->max_state == 1 ?
+			DEVFREQ_GOV_PERFORMANCE : "msm-adreno-tz";
+
+		ret = devfreq_governor_write(df->devfreq, name, strlen(name));
+		if (ret < 0)
+			dev_warn(&gpu->pdev->dev, "initial %s selection failed: %d\n",
+				 name, ret);
+	}
+#endif
 
 	gpu->cooling = of_devfreq_cooling_register(gpu->pdev->dev.of_node, df->devfreq);
 	if (IS_ERR(gpu->cooling)) {
@@ -266,6 +380,14 @@ void msm_devfreq_cleanup(struct msm_gpu *gpu)
 		return;
 
 	devfreq_cooling_unregister(gpu->cooling);
+#ifdef CONFIG_DRM_MSM_A540_TZ
+	/* STOP the governor and drain its monitor before releasing its state. */
+	devm_devfreq_remove_device(&gpu->pdev->dev, df->devfreq);
+	df->devfreq = NULL;
+	kfree(df->tz.freq_table);
+	df->tz.freq_table = NULL;
+	df->tz.max_state = 0;
+#endif
 	dev_pm_qos_remove_request(&df->boost_freq);
 }
 
@@ -368,8 +490,8 @@ void msm_devfreq_active(struct msm_gpu *gpu)
 	 * chance to run, in which case the df->idle_freq would have
 	 * still been zero.  In this case, no need to change freq.
 	 */
-	if (target_freq)
-		msm_devfreq_target(&gpu->pdev->dev, &target_freq, 0);
+	if (target_freq && msm_devfreq_target(&gpu->pdev->dev, &target_freq, 0))
+		dev_warn_ratelimited(&gpu->pdev->dev, "GPU wake rate restore failed\n");
 
 	mutex_unlock(&df->devfreq->lock);
 
@@ -401,8 +523,11 @@ static void msm_devfreq_idle_work(struct kthread_work *work)
 	idle_freq = get_freq(gpu);
 
 	/* QoS changes only update the saved target while the GPU is idle. */
-	if (priv->gpu_clamp_to_idle || a540_gpmu_enabled(gpu))
-		msm_devfreq_target(&gpu->pdev->dev, &target_freq, 0);
+	if ((priv->gpu_clamp_to_idle || a540_gpmu_enabled(gpu)) &&
+	    msm_devfreq_target(&gpu->pdev->dev, &target_freq, 0)) {
+		mutex_unlock(&df->devfreq->lock);
+		return;
+	}
 
 	df->idle_time = ktime_get();
 	df->idle_freq = idle_freq;

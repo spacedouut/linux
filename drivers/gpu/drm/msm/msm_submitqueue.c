@@ -79,6 +79,8 @@ void msm_submitqueue_destroy(struct kref *kref)
 	struct kgsl_fence *fence, *tmp;
 
 	list_for_each_entry_safe(fence, tmp, &queue->fences, node) {
+		if (queue->ctx->kgsl)
+			dma_fence_set_error(&fence->base, -ECANCELED);
 		dma_fence_signal(&fence->base);
 		dma_fence_put(&fence->base);
 	}
@@ -148,6 +150,8 @@ void msm_submitqueue_close(struct msm_context *ctx)
 
 	if (!ctx)
 		return;
+
+	a540_kgsl_drain(ctx);
 
 	/*
 	 * No lock needed in close and there won't
@@ -245,10 +249,18 @@ static int submitqueue_create(struct drm_device *drm, struct msm_context *ctx,
 		if (ctx->kgsl) {
 			unsigned int level;
 
-			/* Lower KGSL numbers win. Never use the kernel runqueue. */
-			level = prio * gpu->nr_rings * NR_SCHED_PRIORITIES / 16;
-			ring_nr = level / NR_SCHED_PRIORITIES;
-			sched_prio = DRM_SCHED_PRIORITY_HIGH + level % NR_SCHED_PRIORITIES;
+			/* Keep granted priority 0 above HIGH and MED on the private ring. */
+			if (gpu->nr_rings == 1) {
+				ring_nr = 0;
+				sched_prio = prio == 0 ? DRM_SCHED_PRIORITY_HIGH :
+					prio <= 4 ? DRM_SCHED_PRIORITY_NORMAL :
+					DRM_SCHED_PRIORITY_LOW;
+			} else {
+				/* Lower KGSL numbers win; keep the kernel runqueue private. */
+				level = prio * gpu->nr_rings * NR_SCHED_PRIORITIES / 16;
+				ring_nr = level / NR_SCHED_PRIORITIES;
+				sched_prio = DRM_SCHED_PRIORITY_HIGH + level % NR_SCHED_PRIORITIES;
+			}
 		} else {
 			ret = msm_gpu_convert_priority(gpu, prio, &ring_nr, &sched_prio);
 			if (ret)
@@ -356,9 +368,10 @@ static int submitqueue_create(struct drm_device *drm, struct msm_context *ctx,
 		return -ENOMEM;
 	}
 
-	if (ctx->kgsl)
+	if (ctx->kgsl) {
+		queue->kgsl_seen_resets = atomic64_read(&gpu->kgsl_resets);
 		a540_kgsl_reset(ctx, queue->id);
-	else
+	} else
 		a7xx_reset_memstore(gpu, queue->id);
 
 	if (id)

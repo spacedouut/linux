@@ -159,10 +159,29 @@ static void
 msm_gem_vm_free(struct drm_gpuvm *gpuvm)
 {
 	struct msm_gem_vm *vm = container_of(gpuvm, struct msm_gem_vm, base);
+	struct msm_gem_vma *held;
 
+	for (held = vm->kgsl_held; held; held = held->kgsl_next)
+		drm_mm_remove_node(&held->node);
 	drm_mm_takedown(&vm->mm);
 	if (vm->mmu)
 		vm->mmu->funcs->destroy(vm->mmu);
+
+	/* Only page-table destruction rules out surviving translations. */
+	while (vm->kgsl_held) {
+		struct drm_gem_object *obj;
+
+		held = vm->kgsl_held;
+		obj = held->base.gem.obj;
+
+		vm->kgsl_held = held->kgsl_next;
+		msm_gem_lock(obj);
+		msm_gem_unpin_locked(obj);
+		msm_gem_unlock(obj);
+		drm_gem_object_put(obj);
+		kfree(held);
+	}
+	drm_gpuvm_put(vm->a540_parent);
 	dma_fence_put(vm->last_fence);
 	put_pid(vm->pid);
 	kfree(vm->log);
@@ -242,7 +261,7 @@ vm_log(struct msm_gem_vm *vm, const char *op, uint64_t iova, uint64_t range, int
 	vm->log_idx = (vm->log_idx + 1) & ((1 << vm->log_shift) - 1);
 }
 
-static void
+static int
 vm_unmap_op(struct msm_gem_vm *vm, const struct msm_vm_unmap_op *op)
 {
 	const char *reason = op->reason;
@@ -252,7 +271,7 @@ vm_unmap_op(struct msm_gem_vm *vm, const struct msm_vm_unmap_op *op)
 
 	vm_log(vm, reason, op->iova, op->range, op->queue_id);
 
-	vm->mmu->funcs->unmap(vm->mmu, op->iova, op->range);
+	return vm->mmu->funcs->unmap(vm->mmu, op->iova, op->range);
 }
 
 static int
@@ -265,14 +284,15 @@ vm_map_op(struct msm_gem_vm *vm, const struct msm_vm_map_op *op)
 }
 
 /* Actually unmap memory for the vma */
-void msm_gem_vma_unmap(struct drm_gpuva *vma, const char *reason)
+int msm_gem_vma_unmap(struct drm_gpuva *vma, const char *reason)
 {
 	struct msm_gem_vm *vm = to_msm_vm(vma->vm);
 	struct msm_gem_vma *msm_vma = to_msm_vma(vma);
+	int ret;
 
 	/* Don't do anything if the memory isn't mapped */
 	if (!msm_vma->mapped)
-		return;
+		return 0;
 
 	/*
 	 * The mmu_lock is only needed when preallocation is used.  But
@@ -282,7 +302,7 @@ void msm_gem_vma_unmap(struct drm_gpuva *vma, const char *reason)
 	if (!vm->managed)
 		 mutex_lock(&vm->mmu_lock);
 
-	vm_unmap_op(vm, &(struct msm_vm_unmap_op){
+	ret = vm_unmap_op(vm, &(struct msm_vm_unmap_op){
 		.iova = vma->va.addr,
 		.range = vma->va.range,
 		.reason = reason,
@@ -292,6 +312,7 @@ void msm_gem_vma_unmap(struct drm_gpuva *vma, const char *reason)
 		mutex_unlock(&vm->mmu_lock);
 
 	msm_vma->mapped = false;
+	return ret;
 }
 
 /* Map and pin vma: */

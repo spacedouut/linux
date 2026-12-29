@@ -1415,6 +1415,18 @@ static int rpm_smd_clk_probe(struct platform_device *pdev)
 			goto err;
 	}
 
+	/* The 8998 descriptor hands BIMC off but exports no CCF peers. */
+	if (IS_ENABLED(CONFIG_ARM_MSM8998_DEVFREQ) && desc == &rpm_clk_msm8998) {
+		icc_pdev = platform_device_register_data(&pdev->dev, "msm8998-bw",
+							 PLATFORM_DEVID_NONE, NULL, 0);
+		if (IS_ERR(icc_pdev))
+			return PTR_ERR(icc_pdev);
+		ret = devm_add_action_or_reset(&pdev->dev, rpm_smd_unregister_icc,
+					       icc_pdev);
+		if (ret)
+			goto err;
+	}
+
 	return 0;
 err:
 	dev_err(&pdev->dev, "Error registering SMD clock driver (%d)\n", ret);

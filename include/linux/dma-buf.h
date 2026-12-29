@@ -277,6 +277,16 @@ struct dma_buf_ops {
 
 	int (*vmap)(struct dma_buf *dmabuf, struct iosys_map *map);
 	void (*vunmap)(struct dma_buf *dmabuf, struct iosys_map *map);
+
+	/**
+	 * @is_ordinary_allocation:
+	 *
+	 * Optional, immutable allocation provenance. Return true only for
+	 * known ordinary, non-protected backing. False or absent means
+	 * unknown or protected. This does not grant access or establish
+	 * current ownership. Called with a buffer reference, without locks.
+	 */
+	bool (*is_ordinary_allocation)(struct dma_buf *dmabuf);
 };
 
 /**

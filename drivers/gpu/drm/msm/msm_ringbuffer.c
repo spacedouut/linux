@@ -11,6 +11,172 @@ static uint num_hw_submissions = 8;
 MODULE_PARM_DESC(num_hw_submissions, "The max # of jobs to write into ringbuffer (default 8)");
 module_param(num_hw_submissions, uint, 0600);
 
+/*
+ * The private A540 has one hardware FIFO. Let a waiting LOW entity run
+ * ahead of NORMAL for up to 6 ms after 50 ms of starvation, preserving
+ * KERNEL and HIGH. Never reorder jobs within an entity.
+ */
+#define A540_STARVED (50 * NSEC_PER_MSEC)
+#define A540_SLICE (6 * NSEC_PER_MSEC)
+
+static const char *a540_yield_name(struct dma_fence *fence)
+{
+	return "a540-yield";
+}
+
+static const struct dma_fence_ops a540_yield_ops = {
+	.get_driver_name = a540_yield_name,
+	.get_timeline_name = a540_yield_name,
+};
+
+/* The ring owns the reference until hrtimer_cancel() has joined us. */
+static enum hrtimer_restart a540_yield_expired(struct hrtimer *timer)
+{
+	struct a540_service *s = container_of(timer, struct a540_service, timer);
+
+	dma_fence_signal(s->gate);
+	return HRTIMER_NORESTART;
+}
+
+static void a540_end_yield(struct a540_service *s)
+{
+	if (!s->gate)
+		return;
+	hrtimer_cancel(&s->timer);
+	dma_fence_signal(s->gate);
+	dma_fence_put(s->gate);
+	s->gate = NULL;
+}
+
+/*
+ * The ordered submit worker is the only consumer. The LOW runqueue
+ * lock excludes removal while examining each head. A dependency may
+ * not have been discovered by drm_sched_entity_pop_job() yet. Count
+ * only time since DRM could dispatch the job. Request notification
+ * outside the lock for a fence that needs software signalling.
+ */
+static bool a540_low_ready(struct drm_gpu_scheduler *sched, ktime_t cutoff)
+{
+	struct drm_sched_rq *rq = sched->sched_rq[DRM_SCHED_PRIORITY_LOW];
+	struct dma_fence *enable = NULL;
+	struct rb_node *rb;
+	bool ready = false;
+
+	spin_lock(&rq->lock);
+	for (rb = rb_first_cached(&rq->rb_tree_root); rb; rb = rb_next(rb)) {
+		struct drm_sched_entity *entity;
+		struct drm_sched_job *head;
+		struct spsc_node *node;
+		struct dma_fence *dep;
+		unsigned long index;
+
+		entity = rb_entry(rb, struct drm_sched_entity, rb_tree_node);
+		if (READ_ONCE(entity->dependency))
+			continue;
+
+		node = spsc_queue_peek(&entity->job_queue);
+		if (!node)
+			continue;
+		head = container_of(node, struct drm_sched_job, queue_node);
+		if (ktime_after(head->submit_ts, cutoff))
+			continue;
+
+		ready = true;
+		xa_for_each(&head->dependencies, index, dep) {
+			struct drm_sched_fence *sf;
+
+			/* Match drm_sched_entity_add_dependency_cb(). */
+			if (dep->context == entity->fence_context ||
+			    dep->context == entity->fence_context + 1)
+				continue;
+
+			sf = to_drm_sched_fence(dep);
+			if (sf && sf->sched == sched && !READ_ONCE(dep->error) &&
+			    !test_bit(DRM_SCHED_FENCE_DONT_PIPELINE, &dep->flags))
+				dep = &sf->scheduled;
+
+			if (!dma_fence_test_signaled_flag(dep)) {
+				if (!enable && !test_bit(DMA_FENCE_FLAG_ENABLE_SIGNAL_BIT,
+							 &dep->flags))
+					enable = dma_fence_get(dep);
+				ready = false;
+				break;
+			}
+			if (!test_bit(DMA_FENCE_FLAG_TIMESTAMP_BIT, &dep->flags) ||
+			    ktime_after(dma_fence_timestamp(dep), cutoff)) {
+				ready = false;
+				break;
+			}
+		}
+		if (ready)
+			break;
+	}
+	spin_unlock(&rq->lock);
+
+	if (enable) {
+		dma_fence_enable_sw_signaling(enable);
+		dma_fence_put(enable);
+	}
+	return ready;
+}
+
+static struct dma_fence *a540_prepare(struct a540_service *s,
+				      struct drm_sched_job *job)
+{
+	ktime_t now, cutoff;
+
+	if (!s->enabled || job->s_priority != DRM_SCHED_PRIORITY_NORMAL)
+		return NULL;
+
+	if (s->gate) {
+		if (!dma_fence_test_signaled_flag(s->gate))
+			return dma_fence_get(s->gate);
+		a540_end_yield(s);
+	}
+
+	now = ktime_get();
+	cutoff = ktime_sub_ns(now, A540_STARVED);
+	if (ktime_after(s->last, cutoff) || !a540_low_ready(job->sched, cutoff))
+		return NULL;
+
+	/*
+	 * Use a bounded scheduling dependency, never the LOW job's own
+	 * fence. It might be killed or depend on this NORMAL entity.
+	 * A vanished candidate must not continuously defer the same job.
+	 */
+	s->gate = kzalloc_obj(*s->gate, GFP_NOWAIT);
+	if (!s->gate) {
+		s->last = ktime_get();
+		return NULL;
+	}
+
+	dma_fence_init(s->gate, &a540_yield_ops, NULL, dma_fence_context_alloc(1), 1);
+	hrtimer_setup(&s->timer, a540_yield_expired, CLOCK_MONOTONIC, HRTIMER_MODE_ABS);
+	/* Scanning dependencies and allocating the fence take no slice time. */
+	s->last = ktime_get();
+	hrtimer_start(&s->timer, ktime_add_ns(s->last, A540_SLICE), HRTIMER_MODE_ABS);
+	return dma_fence_get(s->gate);
+}
+
+static void a540_dispatched(struct a540_service *s, struct drm_sched_job *job)
+{
+	if (!s->enabled || job->s_priority != DRM_SCHED_PRIORITY_LOW)
+		return;
+
+	s->last = ktime_get();
+	/* Do not idle the ring for the remainder of an empty slice. */
+	if (s->gate && !a540_low_ready(job->sched, s->last))
+		a540_end_yield(s);
+}
+
+static struct dma_fence *msm_job_prepare(struct drm_sched_job *job,
+					 struct drm_sched_entity *entity)
+{
+	struct msm_ringbuffer *ring = container_of(job->sched, struct msm_ringbuffer, sched);
+
+	return a540_prepare(&ring->service, job);
+}
+
 static struct dma_fence *msm_job_run(struct drm_sched_job *job)
 {
 	struct msm_gem_submit *submit = to_msm_submit(job);
@@ -18,6 +184,8 @@ static struct dma_fence *msm_job_run(struct drm_sched_job *job)
 	struct drm_device *dev = gpu->dev;
 	unsigned nr_cmds = submit->nr_cmds;
 	int i, ret;
+
+	a540_dispatched(&submit->ring->service, job);
 
 	/* The scheduler has resolved the wait on this context's entity. */
 	if (submit->kgsl_sync_only)
@@ -43,7 +211,13 @@ static struct dma_fence *msm_job_run(struct drm_sched_job *job)
 
 	ret = msm_gpu_submit(gpu, submit);
 
-	submit->nr_cmds = nr_cmds;
+	/*
+	 * Recovery reuses nr_cmds. Keep a skipped A540 KGSL job empty
+	 * on replay. Its object references are released independently
+	 * of nr_cmds and it has no per-command relocations to free.
+	 */
+	if (!submit->queue->ctx->kgsl)
+		submit->nr_cmds = nr_cmds;
 
 	mutex_unlock(&gpu->lock);
 
@@ -59,6 +233,7 @@ static void msm_job_free(struct drm_sched_job *job)
 }
 
 static const struct drm_sched_backend_ops msm_sched_ops = {
+	.prepare_job = msm_job_prepare,
 	.run_job = msm_job_run,
 	.free_job = msm_job_free
 };
@@ -134,6 +309,10 @@ void msm_ringbuffer_destroy(struct msm_ringbuffer *ring)
 	if (IS_ERR_OR_NULL(ring))
 		return;
 
+	if (ring->service.enabled) {
+		drm_sched_wqueue_stop(&ring->sched);
+		a540_end_yield(&ring->service);
+	}
 	drm_sched_fini(&ring->sched);
 
 	msm_fence_context_free(ring->fctx);

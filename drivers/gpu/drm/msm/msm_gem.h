@@ -105,6 +105,12 @@ struct msm_gem_vm {
 	 */
 	struct drm_mm mm;
 
+	/** @kgsl_held: Detached mappings with incomplete invalidation. */
+	struct msm_gem_vma *kgsl_held;
+
+	/** @a540_parent: Keep the saved TTBR0 and its TTBR1 parent alive. */
+	struct drm_gpuvm *a540_parent;
+
 	/** @mmu: The mmu object which manages the pgtables */
 	struct msm_mmu *mmu;
 
@@ -187,13 +193,19 @@ struct msm_gem_vma {
 
 	/** @mapped: Is this VMA mapped? */
 	bool mapped;
+
+	/** @kgsl_pins: A540 IDs sharing this VA, under VM and BO locks. */
+	unsigned int kgsl_pins;
+
+	/** @kgsl_next: Link on kgsl_held, protected by the VM reservation. */
+	struct msm_gem_vma *kgsl_next;
 };
 #define to_msm_vma(x) container_of(x, struct msm_gem_vma, base)
 
 struct drm_gpuva *
 msm_gem_vma_new(struct drm_gpuvm *vm, struct drm_gem_object *obj,
 		uint32_t align, u64 offset, u64 range_start, u64 range_end);
-void msm_gem_vma_unmap(struct drm_gpuva *vma, const char *reason);
+int msm_gem_vma_unmap(struct drm_gpuva *vma, const char *reason);
 int msm_gem_vma_map(struct drm_gpuva *vma, int prot, struct sg_table *sgt);
 void msm_gem_vma_close(struct drm_gpuva *vma);
 
@@ -201,6 +213,14 @@ struct msm_gem_object {
 	struct drm_gem_object base;
 
 	uint32_t flags;
+	/* Set only before first export of a fresh A540 ION WC object. */
+	bool ion_wc_allocated;
+
+	/* Set before first page acquisition for KGSL-owned BOs. */
+	bool kgsl_accounted;
+	struct a540_upload *upload;
+	struct sg_table *upload_sgt;
+	void (*upload_destroy)(struct msm_gem_object *bo);
 
 	uint32_t align;
 
@@ -266,9 +286,12 @@ struct msm_gem_object {
 };
 #define to_msm_bo(x) container_of(x, struct msm_gem_object, base)
 
+void msm_gem_kgsl_charge(s64 bytes);
+u64 msm_gem_kgsl_page_alloc(void);
 void msm_gem_vma_get(struct drm_gem_object *obj);
 void msm_gem_vma_put(struct drm_gem_object *obj);
 
+int msm_gem_ion_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma);
 uint64_t msm_gem_mmap_offset(struct drm_gem_object *obj);
 int msm_gem_prot(struct drm_gem_object *obj);
 int msm_gem_pin_vma_locked(struct drm_gem_object *obj, struct drm_gpuva *vma);
@@ -280,9 +303,10 @@ int msm_gem_get_iova(struct drm_gem_object *obj, struct drm_gpuvm *vm,
 		     uint64_t *iova);
 int msm_gem_set_iova(struct drm_gem_object *obj, struct drm_gpuvm *vm,
 		     uint64_t iova);
-int msm_gem_get_and_pin_iova_aligned(struct drm_gem_object *obj,
-				     struct drm_gpuvm *vm, uint64_t *iova,
-				     u64 range_start, u64 range_end, u32 align);
+void msm_gem_kgsl_unpin_iova(struct drm_gem_object *obj, struct drm_gpuvm *vm);
+int msm_gem_kgsl_pin_iova(struct drm_gem_object *obj,
+			  struct drm_gpuvm *vm, uint64_t *iova,
+			  u64 range_start, u64 range_end, u32 align);
 int msm_gem_get_and_pin_iova_range(struct drm_gem_object *obj,
 				   struct drm_gpuvm *vm, uint64_t *iova,
 				   u64 range_start, u64 range_end);
