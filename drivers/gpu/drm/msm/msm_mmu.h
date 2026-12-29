@@ -60,6 +60,9 @@ struct msm_mmu {
 	/* A540 shared TTBR1 may only have privileged GPU writers. */
 	bool restrict_writes;
 
+	/* Private A540 KGSL client, including its kernel memstore. */
+	bool kgsl_private;
+
 	/**
 	 * @prealloc: pre-allocated pages for pgtable
 	 *

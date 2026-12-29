@@ -6,7 +6,6 @@
 #define QCOM_SCM_MP_CP_SMMU_APERTURE_ID         0x1b
 #define QCOM_SCM_CP_APERTURE_REG    0x0
 #define QCOM_SCM_SVC_GPU            0x28
-#define QCOM_SCM_SVC_GPU_INIT_REGS          0x1
 
 #define QCOM_SCM_SVC_SMCINVOKE          0x06
 #define QCOM_SCM_SMCINVOKE_INVOKE_LEGACY    0x00
@@ -107,6 +106,25 @@ bool qcom_scm_dcvs_core_available(void)
 }
 EXPORT_SYMBOL_GPL(qcom_scm_dcvs_core_available);
 
+/**
+ * qcom_scm_dcvs_v2_available() - check the commands used by core DCVS v2
+ *
+ * Availability does not establish support for a particular DCVS payload or
+ * firmware version. The caller must validate the version returned by init.
+ */
+bool qcom_scm_dcvs_v2_available(void)
+{
+	struct device *dev = __scm ? __scm->dev : NULL;
+
+	return __qcom_scm_is_call_available(dev, QCOM_SCM_SVC_DCVS,
+					    QCOM_SCM_DCVS_INIT_V2) &&
+	       __qcom_scm_is_call_available(dev, QCOM_SCM_SVC_DCVS,
+					    QCOM_SCM_DCVS_UPDATE_V2) &&
+	       __qcom_scm_is_call_available(dev, QCOM_SCM_SVC_DCVS,
+					    QCOM_SCM_DCVS_RESET);
+}
+EXPORT_SYMBOL_GPL(qcom_scm_dcvs_v2_available);
+
 int qcom_scm_dcvs_reset(void)
 {
 	struct qcom_scm_desc desc = {
@@ -139,6 +157,54 @@ int qcom_scm_dcvs_init_v2(phys_addr_t addr, size_t size, int *version)
 	return ret;
 }
 EXPORT_SYMBOL_GPL(qcom_scm_dcvs_init_v2);
+
+/**
+ * qcom_scm_dcvs_init_v2_table() - initialize DCVS with a DMA-safe table
+ * @table: 11 words: number of levels, levels, then zero padding
+ * @count: number of words in @table (must be 11)
+ * @version: firmware version, written only on successful initialization
+ * @attempted: set when the firmware initialization call is attempted
+ *
+ * Return: 0 on success, or a negative error code.
+ */
+int qcom_scm_dcvs_init_v2_table(const u32 *table, size_t count, int *version,
+				bool *attempted)
+{
+	struct device *dev;
+	dma_addr_t dma;
+	u32 *buffer;
+	int ret, fw_version;
+	size_t i;
+
+	if (!attempted)
+		return -EINVAL;
+	*attempted = false;
+	if (!table || !version || count != 11 || !table[0] || table[0] > 10)
+		return -EINVAL;
+	for (i = table[0] + 1; i < count; i++)
+		if (table[i])
+			return -EINVAL;
+
+	if (!__scm || !__scm->dev)
+		return -EPROBE_DEFER;
+	dev = __scm->dev;
+	if (!qcom_scm_dcvs_v2_available())
+		return -EOPNOTSUPP;
+
+	buffer = dma_alloc_coherent(dev, count * sizeof(*buffer), &dma,
+				    GFP_KERNEL);
+	if (!buffer)
+		return -ENOMEM;
+	memcpy(buffer, table, count * sizeof(*buffer));
+	dma_wmb();
+	*attempted = true;
+	ret = qcom_scm_dcvs_init_v2(dma, count * sizeof(*buffer), &fw_version);
+	dma_free_coherent(dev, count * sizeof(*buffer), buffer, dma);
+	if (!ret)
+		*version = fw_version;
+	return ret;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_dcvs_init_v2_table);
 
 int qcom_scm_dcvs_update(int level, s64 total_time, s64 busy_time)
 {
@@ -179,6 +245,41 @@ int qcom_scm_dcvs_update_v2(int level, s64 total_time, s64 busy_time)
 	return ret ? : res.result[0];
 }
 EXPORT_SYMBOL_GPL(qcom_scm_dcvs_update_v2);
+
+/**
+ * qcom_scm_dcvs_update_v2_delta() - update DCVS and return a signed delta
+ * @level: current frequency level
+ * @total_time: total sample time
+ * @busy_time: busy sample time
+ * @delta: signed 32-bit firmware result, written only on transport success
+ *
+ * Return: SCM transport status; the firmware result is returned in @delta.
+ */
+int qcom_scm_dcvs_update_v2_delta(int level, s64 total_time, s64 busy_time,
+				  s32 *delta)
+{
+	struct qcom_scm_desc desc = {
+		.svc = QCOM_SCM_SVC_DCVS,
+		.cmd = QCOM_SCM_DCVS_UPDATE_V2,
+		.owner = ARM_SMCCC_OWNER_SIP,
+		.args[0] = level,
+		.args[1] = total_time,
+		.args[2] = busy_time,
+		.arginfo = QCOM_SCM_ARGS(3),
+	};
+	struct qcom_scm_res res;
+	int ret;
+
+	if (!delta)
+		return -EINVAL;
+
+	ret = qcom_scm_call(__scm ? __scm->dev : NULL, &desc, &res);
+	if (!ret)
+		*delta = (s32)res.result[0];
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_dcvs_update_v2_delta);
 
 int qcom_scm_dcvs_update_ca_v2(int level, s64 total_time, s64 busy_time,
 		int context_count)

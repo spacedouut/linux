@@ -185,6 +185,8 @@ struct devfreq {
 	struct list_head node;
 
 	struct mutex lock;
+	/* Serialize work initialization with synchronous cancellation. */
+	struct mutex monitor_lock;
 	struct device dev;
 	struct devfreq_dev_profile *profile;
 	const struct devfreq_governor *governor;
@@ -234,6 +236,8 @@ struct devfreq *devfreq_add_device(struct device *dev,
 				const char *governor_name,
 				void *data);
 int devfreq_remove_device(struct devfreq *devfreq);
+ssize_t devfreq_governor_read(struct devfreq *df, char *buf, bool available);
+ssize_t devfreq_governor_write(struct devfreq *df, const char *buf, size_t count);
 struct devfreq *devm_devfreq_add_device(struct device *dev,
 				struct devfreq_dev_profile *profile,
 				const char *governor_name,

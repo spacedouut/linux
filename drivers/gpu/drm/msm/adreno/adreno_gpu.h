@@ -630,6 +630,7 @@ struct drm_gem_object *adreno_fw_create_bo(struct msm_gpu *gpu,
 		const struct firmware *fw, u64 *iova);
 int adreno_hw_init(struct msm_gpu *gpu);
 void adreno_recover(struct msm_gpu *gpu);
+void a540_bus_sample(struct msm_gpu *gpu, unsigned long hz, u64 total, u64 busy);
 bool a540_gpmu_enabled(struct msm_gpu *gpu);
 int a540_gpmu_set_rate(struct msm_gpu *gpu, unsigned long rate);
 void adreno_flush(struct msm_gpu *gpu, struct msm_ringbuffer *ring, u32 reg);

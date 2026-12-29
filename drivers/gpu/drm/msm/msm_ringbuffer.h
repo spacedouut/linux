@@ -7,6 +7,7 @@
 #ifndef __MSM_RINGBUFFER_H__
 #define __MSM_RINGBUFFER_H__
 
+#include <linux/hrtimer.h>
 #include "drm/gpu_scheduler.h"
 #include "msm_drv.h"
 
@@ -50,6 +51,14 @@ struct msm_cp_state {
 	uint32_t ib1_rem, ib2_rem;
 };
 
+/* Owned by the ordered DRM submit worker, drained before scheduler fini. */
+struct a540_service {
+	struct hrtimer timer;
+	struct dma_fence *gate;
+	ktime_t last;
+	bool enabled;
+};
+
 struct msm_ringbuffer {
 	struct msm_gpu *gpu;
 	int id;
@@ -60,6 +69,7 @@ struct msm_ringbuffer {
 	 * The job scheduler for this ring.
 	 */
 	struct drm_gpu_scheduler sched;
+	struct a540_service service;
 
 	/*
 	 * List of in-flight submits on this ring.  Protected by submit_lock.

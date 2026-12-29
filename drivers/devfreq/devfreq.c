@@ -484,9 +484,10 @@ void devfreq_monitor_start(struct devfreq *devfreq)
 	if (IS_SUPPORTED_FLAG(devfreq->governor->flags, IRQ_DRIVEN))
 		return;
 
+	guard(mutex)(&devfreq->monitor_lock);
 	mutex_lock(&devfreq->lock);
 	if (delayed_work_pending(&devfreq->work))
-		goto out;
+		goto check_suspend;
 
 	switch (devfreq->profile->timer) {
 	case DEVFREQ_TIMER_DEFERRABLE:
@@ -499,12 +500,19 @@ void devfreq_monitor_start(struct devfreq *devfreq)
 		goto out;
 	}
 
+check_suspend:
+	if (atomic_read(&devfreq->suspend_count)) {
+		devfreq->stop_polling = true;
+		goto unlock;
+	}
+
 	if (devfreq->profile->polling_ms)
 		queue_delayed_work(devfreq_wq, &devfreq->work,
 			msecs_to_jiffies(devfreq->profile->polling_ms));
 
 out:
 	devfreq->stop_polling = false;
+unlock:
 	mutex_unlock(&devfreq->lock);
 }
 EXPORT_SYMBOL(devfreq_monitor_start);
@@ -522,6 +530,7 @@ void devfreq_monitor_stop(struct devfreq *devfreq)
 	if (IS_SUPPORTED_FLAG(devfreq->governor->flags, IRQ_DRIVEN))
 		return;
 
+	guard(mutex)(&devfreq->monitor_lock);
 	mutex_lock(&devfreq->lock);
 	if (devfreq->stop_polling) {
 		mutex_unlock(&devfreq->lock);
@@ -548,6 +557,7 @@ EXPORT_SYMBOL(devfreq_monitor_stop);
  */
 void devfreq_monitor_suspend(struct devfreq *devfreq)
 {
+	guard(mutex)(&devfreq->monitor_lock);
 	mutex_lock(&devfreq->lock);
 	if (devfreq->stop_polling) {
 		mutex_unlock(&devfreq->lock);
@@ -577,6 +587,7 @@ void devfreq_monitor_resume(struct devfreq *devfreq)
 {
 	unsigned long freq;
 
+	guard(mutex)(&devfreq->monitor_lock);
 	mutex_lock(&devfreq->lock);
 
 	if (IS_SUPPORTED_FLAG(devfreq->governor->flags, IRQ_DRIVEN))
@@ -613,16 +624,18 @@ EXPORT_SYMBOL(devfreq_monitor_resume);
  */
 void devfreq_update_interval(struct devfreq *devfreq, unsigned int *delay)
 {
-	unsigned int cur_delay = devfreq->profile->polling_ms;
+	unsigned int cur_delay;
 	unsigned int new_delay = *delay;
 
+	guard(mutex)(&devfreq->monitor_lock);
 	mutex_lock(&devfreq->lock);
+	cur_delay = devfreq->profile->polling_ms;
 	devfreq->profile->polling_ms = new_delay;
 
 	if (IS_SUPPORTED_FLAG(devfreq->governor->flags, IRQ_DRIVEN))
 		goto out;
 
-	if (devfreq->stop_polling)
+	if (devfreq->stop_polling || atomic_read(&devfreq->suspend_count))
 		goto out;
 
 	/* if new delay is zero, stop polling */
@@ -644,7 +657,9 @@ void devfreq_update_interval(struct devfreq *devfreq, unsigned int *delay)
 		mutex_unlock(&devfreq->lock);
 		cancel_delayed_work_sync(&devfreq->work);
 		mutex_lock(&devfreq->lock);
-		if (!devfreq->stop_polling)
+		if (!devfreq->stop_polling &&
+		    !atomic_read(&devfreq->suspend_count) &&
+		    devfreq->profile->polling_ms)
 			queue_delayed_work(devfreq_wq, &devfreq->work,
 				msecs_to_jiffies(devfreq->profile->polling_ms));
 	}
@@ -780,6 +795,7 @@ static void devfreq_dev_release(struct device *dev)
 	if (devfreq->opp_table)
 		dev_pm_opp_put_opp_table(devfreq->opp_table);
 
+	mutex_destroy(&devfreq->monitor_lock);
 	mutex_destroy(&devfreq->lock);
 	srcu_cleanup_notifier_head(&devfreq->transition_notifier_list);
 	kfree(devfreq);
@@ -823,6 +839,7 @@ struct devfreq *devfreq_add_device(struct device *dev,
 	}
 
 	mutex_init(&devfreq->lock);
+	mutex_init(&devfreq->monitor_lock);
 	mutex_lock(&devfreq->lock);
 	devfreq->dev.parent = dev;
 	devfreq->dev.class = devfreq_class;
@@ -1284,6 +1301,8 @@ int devfreq_add_governor(struct devfreq_governor *governor)
 		int ret = 0;
 		struct device *dev = devfreq->dev.parent;
 
+		if (!devfreq->governor)
+			continue;
 		if (!strncmp(devfreq->governor->name, governor->name,
 			     DEVFREQ_NAME_LEN)) {
 			/* The following should never occur */
@@ -1409,22 +1428,30 @@ static ssize_t governor_show(struct device *dev,
 {
 	struct devfreq *df = to_devfreq(dev);
 
+	guard(mutex)(&devfreq_list_lock);
 	if (!df->governor)
 		return -EINVAL;
 
 	return sprintf(buf, "%s\n", df->governor->name);
 }
 
+/* Meta allows another selection after a failed START. Limit that
+ * recovery to the A540 client, whose governors can be stopped without
+ * leaving private monitor state. Never report a failed rollback as live.
+ */
+static bool a540_can_restart(struct devfreq *df)
+{
+	return IS_ENABLED(CONFIG_DRM_MSM_A540_KGSL) &&
+		of_device_is_compatible(df->dev.parent->of_node, "qcom,adreno-540.1");
+}
+
 static ssize_t governor_store(struct device *dev, struct device_attribute *attr,
 			      const char *buf, size_t count)
 {
 	struct devfreq *df = to_devfreq(dev);
-	int ret;
+	int ret, start_err = 0;
 	char str_governor[DEVFREQ_NAME_LEN + 1];
 	const struct devfreq_governor *governor, *prev_governor;
-
-	if (!df->governor)
-		return -EINVAL;
 
 	ret = sscanf(buf, "%" __stringify(DEVFREQ_NAME_LEN) "s", str_governor);
 	if (ret != 1)
@@ -1434,6 +1461,23 @@ static ssize_t governor_store(struct device *dev, struct device_attribute *attr,
 	governor = try_then_request_governor(str_governor);
 	if (IS_ERR(governor)) {
 		ret = PTR_ERR(governor);
+		goto out;
+	}
+	if (!df->governor) {
+		if (!a540_can_restart(df) || IS_SUPPORTED_FLAG(governor->flags, IMMUTABLE)) {
+			ret = -EINVAL;
+			goto out;
+		}
+		if (atomic_read(&df->suspend_count)) {
+			ret = -EBUSY;
+			goto out;
+		}
+		df->governor = governor;
+		ret = governor->event_handler(df, DEVFREQ_GOV_START, NULL);
+		if (ret)
+			df->governor = NULL;
+		else
+			ret = sysfs_update_group(&df->dev.kobj, &gov_attr_group);
 		goto out;
 	}
 	if (df->governor == governor) {
@@ -1467,6 +1511,8 @@ static ssize_t governor_store(struct device *dev, struct device_attribute *attr,
 		dev_warn(dev, "%s: Governor %s not started(%d)\n",
 			 __func__, df->governor->name, ret);
 
+		start_err = ret;
+
 		/* Restore previous governor */
 		df->governor = prev_governor;
 		ret = df->governor->event_handler(df, DEVFREQ_GOV_START, NULL);
@@ -1484,6 +1530,8 @@ static ssize_t governor_store(struct device *dev, struct device_attribute *attr,
 	 * the new governor, restore the sysfs files of previous governor.
 	 */
 	ret = sysfs_update_group(&df->dev.kobj, &gov_attr_group);
+	if (!ret)
+		ret = start_err;
 
 out:
 	mutex_unlock(&devfreq_list_lock);
@@ -1501,16 +1549,17 @@ static ssize_t available_governors_show(struct device *d,
 	struct devfreq *df = to_devfreq(d);
 	ssize_t count = 0;
 
-	if (!df->governor)
-		return -EINVAL;
-
 	mutex_lock(&devfreq_list_lock);
+	if (!df->governor && !a540_can_restart(df)) {
+		mutex_unlock(&devfreq_list_lock);
+		return -EINVAL;
+	}
 
 	/*
 	 * The devfreq with immutable governor (e.g., passive) shows
 	 * only own governor.
 	 */
-	if (IS_SUPPORTED_FLAG(df->governor->flags, IMMUTABLE)) {
+	if (df->governor && IS_SUPPORTED_FLAG(df->governor->flags, IMMUTABLE)) {
 		count = scnprintf(&buf[count], DEVFREQ_NAME_LEN,
 				  "%s ", df->governor->name);
 	/*
@@ -1539,6 +1588,24 @@ static ssize_t available_governors_show(struct device *d,
 	return count;
 }
 static DEVICE_ATTR_RO(available_governors);
+
+/* Class compatibility attributes must use the same governor transaction,
+ * locks and error reporting as the native devfreq device.
+ */
+ssize_t devfreq_governor_read(struct devfreq *df, char *buf, bool available)
+{
+	if (available)
+		return available_governors_show(&df->dev, NULL, buf);
+	return governor_show(&df->dev, NULL, buf);
+}
+EXPORT_SYMBOL_GPL(devfreq_governor_read);
+
+ssize_t devfreq_governor_write(struct devfreq *df, const char *buf, size_t count)
+{
+	return governor_store(&df->dev, NULL, buf, count);
+}
+EXPORT_SYMBOL_GPL(devfreq_governor_write);
+
 
 static ssize_t cur_freq_show(struct device *dev, struct device_attribute *attr,
 			     char *buf)
@@ -1861,7 +1928,7 @@ static ssize_t timer_store(struct device *dev, struct device_attribute *attr,
 {
 	struct devfreq *df = to_devfreq(dev);
 	char str_timer[DEVFREQ_NAME_LEN + 1];
-	int timer = -1;
+	int timer = -1, old_timer;
 	int ret = 0, i;
 
 	guard(mutex)(&devfreq_list_lock);
@@ -1891,9 +1958,7 @@ static ssize_t timer_store(struct device *dev, struct device_attribute *attr,
 		goto out;
 	}
 
-	mutex_lock(&df->lock);
-	df->profile->timer = timer;
-	mutex_unlock(&df->lock);
+	old_timer = df->profile->timer;
 
 	ret = df->governor->event_handler(df, DEVFREQ_GOV_STOP, NULL);
 	if (ret) {
@@ -1902,10 +1967,23 @@ static ssize_t timer_store(struct device *dev, struct device_attribute *attr,
 		goto out;
 	}
 
+	mutex_lock(&df->lock);
+	df->profile->timer = timer;
+	mutex_unlock(&df->lock);
 	ret = df->governor->event_handler(df, DEVFREQ_GOV_START, NULL);
-	if (ret)
-		dev_warn(dev, "%s: Governor %s not started(%d)\n",
-			 __func__, df->governor->name, ret);
+	if (ret) {
+		int rollback;
+
+		mutex_lock(&df->lock);
+		df->profile->timer = old_timer;
+		mutex_unlock(&df->lock);
+		rollback = df->governor->event_handler(df, DEVFREQ_GOV_START, NULL);
+		if (rollback) {
+			dev_err(dev, "timer rollback failed: %d\n", rollback);
+			df->governor = NULL;
+			ret = rollback;
+		}
+	}
 out:
 	return ret ? ret : count;
 }
@@ -1992,6 +2070,8 @@ static int devfreq_summary_show(struct seq_file *s, void *data)
 	mutex_lock(&devfreq_list_lock);
 
 	list_for_each_entry_reverse(devfreq, &devfreq_list, node) {
+		if (!devfreq->governor)
+			continue;
 #if IS_ENABLED(CONFIG_DEVFREQ_GOV_PASSIVE)
 		if (!strncmp(devfreq->governor->name, DEVFREQ_GOV_PASSIVE,
 							DEVFREQ_NAME_LEN)) {

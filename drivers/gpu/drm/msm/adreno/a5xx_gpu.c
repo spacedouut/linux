@@ -9,6 +9,7 @@
 #include <linux/pm_opp.h>
 #include <linux/nvmem-consumer.h>
 #include <linux/slab.h>
+#include <linux/soc/qcom/msm8998-bw.h>
 #include "msm_gem.h"
 #include "msm_mmu.h"
 #include "a5xx_gpu.h"
@@ -216,6 +217,7 @@ static int a540_init_client_vm(struct msm_gpu *gpu, struct msm_context *ctx)
 		pt->funcs->destroy(pt);
 		return PTR_ERR(vm);
 	}
+	to_msm_vm(vm)->a540_parent = drm_gpuvm_get(gpu->memptrs_vm);
 	to_msm_vm(vm)->pid = get_pid(task_pid(current));
 	ctx->vm = vm;
 	return 0;
@@ -265,9 +267,12 @@ static int a5xx_init_memptrs_vm(struct msm_gpu *gpu, const struct msm_gpu_config
 	if (IS_ENABLED(CONFIG_DRM_MSM_A540_KGSL_RENDER))
 		to_msm_vm(gpu->vm)->mmu->restrict_writes = true;
 	a5xx->client_va_size = start - SZ_16M;
+	to_msm_vm(vm)->a540_parent = drm_gpuvm_get(gpu->vm);
 	gpu->memptrs_vm = vm;
 	return 0;
 }
+
+static int a540_reset_before_retire(struct msm_gpu *gpu);
 
 static int a540_init_translation(struct msm_gpu *gpu)
 {
@@ -293,6 +298,7 @@ static int a540_init_translation(struct msm_gpu *gpu)
 		pt->funcs->destroy(pt);
 		return PTR_ERR(vm);
 	}
+	to_msm_vm(vm)->a540_parent = drm_gpuvm_get(gpu->memptrs_vm);
 	a5xx->probe_vm = vm;
 	if (IS_ENABLED(CONFIG_DRM_MSM_A540_KGSL_RENDER)) {
 		a5xx->probe = msm_gem_kernel_new(gpu->dev, PAGE_SIZE, MSM_BO_WC,
@@ -323,6 +329,7 @@ static int a540_init_translation(struct msm_gpu *gpu)
 	nop[1] = 0;
 	wmb(); /* Publish the prefetch barrier before any ring can use it. */
 	gpu->init_client_vm = a540_init_client_vm;
+	gpu->reset_before_retire = a540_reset_before_retire;
 	return 0;
 }
 
@@ -1034,6 +1041,55 @@ static int a540_check_fence(struct msm_gpu *gpu, struct msm_rbmemptrs *target,
 	return 0;
 }
 
+#ifdef CONFIG_ARM_MSM8998_DEVFREQ
+/* A540 VBIF counter zero and power counter zero are reserved for bus DCVS. */
+static void a540_bus_start(struct msm_gpu *gpu)
+{
+	struct a5xx_gpu *a5xx = to_a5xx_gpu(to_adreno_gpu(gpu));
+
+	guard(mutex)(&gpu->devfreq.lock);
+	/* The power counter clear register is eight words above ENABLE. */
+	gpu_write(gpu, REG_A5XX_VBIF_PERF_PWR_CNT_EN0 + 8, 1);
+	gpu_write(gpu, REG_A5XX_VBIF_PERF_PWR_CNT_EN0 + 8, 0);
+	gpu_write(gpu, REG_A5XX_VBIF_PERF_PWR_CNT_EN0, 1);
+	gpu_write(gpu, REG_A5XX_VBIF_PERF_CNT_CLR0, 1);
+	gpu_write(gpu, REG_A5XX_VBIF_PERF_CNT_CLR0, 0);
+	gpu_write(gpu, REG_A5XX_VBIF_PERF_CNT_SEL0, AXI_DATA_BEATS_TOTAL);
+	gpu_write(gpu, REG_A5XX_VBIF_PERF_CNT_EN0, 1);
+	memset(&a5xx->bus, 0, sizeof(a5xx->bus));
+	a5xx->bus.enabled = true;
+}
+
+void a540_bus_sample(struct msm_gpu *gpu, unsigned long hz, u64 total, u64 busy)
+{
+	struct a5xx_gpu *a5xx = to_a5xx_gpu(to_adreno_gpu(gpu));
+	typeof(a5xx->bus) *b = &a5xx->bus;
+	u32 beats, wait;
+	int ret;
+
+	lockdep_assert_held(&gpu->devfreq.lock);
+	if (!b->enabled)
+		return;
+
+	beats = gpu_read(gpu, REG_A5XX_VBIF_PERF_CNT_LOW0);
+	wait = gpu_read(gpu, REG_A5XX_VBIF_PERF_PWR_CNT_LOW0);
+	b->beats += (u32)(beats - b->last_beats);
+	b->wait += (u32)(wait - b->last_wait);
+	b->last_beats = beats;
+	b->last_wait = wait;
+	b->total += total;
+	b->busy += busy;
+	if (b->total < 50000)
+		return;
+
+	ret = msm8998_gpu_sample(hz, b->total, b->busy, b->beats, b->wait);
+	if (ret)
+		dev_warn_ratelimited(&gpu->pdev->dev, "VBIF vote failed: %d\n", ret);
+	b->total = b->busy = b->beats = b->wait = 0;
+}
+
+#endif
+
 static int a5xx_hw_init(struct msm_gpu *gpu)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
@@ -1090,6 +1146,11 @@ static int a5xx_hw_init(struct msm_gpu *gpu)
 
 	/* Select RBBM0 to countable 6 to get the busy status for devfreq */
 	gpu_write(gpu, REG_A5XX_RBBM_PERFCTR_RBBM_SEL_0, 6);
+
+#ifdef CONFIG_ARM_MSM8998_DEVFREQ
+	if (adreno_is_a540(adreno_gpu) && gpu->devfreq.devfreq)
+		a540_bus_start(gpu);
+#endif
 
 	/* Increase VFD cache access so LRZ and other data gets evicted less */
 	gpu_write(gpu, REG_A5XX_UCHE_CACHE_WAYS, 0x02);
@@ -1342,7 +1403,7 @@ static void a5xx_gpmu_stop_updates(struct msm_gpu *gpu)
 	a5xx_gpu->gpmu_active = false;
 }
 
-static void a5xx_recover(struct msm_gpu *gpu)
+static void a5xx_recovery_dump(struct msm_gpu *gpu)
 {
 	int i;
 
@@ -1355,7 +1416,37 @@ static void a5xx_recover(struct msm_gpu *gpu)
 
 	if (hang_debug)
 		a5xx_dump(gpu);
+}
 
+/* Meta adreno_reset drains all four A540 XIN ports before soft reset.
+ * Keep them halted through reset assertion so the CP cannot refill VBIF
+ * between the acknowledgement and the reset. A timeout leaves ownership
+ * with the ring for the next hangcheck.
+ */
+static int a540_reset_before_retire(struct msm_gpu *gpu)
+{
+	const u32 mask = 0xf;
+	u32 val;
+	int ret;
+
+	a5xx_recovery_dump(gpu);
+	gpu_write(gpu, REG_A5XX_VBIF_XIN_HALT_CTRL0, mask);
+	ret = gpu_poll_timeout(gpu, REG_A5XX_VBIF_XIN_HALT_CTRL1, val,
+			       (val & mask) == mask, 10, 100000);
+	if (!ret) {
+		a5xx_gpmu_stop_updates(gpu);
+		gpu_write(gpu, REG_A5XX_RBBM_SW_RESET_CMD, 1);
+		gpu_read(gpu, REG_A5XX_RBBM_SW_RESET_CMD);
+		gpu_write(gpu, REG_A5XX_RBBM_SW_RESET_CMD, 0);
+	}
+	/* Do not touch VBIF registers while RBBM reset is asserted. */
+	gpu_write(gpu, REG_A5XX_VBIF_XIN_HALT_CTRL0, 0);
+	return ret;
+}
+
+static void a5xx_recover(struct msm_gpu *gpu)
+{
+	a5xx_recovery_dump(gpu);
 	a5xx_gpmu_stop_updates(gpu);
 	gpu_write(gpu, REG_A5XX_RBBM_SW_RESET_CMD, 1);
 	gpu_read(gpu, REG_A5XX_RBBM_SW_RESET_CMD);
@@ -1745,6 +1836,12 @@ static int a5xx_pm_suspend(struct msm_gpu *gpu)
 	if (adreno_is_a505(adreno_gpu) || adreno_is_a506(adreno_gpu) ||
 	    adreno_is_a508(adreno_gpu) || adreno_is_a510(adreno_gpu))
 		mask = 0x7;
+
+	if (IS_ENABLED(CONFIG_ARM_MSM8998_DEVFREQ) && adreno_is_a540(adreno_gpu) &&
+	    gpu->devfreq.devfreq) {
+		guard(mutex)(&gpu->devfreq.lock);
+		a5xx_gpu->bus.enabled = false;
+	}
 
 	a5xx_gpmu_stop_updates(gpu);
 
