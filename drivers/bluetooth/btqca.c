@@ -6,12 +6,37 @@
  */
 #include <linux/module.h>
 #include <linux/firmware.h>
+#include <linux/hex.h>
 #include <linux/vmalloc.h>
 
 #include <net/bluetooth/bluetooth.h>
 #include <net/bluetooth/hci_core.h>
 
 #include "btqca.h"
+
+/* Quest persist stores the six address bytes in NVM order. Userspace
+ * provides the hex payload before the WCN3990 serdev transport probes.
+ */
+static bdaddr_t nvm_bdaddr;
+
+static int qca_set_nvm_bdaddr(const char *val, const struct kernel_param *kp)
+{
+	bdaddr_t addr;
+	size_t len = sizeof(addr.b) * 2;
+
+	if (strcspn(val, "\n") != len || (val[len] && val[len + 1]) ||
+	    hex2bin(addr.b, val, sizeof(addr.b)) ||
+	    !bacmp(&addr, BDADDR_ANY) || !bacmp(&addr, BDADDR_NONE))
+		return -EINVAL;
+	bacpy(kp->arg, &addr);
+	return 0;
+}
+
+static const struct kernel_param_ops qca_bdaddr_ops = {
+	.set = qca_set_nvm_bdaddr,
+};
+module_param_cb(nvm_bdaddr, &qca_bdaddr_ops, &nvm_bdaddr, 0200);
+MODULE_PARM_DESC(nvm_bdaddr, "Quest WCN3990 address in NVM order (12 hex digits)");
 
 int qca_read_soc_version(struct hci_dev *hdev, struct qca_btsoc_version *ver,
 			 enum qca_btsoc_type soc_type)
@@ -431,7 +456,10 @@ static int qca_tlv_check_data(struct hci_dev *hdev,
 				if (tag_len != sizeof(bdaddr_t))
 					return -EINVAL;
 
-				memcpy(&config->bdaddr, tlv_nvm->data, sizeof(bdaddr_t));
+				if (config->override_bdaddr)
+					memcpy(tlv_nvm->data, &config->bdaddr, sizeof(bdaddr_t));
+				else
+					memcpy(&config->bdaddr, tlv_nvm->data, sizeof(bdaddr_t));
 
 				break;
 
@@ -718,7 +746,7 @@ static int qca_check_bdaddr(struct hci_dev *hdev, const struct qca_fw_config *co
 	struct sk_buff *skb;
 	int err;
 
-	if (bacmp(&hdev->public_addr, BDADDR_ANY))
+	if (!config->override_bdaddr && bacmp(&hdev->public_addr, BDADDR_ANY))
 		return 0;
 
 	skb = __hci_cmd_sync(hdev, HCI_OP_READ_BD_ADDR, 0, NULL,
@@ -736,6 +764,11 @@ static int qca_check_bdaddr(struct hci_dev *hdev, const struct qca_fw_config *co
 	}
 
 	bda = (struct hci_rp_read_bd_addr *)skb->data;
+	if (config->override_bdaddr) {
+		err = bacmp(&bda->bdaddr, &config->bdaddr) ? -EIO : 0;
+		kfree_skb(skb);
+		return err;
+	}
 	if (!bacmp(&bda->bdaddr, &config->bdaddr))
 		hci_set_quirk(hdev, HCI_QUIRK_USE_BDADDR_PROPERTY);
 
@@ -894,6 +927,16 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 
 	if (soc_type == QCA_QCA2066 || soc_type == QCA_WCN7850)
 		qca_read_fw_board_id(hdev, &boardid);
+
+	/* Snapshot once so retries use the same address. Leave a board
+	 * address supplied through the standard device property alone.
+	 */
+	if (quirks && quirks->allow_nvm_bdaddr && !bacmp(&hdev->public_addr, BDADDR_ANY)) {
+		kernel_param_lock(THIS_MODULE);
+		bacpy(&config.bdaddr, &nvm_bdaddr);
+		kernel_param_unlock(THIS_MODULE);
+		config.override_bdaddr = bacmp(&config.bdaddr, BDADDR_ANY);
+	}
 
 	/* Download NVM configuration */
 	config.type = TLV_TYPE_NVM;

@@ -96,6 +96,7 @@ struct qca_uart_quirks {
 	unsigned int patch_delay_ms;
 	unsigned int reset_delay_ms;
 	bool disable_sleep;
+	bool allow_nvm_bdaddr;
 };
 
 struct qca_fw_config {
@@ -106,6 +107,7 @@ struct qca_fw_config {
 	enum qca_tlv_dnld_mode dnld_mode;
 	enum qca_tlv_dnld_mode dnld_type;
 	bdaddr_t bdaddr;
+	bool override_bdaddr;
 };
 
 struct edl_event_hdr {

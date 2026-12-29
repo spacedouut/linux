@@ -1369,6 +1369,7 @@ static const struct qca_uart_quirks monterey_quirks = {
 	.patch_delay_ms = 300,
 	.reset_delay_ms = 200,
 	.disable_sleep = true,
+	.allow_nvm_bdaddr = true,
 };
 
 static int qca_set_baudrate(struct hci_dev *hdev, uint8_t baudrate)
