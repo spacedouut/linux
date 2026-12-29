@@ -4,6 +4,34 @@ This fork of [overpressure/linux](https://github.com/overpressure/linux) targets
 Valve's Steam Frame kernel. The default branch is `monterey/7.2`. The port starts from Overpressure
 common commit `6843a162df60`. Older experiments are preserved under `archive/monterey-20261226/`.
 
+## Build the Quest 1 SteamOS snapshot
+
+This branch, `integration/quest1-steamos-7.2`, collects the Samsung PVT B port in one checkout.
+The [kernel snapshot](https://github.com/spacedouut/linux/commit/1139f6c689feb4f74a7f6279698c130412f9668a)
+contains the exact sources used for the 7.2 handoff. Development continues through the layers below.
+
+On Ubuntu, run these commands in a fresh directory. No headset, calibration log or firmware is needed
+to compile the kernel.
+
+```bash
+sudo apt-get install build-essential git gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu bc bison flex libelf-dev libssl-dev perl python3
+git clone --depth 1 --branch integration/quest1-steamos-7.2 https://github.com/spacedouut/linux.git
+cd linux
+export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION=''
+export KBUILD_BUILD_USER=monterey KBUILD_BUILD_HOST=builder KBUILD_BUILD_VERSION=1
+export KBUILD_BUILD_TIMESTAMP='2026-12-27T06:45:00Z'
+make monterey_defconfig
+make -j4 Image.gz modules qcom/msm8998-oculus-monterey-pvt-b-sdc-steamos.dtb
+```
+
+The kernel is in `arch/arm64/boot/Image.gz` and the DTB is under `arch/arm64/boot/dts/qcom/`.
+The SteamOS session uses `drivers/misc/monterey-ashmem.ko`, `drivers/bluetooth/btqca.ko` and
+`drivers/bluetooth/hci_uart.ko`. Firmware, the boot ramdisk and the installed OS remain separate.
+
+This is a development build. Runtime GPU voltage calibration needs hardware verification.
+Earlier SteamVR sessions reported GPU translation faults and Wi-Fi DMA faults remain unresolved.
+Charging stays under firmware control and analog playback remains gated.
+
 ## Branches
 
 | Branch | Scope |
